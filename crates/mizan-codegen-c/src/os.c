@@ -966,26 +966,24 @@ done:
     free(p.p); free(t.p); free(q.p); free(t2.p);
     return out;
 }
-#define MZ_FS(name, op) \
-    static V mz_b_##name(V r, V a0, V a1, const char *site) { return mz_fs_op(op, r, a0, a1, site); }
-MZ_FS(fs_read_text, FS_READ_TEXT)
-MZ_FS(fs_read_bytes, FS_READ_BYTES)
-MZ_FS(fs_exists, FS_EXISTS)
-MZ_FS(fs_list_dir, FS_LIST_DIR)
-MZ_FS(fs_metadata, FS_METADATA)
-MZ_FS(fs_write_text, FS_WRITE)
-MZ_FS(fs_append_text, FS_APPEND)
-MZ_FS(fs_write_bytes, FS_WRITE)
-MZ_FS(fs_append_bytes, FS_APPEND)
-MZ_FS(fs_create_dir_all, FS_CREATE_DIR_ALL)
-MZ_FS(fs_remove_file, FS_REMOVE_FILE)
-MZ_FS(fs_rename, FS_RENAME)
-MZ_FS(fs_create_dir, FS_CREATE_DIR)
-MZ_FS(fs_remove_dir, FS_REMOVE_DIR)
-MZ_FS(fs_remove_dir_all, FS_REMOVE_DIR_ALL)
-MZ_FS(fs_modified, FS_MODIFIED)
-MZ_FS(fs_permissions, FS_PERMISSIONS)
-MZ_FS(fs_set_permissions, FS_SET_PERMISSIONS)
+BI(fs_read_text) { return mz_fs_op(FS_READ_TEXT, r, a0, a1, site); }
+BI(fs_read_bytes) { return mz_fs_op(FS_READ_BYTES, r, a0, a1, site); }
+BI(fs_exists) { return mz_fs_op(FS_EXISTS, r, a0, a1, site); }
+BI(fs_list_dir) { return mz_fs_op(FS_LIST_DIR, r, a0, a1, site); }
+BI(fs_metadata) { return mz_fs_op(FS_METADATA, r, a0, a1, site); }
+BI(fs_write_text) { return mz_fs_op(FS_WRITE, r, a0, a1, site); }
+BI(fs_append_text) { return mz_fs_op(FS_APPEND, r, a0, a1, site); }
+BI(fs_write_bytes) { return mz_fs_op(FS_WRITE, r, a0, a1, site); }
+BI(fs_append_bytes) { return mz_fs_op(FS_APPEND, r, a0, a1, site); }
+BI(fs_create_dir_all) { return mz_fs_op(FS_CREATE_DIR_ALL, r, a0, a1, site); }
+BI(fs_remove_file) { return mz_fs_op(FS_REMOVE_FILE, r, a0, a1, site); }
+BI(fs_rename) { return mz_fs_op(FS_RENAME, r, a0, a1, site); }
+BI(fs_create_dir) { return mz_fs_op(FS_CREATE_DIR, r, a0, a1, site); }
+BI(fs_remove_dir) { return mz_fs_op(FS_REMOVE_DIR, r, a0, a1, site); }
+BI(fs_remove_dir_all) { return mz_fs_op(FS_REMOVE_DIR_ALL, r, a0, a1, site); }
+BI(fs_modified) { return mz_fs_op(FS_MODIFIED, r, a0, a1, site); }
+BI(fs_permissions) { return mz_fs_op(FS_PERMISSIONS, r, a0, a1, site); }
+BI(fs_set_permissions) { return mz_fs_op(FS_SET_PERMISSIONS, r, a0, a1, site); }
 
 /* `read_text` on a `FsRead`: the unnarrowed one, or a narrowed or fake one. */
 BI(read_text) {

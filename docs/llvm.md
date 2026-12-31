@@ -4,7 +4,7 @@
 native runtime of the C backend. The default backend stays `c` (docs/native.md).
 
 ```sh
-mizan build --backend llvm prog.mz            # ./prog, -O1
+mizan build --backend llvm prog.mz            # ./prog, a development build (-O0)
 mizan build --backend llvm -O2 prog.mz        # -O0, -O1, -O2 or -O3 (--release means -O2)
 mizan build --emit-llvm prog.mz               # write prog.ll (the program) and prog.rt.c (its runtime unit)
 ```
@@ -33,7 +33,7 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
   function is a bounds check or a uniqueness test and an address, which `opt` inlines, and a scalar
   element or field is loaded into an unboxed value. No check is dropped. Function signatures are specialised the same way, so `fib(n: Int)
   -> Int` is `i64 (i64, ptr site)` with no boxing at all.
-- **Pipeline.** `-O0`: clang compiles the `.ll` and the runtime unit separately and links them. `-O1` and
+- **Pipeline.** `-O0` (the development build, docs/native.md): clang compiles the `.ll`, the program's part of the runtime unit and, unless it is cached, the runtime, and links them. `-O1` and
   above: the runtime unit is lowered to IR by clang, `llvm-link`ed with the program, optimised as one module
   by `opt -O<n>` (so the bridge wrappers and small runtime helpers inline into the program) and built by
   clang.

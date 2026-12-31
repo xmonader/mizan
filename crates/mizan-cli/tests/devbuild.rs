@@ -1,0 +1,72 @@
+//! Development builds (`mizan build` without `--release`): the cache of compiled runtimes never
+//! changes what is built, survives builds that run at the same time and damage to its files, and
+//! another C compiler than the default one can be named. Skipped without a C compiler.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn build(dir: &Path, cache: &str, extra: &[&str], out: &str) -> Vec<u8> {
+    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "p.mz", "-o", out]).args(extra).env("MIZAN_CACHE", cache).current_dir(dir).output().expect("run mizan");
+    assert!(o.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&o.stderr));
+    let run = Command::new(dir.join(out)).output().expect("run the program");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "12 [1, 2]\n", "{extra:?}");
+    std::fs::read(dir.join(out)).unwrap()
+}
+
+fn entries(cache: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(cache).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "o")).collect()
+}
+
+fn with_compiler(cc: &str) -> bool {
+    !cfg!(windows) && Command::new(cc).arg("--version").output().is_ok()
+}
+
+fn project(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mizan-devbuild-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "fn double(x: Int) -> Int = x * 2\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${double(6)} ${[1, 2]}\")\n}\n";
+    std::fs::write(dir.join("p.mz"), src).unwrap();
+    dir
+}
+
+#[test]
+fn the_cache_does_not_change_the_output() {
+    if !with_compiler("cc") {
+        eprintln!("note: skipping: no C compiler");
+        return;
+    }
+    let dir = project("cache");
+    let cache = dir.join("cache");
+    let path = cache.to_str().unwrap();
+    let without = build(&dir, "off", &[], "out");
+    assert!(!cache.exists());
+    // Builds that fill an empty cache at the same time.
+    std::thread::scope(|s| {
+        for i in 0..4 {
+            let (dir, without) = (&dir, &without);
+            s.spawn(move || {
+                let sub = dir.join(format!("{i}"));
+                std::fs::create_dir_all(&sub).unwrap();
+                std::fs::copy(dir.join("p.mz"), sub.join("p.mz")).unwrap();
+                assert!(build(&sub, path, &[], "out") == *without, "build {i} differs");
+            });
+        }
+    });
+    assert_eq!(entries(&cache).len(), 1);
+    assert!(build(&dir, path, &[], "out") == without, "from the cache");
+    std::fs::write(&entries(&cache)[0], "not an object").unwrap();
+    assert!(build(&dir, path, &[], "out") == without, "after damage");
+    assert!(std::fs::metadata(&entries(&cache)[0]).unwrap().len() > 1000, "the entry was not rewritten");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn another_compiler_can_be_named() {
+    let dir = project("cc");
+    for cc in ["gcc", "clang"] {
+        if with_compiler(cc) {
+            build(&dir, "off", &["--cc", cc], "out");
+            build(&dir, "off", &["--cc", cc, "-O2"], "out");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

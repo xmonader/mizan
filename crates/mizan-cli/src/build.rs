@@ -117,9 +117,12 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("error: `{}` is not supported with `--lib` (exported functions are called from C, which proves nothing)", crate::ELIDE_FLAG);
         return 1;
     }
+    // Without `--release` or `-O1` to `-O3`, an executable is a development build.
+    let level = opt.unwrap_or(if release { 2 } else { 0 });
     if lib {
-        let llvm = (backend == "llvm").then(|| opt.unwrap_or(if release { 2 } else { 1 }));
-        return build_lib(&mods, &info, &sm, path, is_project, out, cc.as_deref().unwrap_or("cc"), release, llvm);
+        // A library is for other programs to link, so it is optimized unless `-O0` asks not to be.
+        let level = opt.unwrap_or(if release { 2 } else { 1 });
+        return build_lib(&mods, &info, &sm, path, is_project, out, cc.as_deref().unwrap_or("cc"), level, backend == "llvm");
     }
     let has_main = |m: &Module| m.items.iter().any(|i| matches!(&i.kind, ItemKind::Fn(f) if f.name == "main"));
     let entry_ok = if is_project { mods.iter().any(|m| m.name.as_deref() == Some(&["main".to_string()][..]) && has_main(m)) } else { mods.iter().any(has_main) };
@@ -143,7 +146,7 @@ pub fn build(args: &[String]) -> u8 {
     }
     let mods = erased;
     if backend == "llvm" {
-        return build_llvm(&mods, &info, &sm, path, is_project, out, opt.unwrap_or(if release { 2 } else { 1 }), emit_llvm, deterministic);
+        return build_llvm(&mods, &info, &sm, path, is_project, out, level, emit_llvm, deterministic);
     }
     let compiled = if wasm { mizan_codegen_c::compile_wasm(&mods, &info, &sm) } else { mizan_codegen_c::compile(&mods, &info, &sm) };
     let c = match compiled {
@@ -187,7 +190,12 @@ pub fn build(args: &[String]) -> u8 {
         return 1;
     }
     let libs = mizan_codegen_c::foreign_libs(&mods);
-    match mizan_codegen_c::build_executable_with(&c, &out, cc.as_deref().unwrap_or("cc"), release, &libs) {
+    let built = if level == 0 {
+        mizan_codegen_c::build_dev(&c, None, &out, cc.as_deref().unwrap_or_else(|| mizan_codegen_c::dev_compiler()), &libs)
+    } else {
+        mizan_codegen_c::build_optimized(&c, &out, cc.as_deref().unwrap_or("cc"), level, &libs)
+    };
+    match built {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
@@ -237,7 +245,7 @@ fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, 
 /// `mizan build --lib`: a static library `lib<name>.a` plus the header `<name>.h` declaring every
 /// `@export("C")` function. `-o dir/name` picks the directory and base name.
 #[allow(clippy::too_many_arguments)]
-fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, cc: &str, release: bool, llvm: Option<u8>) -> u8 {
+fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, cc: &str, level: u8, llvm: bool) -> u8 {
     let mods = mizan_check::erase_ghost(mods);
     let stem = if is_project { path.canonicalize().ok().and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned())) } else { path.file_stem().map(|s| s.to_string_lossy().into_owned()) };
     let base = out.unwrap_or_else(|| PathBuf::from(stem.unwrap_or_else(|| "mizan".into())));
@@ -246,7 +254,7 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
     let dir = base.parent().map(Path::to_path_buf).unwrap_or_default();
     let a = dir.join(format!("lib{name}.a"));
     let h = dir.join(format!("{name}.h"));
-    let built = if let Some(opt) = llvm {
+    let built = if llvm {
         if !mizan_codegen_llvm::tools_available() {
             eprintln!("error: the LLVM backend needs `clang`, `opt` and `llvm-link` (LLVM 18); set MIZAN_CLANG, MIZAN_OPT, MIZAN_LLVM_LINK to override");
             return 1;
@@ -266,7 +274,7 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
             eprintln!("error: cannot write {}: {e}", h.display());
             return 1;
         }
-        mizan_codegen_llvm::build_static_lib(&p, &a, opt, &exports)
+        mizan_codegen_llvm::build_static_lib(&p, &a, level, &exports)
     } else {
         let (c, header) = match mizan_codegen_c::compile_lib(&mods, info, sm) {
             Ok(x) => x,
@@ -279,7 +287,7 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
             eprintln!("error: cannot write {}: {e}", h.display());
             return 1;
         }
-        mizan_codegen_c::build_static_lib(&c, &a, cc, release)
+        mizan_codegen_c::build_static_lib(&c, &a, cc, level)
     };
     match built {
         Ok(()) => {

@@ -4,19 +4,41 @@
 builds it with the system C compiler.
 
 ```sh
-mizan build prog.mz                 # ./prog
+mizan build prog.mz                 # ./prog, a development build
 mizan build myproject -o app        # a project: its `main` module is the entry point
-mizan build prog.mz --release       # -O2 (default -O1)
+mizan build prog.mz --release       # optimized (-O2); -O1, -O2 and -O3 choose the level
 mizan build prog.mz --emit-c        # write prog.c instead of building
 mizan build prog.mz --cc clang      # or CC=clang mizan build prog.mz
 ```
 
-The C compiler is `cc` unless `--cc` or the `CC` environment variable says otherwise. The generated file
-is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, embedded with
+The C compiler is the one `--cc` or the `CC` environment variable names. Without them a development
+build takes `clang` when there is one and `cc` otherwise, and an optimized build takes `cc`. The generated C
+(`--emit-c`, and what an optimized build compiles) is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, embedded with
 `include_str!`) followed by the program. It needs only the C standard library, `libm`, and on Unix
 `pthread` (the program runs on a thread with a 1 GiB stack, like the interpreter). A program that
 uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS library described in
 "Networking" below.
+
+## Development builds and `--release`
+
+Without `--release` or `-O1` to `-O3` (and with `-O0`), `mizan build` makes a development build, on both
+backends:
+
+- The program is compiled without optimization, the C in up to 16 units at the same time.
+- The runtime is compiled apart, with `-O2`, and cached. The first build with an empty cache pays for it
+  (a few seconds, once per compiler, and once more for programs that use TLS).
+- A program runs slower than its `--release` build. Ship and measure `--release`.
+
+Both builds behave the same: the differential tests run every program as both. Tasks get 256 MiB of
+address space for their stack instead of 64 MiB, because unoptimized frames are larger.
+
+The cache is the folder `MIZAN_CACHE` names, else `$XDG_CACHE_HOME/mizan`, else `~/.cache/mizan`
+(macOS: `~/Library/Caches/mizan`, Windows: `%LOCALAPPDATA%\mizan\cache`). `MIZAN_CACHE=off` turns it off.
+An entry is found by the hash of the source, the compiler (its path, size, time and version), the flags
+and the variables that change what it reads (`CPATH`, `SDKROOT` and the like), and is used only while
+the system headers it was made from are unchanged and its own hash still matches. A folder that another
+user owns or can write to is not used. The folder is kept below 256 MiB (`MIZAN_CACHE_MAX_MB`); it can be
+deleted at any time. The same input gives the same executable with and without the cache.
 
 ## How it works
 

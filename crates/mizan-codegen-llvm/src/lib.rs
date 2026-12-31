@@ -164,8 +164,8 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Build `p` into the executable `out` at optimisation level `opt` (0-3). At `-O0` clang
-/// compiles the IR and the runtime separately; above it the runtime is lowered to IR, linked
+/// Build `p` into the executable `out` at optimisation level `opt` (0-3). `-O0` is the
+/// development build of the C backend (`mizan_codegen_c::build_dev`); above it the runtime is lowered to IR, linked
 /// with the program by `llvm-link` and optimised as one module by `opt`, so the bridge
 /// wrappers inline into the program.
 pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Result<(), String> {
@@ -173,26 +173,26 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Re
         return Err(ABI_REFUSAL.into());
     }
     let (clang, optt, link) = (tool("MIZAN_CLANG", "clang"), tool("MIZAN_OPT", "opt"), tool("MIZAN_LLVM_LINK", "llvm-link"));
+    let module = format!("{}{}", target_header(&clang)?, p.ll);
+    if opt == 0 {
+        return mizan_codegen_c::build_dev(&p.c, Some(&module), out, &clang, libs);
+    }
+    let dir = mizan_codegen_c::BuildDir::new()?;
     let ll = out.with_extension("mz.ll");
     let c = out.with_extension("rt.c");
     let rt = out.with_extension("rt.ll");
     let bc = out.with_extension("mz.bc");
-    let module = format!("{}{}", target_header(&clang)?, p.ll);
     std::fs::write(&ll, module).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     std::fs::write(&c, &p.c).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
     let o = format!("-O{opt}");
     let mut fin = Command::new(&clang);
     let r = (|| {
-        if opt == 0 {
-            fin.arg("-O0").arg("-w").arg("-std=c11").arg("-ffp-contract=off").arg("-o").arg(out).arg(&ll).arg(&c);
-        } else {
-            run(Command::new(&clang).args(["-S", "-emit-llvm", &o, "-w", "-std=c11", "-ffp-contract=off", "-o"]).arg(&rt).arg(&c), &clang)?;
-            run(Command::new(&link).arg(&ll).arg(&rt).arg("-o").arg(&bc), &link)?;
-            run(Command::new(&optt).arg(&o).arg(&bc).arg("-o").arg(&bc), &optt)?;
-            fin.arg(&o).arg("-o").arg(out).arg(&bc);
-        }
+        run(Command::new(&clang).args(["-S", "-emit-llvm", &o, "-w", "-std=c11", "-ffp-contract=off", "-o"]).arg(&rt).arg(&c), &clang)?;
+        run(Command::new(&link).arg(&ll).arg(&rt).arg("-o").arg(&bc), &link)?;
+        run(Command::new(&optt).arg(&o).arg(&bc).arg("-o").arg(&bc), &optt)?;
+        fin.arg(&o).arg("-o").arg(out).arg(&bc);
         if mizan_codegen_c::uses_tls(&p.c) {
-            fin.args(mizan_codegen_c::tls_link_args()?);
+            fin.args(mizan_codegen_c::tls_link_args(dir.path())?);
         }
         for l in libs {
             fin.arg(mizan_codegen_c::link_arg(&clang, l));

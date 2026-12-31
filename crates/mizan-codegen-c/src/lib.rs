@@ -161,26 +161,18 @@ pub fn uses_tls(c: &str) -> bool {
     c.starts_with(TLS_MARK)
 }
 
-/// Linker arguments for the TLS library: the archive, written once to the temporary
-/// directory, and the system libraries the Rust standard library needs.
-pub fn tls_link_args() -> Result<Vec<String>, String> {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in TLS_ARCHIVE.iter().step_by(97) {
-        h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
-    }
-    let path = std::env::temp_dir().join(format!("mizan-tls-{}-{h:016x}.a", TLS_ARCHIVE.len()));
-    if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(TLS_ARCHIVE.len() as u64) {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let tmp = path.with_extension(format!("{}-{nanos}.tmp", std::process::id()));
-        std::fs::write(&tmp, TLS_ARCHIVE).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    }
+/// Linker arguments for the TLS library: the archive, written into the private folder `dir` of
+/// the build, and the system libraries the Rust standard library needs.
+pub fn tls_link_args(dir: &Path) -> Result<Vec<String>, String> {
+    let path = dir.join("libmizan_tls.a");
+    std::fs::write(&path, TLS_ARCHIVE).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let mut v = vec![path.display().to_string(), "-lpthread".into(), "-lm".into()];
     if cfg!(target_os = "linux") {
         v.push("-ldl".into());
     }
     Ok(v)
 }
+
 /// Whether the wasm target rejects the built-in `m` as networking (`M1205`).
 pub fn wasm_net_builtin(m: &str) -> bool {
     ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
@@ -545,11 +537,11 @@ pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Resul
 }
 
 /// Build `c` (from [`compile_lib`]) into the static library `out` (`libname.a`) with `cc` and `ar`.
-pub fn build_static_lib(c: &str, out: &Path, cc: &str, release: bool) -> Result<(), String> {
+pub fn build_static_lib(c: &str, out: &Path, cc: &str, opt: u8) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
     let o_path = out.with_extension("mz.o");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
-    let r = Command::new(cc).arg("-std=c11").arg("-ffp-contract=off").arg(if release { "-O2" } else { "-O1" }).arg("-c").arg("-o").arg(&o_path).arg(&c_path).output();
+    let r = Command::new(cc).arg("-std=c11").arg("-ffp-contract=off").arg(format!("-O{opt}")).arg("-c").arg("-o").arg(&o_path).arg(&c_path).output();
     let _ = std::fs::remove_file(&c_path);
     let o = r.map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"))?;
     if !o.status.success() {
@@ -565,19 +557,27 @@ pub fn build_static_lib(c: &str, out: &Path, cc: &str, release: bool) -> Result<
     Ok(())
 }
 
-/// Write `c` next to `out` and build it with the C compiler `cc` (`-O2` when `release`).
+/// Write `c` next to `out` and build it as one unit with the C compiler `cc` (`-O2` when
+/// `release`, else `-O1`).
 pub fn build_executable(c: &str, out: &Path, cc: &str, release: bool) -> Result<(), String> {
     build_executable_with(c, out, cc, release, &[])
 }
 
 /// Like [`build_executable`], also linking `-l<lib>` for each foreign library.
 pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs: &[String]) -> Result<(), String> {
+    build_optimized(c, out, cc, if release { 2 } else { 1 }, libs)
+}
+
+/// Build `c` as one unit at optimization level `opt`: the build of `--release` and `-O1` to
+/// `-O3`. Development builds are [`build_dev`].
+pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, libs: &[String]) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
-    cmd.arg("-std=c11").arg("-ffp-contract=off").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
+    cmd.arg("-std=c11").arg("-ffp-contract=off").arg(format!("-O{opt}")).arg("-o").arg(out).arg(&c_path);
+    let dir = native::BuildDir::new()?;
     if uses_tls(c) {
-        cmd.args(tls_link_args()?);
+        cmd.args(tls_link_args(dir.path())?);
     }
     for l in libs {
         cmd.arg(link_arg(cc, l));
@@ -818,7 +818,11 @@ struct Gen<'a> {
     wasm_tasks: bool,
 }
 
+mod cache;
 mod dynobj;
+mod native;
+mod split;
+pub use native::{build_dev, dev_compiler, BuildDir};
 mod wasm_ss;
 pub use wasm_ss::add_stack_switching;
 

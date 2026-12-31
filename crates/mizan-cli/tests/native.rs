@@ -1,6 +1,6 @@
 //! Differential test of the native backend: every conformance program and example that
 //! `mizan build` accepts must behave exactly like `mizan run` (same stdout, same stderr, same
-//! exit status). Programs the backend rejects must be rejected with an `M1000`-range
+//! exit status), as a development build and as a `--release` build. Programs the backend rejects must be rejected with an `M1000`-range
 //! diagnostic, never miscompiled. Skipped (with a note) when no C compiler is installed.
 #[path = "support/only.rs"]
 mod only;
@@ -51,24 +51,27 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
     let interp = out(Command::new(mizan).arg("run").arg(file).args(&args).current_dir(dir));
     // Warnings are reported when the program is checked: by `mizan run` and by `mizan build`, not by the executable.
     let interp = (interp.0, interp.1, strip_warnings(&interp.2));
-    let exe = tmp.join(path.file_stem().unwrap());
-    let (code, _, err) = out(Command::new(mizan).arg("build").arg(file).arg("-o").arg(&exe).current_dir(dir));
-    if code != 0 {
-        if err.contains("error[M10") {
-            let mut codes: Vec<String> = err.lines().filter_map(|l| l.strip_prefix("error[").map(|r| r[..5].to_string())).collect();
-            codes.dedup();
-            return Outcome::Unsupported(codes.join(","));
+    for mode in [None, Some("--release")] {
+        let exe = tmp.join(format!("{}{}", path.file_stem().unwrap().to_str().unwrap(), mode.unwrap_or("")));
+        let (code, _, err) = out(Command::new(mizan).arg("build").arg(file).args(mode).arg("-o").arg(&exe).current_dir(dir));
+        let mode = mode.unwrap_or("development build");
+        if code != 0 {
+            if err.contains("error[M10") {
+                let mut codes: Vec<String> = err.lines().filter_map(|l| l.strip_prefix("error[").map(|r| r[..5].to_string())).collect();
+                codes.dedup();
+                return Outcome::Unsupported(codes.join(","));
+            }
+            return Outcome::Fail(format!("{mode}: build failed:\n{err}"));
         }
-        return Outcome::Fail(format!("build failed:\n{err}"));
-    }
-    // the deterministic schedule runs tasks in the interpreter's order (docs/parallel.md)
-    let native = out(Command::new(&exe).args(&args).current_dir(dir).env("MIZAN_SCHEDULE", "deterministic"));
-    let _ = std::fs::remove_file(&exe);
-    if native != interp {
-        return Outcome::Fail(format!(
-            "differs from the interpreter\n--- interpreter (exit {})\n{}{}--- native (exit {})\n{}{}",
-            interp.0, interp.1, interp.2, native.0, native.1, native.2
-        ));
+        // the deterministic schedule runs tasks in the interpreter's order (docs/parallel.md)
+        let native = out(Command::new(&exe).args(&args).current_dir(dir).env("MIZAN_SCHEDULE", "deterministic"));
+        let _ = std::fs::remove_file(&exe);
+        if native != interp {
+            return Outcome::Fail(format!(
+                "differs from the interpreter ({mode})\n--- interpreter (exit {})\n{}{}--- native (exit {})\n{}{}",
+                interp.0, interp.1, interp.2, native.0, native.1, native.2
+            ));
+        }
     }
     Outcome::Match
 }
