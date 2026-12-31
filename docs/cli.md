@@ -203,6 +203,22 @@ mizan audit [project]
 
 Example: `mizan audit`
 
+### `mizan bind`
+
+Draft the `foreign` block of a C header, with clang (docs/ffi.md).
+
+```sh
+mizan bind [options] <header.h>
+```
+
+| Option | What it does |
+|---|---|
+| `--lib <name>` | the library to link (default: the header's name) |
+| `--only <pattern>` | only what has this in its name, or matches it with `*`; may be given often |
+| `-o <file>` | the file to write (default: stdout) |
+
+Example: `mizan bind zlib.h --lib z --only 'inflate*' --only z_stream`
+
 ### `mizan expand`
 
 Print the program after macro expansion.

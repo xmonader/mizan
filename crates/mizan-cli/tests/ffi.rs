@@ -298,3 +298,45 @@ fn structs_and_callbacks() {
     expect_code(&ffi("badvalue"), "M0129", "struct `Big` has 24 bytes; only structs of up to 16 bytes are passed by value");
     expect_code(&ffi("badvalue"), "M0129", "`Kept[Plain]` needs a `callback Plain(..)` with `user_data`");
 }
+
+/// `mizan bind` drafts a block that checks, is formatted, and (the header being checked by the
+/// build) has the layouts that the header has.
+#[test]
+fn bind_drafts_a_foreign_block() {
+    if !unix() || !Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("note: needs Unix and clang, skipped");
+        return;
+    }
+    let header = ffi("structs/c/mzs.h");
+    let (c, draft, err) = mizan(&["bind", header.to_str().unwrap()]);
+    assert_eq!(c, 0, "{err}");
+    for line in [
+        "foreign \"C\" lib \"mzs\" header \"mzs.h\" {",
+        "  const MZS_NAME: CInt = 8",
+        "  struct mzs_box = \"struct mzs_box\" {",
+        "    corners: mzs_point[2]",
+        "    in_: Ptr[UInt8] = \"in\"",
+        "  callback mzs_compare(a0: Ptr[mzs_point], a1: Ptr[mzs_point]) -> CInt",
+        "  fn mzs_add(a: mzs_point, b: mzs_point) -> mzs_point",
+        "  fn mzs_divide(a: CInt, b: CInt, out ok: CInt) -> mzs_point",
+    ] {
+        assert!(draft.lines().any(|l| l == line), "no line `{line}` in:\n{draft}");
+    }
+    let d = tmp("bind");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(d.join("mizan.toml"), "[package]\nname = \"bound\"\nversion = \"0.1.0\"\ntrusted = true\n\n[capabilities]\nuses = [\"Foreign\"]\n").unwrap();
+    let program = draft.replace("module mzs\n", "module main\n") + "\nfn main(sys: System) {\n  sys.out.print_line(\"ok\")\n}\n";
+    std::fs::write(d.join("src/main.mz"), program).unwrap();
+    for args in [["check", ""], ["fmt", "--check"]] {
+        let path = if args[0] == "fmt" { d.join("src/main.mz") } else { d.clone() };
+        let args: Vec<&str> = args.into_iter().filter(|a| !a.is_empty()).chain([path.to_str().unwrap()]).collect();
+        let (c, _, err) = mizan(&args);
+        assert_eq!(c, 0, "{args:?}: {err}");
+    }
+    // Only what is asked for, and the structs that it needs.
+    let (c, part, err) = mizan(&["bind", header.to_str().unwrap(), "--only", "mzs_sw*", "--lib", "x"]);
+    assert_eq!(c, 0, "{err}");
+    assert!(part.contains("lib \"x\"") && part.contains("fn mzs_swap(") && part.contains("struct mzs_tagged {") && !part.contains("mzs_point"), "{part}");
+    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_CLANG", "no-such-clang").arg("bind").arg(&header).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("install clang"));
+}

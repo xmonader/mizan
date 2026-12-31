@@ -141,6 +141,16 @@ pub const COMMANDS: &[Command] = &[
         example: "mizan prove bank.mz",
     },
     Command { name: "audit", group: GROUPS[1], operands: "[project]", take: Take::Dir(0), purpose: "list trusted modules, foreign functions and the capabilities of each dependency", options: &[], example: "mizan audit" },
+    Command {
+        name: "bind", group: GROUPS[1], operands: "<header.h>", take: Take::Words(1, 1),
+        purpose: "draft the `foreign` block of a C header, with clang (docs/ffi.md)",
+        options: &[
+            with("--lib", "name", "the library to link (default: the header's name)"),
+            with("--only", "pattern", "only what has this in its name, or matches it with `*`; may be given often"),
+            with("-o", "file", "the file to write (default: stdout)"),
+        ],
+        example: "mizan bind zlib.h --lib z --only 'inflate*' --only z_stream",
+    },
     Command { name: "expand", group: GROUPS[1], operands: "[file.mz|project]", take: Take::Target, purpose: "print the program after macro expansion", options: &[], example: "mizan expand point.mz" },
     Command { name: "core", group: GROUPS[1], operands: "<file.mz> [function]", take: Take::Words(1, 2), purpose: "print the Mizan Core term of a function without parameters, for proof/RefMain.lean", options: &[], example: "mizan core sum.mz main" },
     Command { name: "pkg lock", group: GROUPS[2], operands: "[dir]", take: Take::Dir(0), purpose: "resolve dependencies and write mizan.lock, keeping locked versions", options: &[NEW_KEY], example: "mizan pkg lock" },

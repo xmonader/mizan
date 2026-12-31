@@ -8,6 +8,7 @@ use std::io::{BufWriter, IsTerminal, Write};
 use std::process::ExitCode;
 
 mod audit;
+mod bind;
 mod build;
 mod cli;
 mod coverage;
@@ -44,6 +45,7 @@ fn real_main() -> u8 {
         "core" => return core(word(0), parsed.operands.get(1).map(String::as_str).unwrap_or("main")),
         "fmt" => return fmt(&parsed.operands, parsed.has("--check")),
         "audit" => return audit::main(&parsed.argv()),
+        "bind" => return bind::main(&parsed.argv()),
         "doc" => return doc::main(&parsed.argv()),
         "build" => return build::build(&parsed.argv()),
         "debug" => return debug::main(&parsed),
