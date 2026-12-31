@@ -1,0 +1,608 @@
+// The wire format of Protocol Buffers: varints, tags, the scalar types and the reading and
+// writing of fields. Generated code and `proto.message` are built on it.
+//
+// Data from outside is safe to read: no length is believed beyond the bytes that are there, a
+// varint has ten bytes at most, messages and groups nest `max_depth` deep at most, and every
+// failure is an `Err` with the byte where it was found.
+module wire
+
+pub const PW_VARINT: Int = 0
+
+pub const PW_FIXED64: Int = 1
+
+pub const PW_BYTES: Int = 2
+
+pub const PW_START_GROUP: Int = 3
+
+pub const PW_END_GROUP: Int = 4
+
+pub const PW_FIXED32: Int = 5
+
+// The largest field number there is.
+pub const PW_MAX_FIELD: Int = 536870911
+
+pub record ProtoError {
+  pub message: String
+  // The byte of the data where it was found.
+  pub offset: Int
+}
+
+pub record ProtoLimits {
+  // The most bytes of one message that is read.
+  pub max_size: Int = 67108864
+  // How deep messages and groups may be nested.
+  pub max_depth: Int = 100
+}
+
+// ----- numbers -----
+
+pub fn pw_zigzag(n: Int) -> Int = n.shift_left(1).bit_xor(if n < 0 { -1 } else { 0 })
+
+pub fn pw_unzigzag(n: Int) -> Int = n.shift_right(1).bit_xor(0 - n.bit_and(1))
+
+// The 32 bits of the `float` nearest to `x`, ties to even.
+pub fn pw_float_bits(x: Float64) -> Int {
+  let bits = x.to_bits()
+  let sign = bits.shift_right(63).shift_left(31)
+  let exponent = bits.shift_right(52).bit_and(2047)
+  let mantissa = bits.bit_and(4503599627370495)
+  if exponent == 2047 {
+    if mantissa == 0 { return sign.bit_or(2139095040) }
+    return sign.bit_or(2143289344).bit_or(mantissa.shift_right(29))
+  }
+  let e = exponent - 896
+  if e >= 255 { return sign.bit_or(2139095040) }
+  if e < -23 { return sign }
+  // The bits that are dropped, and what is kept of the number without them.
+  var shift = 29
+  var whole = mantissa
+  var base = e.max(0).shift_left(23)
+  if e <= 0 {
+    shift = 30 - e
+    whole = mantissa.bit_or(4503599627370496)
+  }
+  var kept = whole.shift_right(shift)
+  let rest = whole.bit_and(1.shift_left(shift) - 1)
+  let half = 1.shift_left(shift - 1)
+  if rest > half or rest == half and kept.bit_and(1) == 1 { kept += 1 }
+  // A carry goes on into the exponent, up to infinity, which is right.
+  sign.bit_or(base + kept)
+}
+
+// The `Float64` with the value of the `float` whose 32 bits are `bits`.
+pub fn pw_float_value(bits: Int) -> Float64 {
+  let sign = bits.shift_right(31).bit_and(1).shift_left(63)
+  let exponent = bits.shift_right(23).bit_and(255)
+  let mantissa = bits.bit_and(8388607)
+  if exponent == 255 {
+    return Float64.from_bits(sign.bit_or(9218868437227405312).bit_or(mantissa.shift_left(29)))
+  }
+  if exponent == 0 {
+    // 2 to the -149.
+    let size = mantissa.to_float() * Float64.from_bits(874.shift_left(52))
+    return Float64.from_bits(sign.bit_or(size.to_bits()))
+  }
+  Float64.from_bits(sign.bit_or((exponent + 896).shift_left(52)).bit_or(mantissa.shift_left(29)))
+}
+
+// ----- writing -----
+
+// Collects the bytes of a message. Each method of a type writes one field, always: whether a
+// field with its default value is written at all is for the caller to say.
+pub record ProtoWriter {
+  pub data: Bytes
+}
+
+impl ProtoWriter {
+  pub fn new() -> ProtoWriter = ProtoWriter(data: Bytes.empty())
+
+  // `n` as an unsigned 64-bit number, seven bits to a byte, the lowest first.
+  pub fn varint(inout self, n: Int) -> Unit {
+    var rest = n
+    while rest < 0 or rest >= 128 {
+      self.data.push(rest.bit_and(127) + 128)
+      rest = rest.shift_right(7)
+    }
+    self.data.push(rest)
+  }
+
+  pub fn tag(inout self, number: Int, wire: Int) -> Unit {
+    self.varint(number * 8 + wire)
+  }
+
+  fn number(inout self, field: Int, value: Int) {
+    self.varint(field * 8)
+    self.varint(value)
+  }
+
+  pub fn int32(inout self, number: Int, value: Int32) -> Unit {
+    self.number(number, value: Int.from(value))
+  }
+
+  pub fn int64(inout self, number: Int, value: Int64) -> Unit {
+    self.number(number, value: Int.from(value))
+  }
+
+  pub fn uint32(inout self, number: Int, value: UInt32) -> Unit {
+    self.number(number, value: Int.from(value))
+  }
+
+  pub fn uint64(inout self, number: Int, value: UInt64) -> Unit {
+    self.number(number, value: Int.wrapping_from(value))
+  }
+
+  pub fn sint32(inout self, number: Int, value: Int32) -> Unit {
+    self.number(number, value: pw_zigzag(Int.from(value)))
+  }
+
+  pub fn sint64(inout self, number: Int, value: Int64) -> Unit {
+    self.number(number, value: pw_zigzag(Int.from(value)))
+  }
+
+  pub fn bool(inout self, number: Int, value: Bool) -> Unit {
+    self.number(number, value: if value { 1 } else { 0 })
+  }
+
+  // Four bytes, the lowest first.
+  pub fn word(inout self, bits: Int) -> Unit {
+    self.data.push_u32_le(bits.bit_and(4294967295))
+  }
+
+  pub fn fixed32(inout self, number: Int, value: UInt32) -> Unit {
+    self.tag(number, wire: PW_FIXED32)
+    self.word(Int.from(value))
+  }
+
+  pub fn sfixed32(inout self, number: Int, value: Int32) -> Unit {
+    self.tag(number, wire: PW_FIXED32)
+    self.word(Int.from(value))
+  }
+
+  pub fn float(inout self, number: Int, value: Float64) -> Unit {
+    self.tag(number, wire: PW_FIXED32)
+    self.word(pw_float_bits(value))
+  }
+
+  pub fn fixed64(inout self, number: Int, value: UInt64) -> Unit {
+    self.tag(number, wire: PW_FIXED64)
+    self.data.push_i64_le(Int.wrapping_from(value))
+  }
+
+  pub fn sfixed64(inout self, number: Int, value: Int64) -> Unit {
+    self.tag(number, wire: PW_FIXED64)
+    self.data.push_i64_le(Int.from(value))
+  }
+
+  pub fn double(inout self, number: Int, value: Float64) -> Unit {
+    self.tag(number, wire: PW_FIXED64)
+    self.data.push_i64_le(value.to_bits())
+  }
+
+  // A field of bytes, of a string, of a message or of packed values: the length, then them.
+  pub fn bytes(inout self, number: Int, value: Bytes) -> Unit {
+    self.tag(number, wire: PW_BYTES)
+    self.varint(value.len())
+    self.data.append(value)
+  }
+
+  pub fn string(inout self, number: Int, value: String) -> Unit {
+    self.bytes(number, value: Bytes.from_text(value))
+  }
+
+  // Appends what is kept of fields that were not known.
+  pub fn raw(inout self, data: Bytes) -> Unit {
+    self.data.append(data)
+  }
+
+  // Packed repeated fields. Nothing is written for an empty list.
+  pub fn packed_int32(inout self, number: Int, values: List[Int32]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.varint(Int.from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_int64(inout self, number: Int, values: List[Int64]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.varint(Int.from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_uint32(inout self, number: Int, values: List[UInt32]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.varint(Int.from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_uint64(inout self, number: Int, values: List[UInt64]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.varint(Int.wrapping_from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_sint32(inout self, number: Int, values: List[Int32]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.varint(pw_zigzag(Int.from(v)))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_sint64(inout self, number: Int, values: List[Int64]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.varint(pw_zigzag(Int.from(v)))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_bool(inout self, number: Int, values: List[Bool]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.data.push(if v { 1 } else { 0 })
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_fixed32(inout self, number: Int, values: List[UInt32]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.word(Int.from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_sfixed32(inout self, number: Int, values: List[Int32]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.word(Int.from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_float(inout self, number: Int, values: List[Float64]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.word(pw_float_bits(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_fixed64(inout self, number: Int, values: List[UInt64]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.data.push_i64_le(Int.wrapping_from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_sfixed64(inout self, number: Int, values: List[Int64]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.data.push_i64_le(Int.from(v))
+    }
+    self.bytes(number, value: body.data)
+  }
+
+  pub fn packed_double(inout self, number: Int, values: List[Float64]) -> Unit {
+    if values.is_empty() { return }
+    var body = ProtoWriter.new()
+    for v in values {
+      body.data.push_i64_le(v.to_bits())
+    }
+    self.bytes(number, value: body.data)
+  }
+}
+
+// ----- reading -----
+
+pub record ProtoTag {
+  pub number: Int
+  pub wire: Int
+}
+
+pub record ProtoReader {
+  pub data: Bytes
+  pub at: Int
+  // Where the message being read ends.
+  pub end: Int
+  pub depth: Int
+  pub max_depth: Int
+}
+
+impl ProtoReader {
+  pub fn new(data: Bytes, max_depth: Int = 100) -> ProtoReader = ProtoReader(
+    data: data,
+    at: 0,
+    end: data.len(),
+    depth: 0,
+    max_depth: max_depth,
+  )
+
+  pub fn fail(self, message: String) -> ProtoError = ProtoError(message: message, offset: self.at)
+
+  pub fn done(self) -> Bool = self.at >= self.end
+
+  pub fn varint(inout self) -> Result[Int, ProtoError] {
+    var at = self.at
+    if at >= self.end { return Err(self.fail("the data ends too soon")) }
+    var b = self.data[at]
+    at += 1
+    var out = b.bit_and(127)
+    var shift = 7
+    while b >= 128 {
+      if at >= self.end { return Err(self.fail("the data ends too soon")) }
+      if shift > 63 { return Err(self.fail("a varint of more than ten bytes")) }
+      b = self.data[at]
+      at += 1
+      // The tenth byte has one bit left to give.
+      out = out.bit_or(b.bit_and(127).shift_left(shift))
+      shift += 7
+    }
+    self.at = at
+    Ok(out)
+  }
+
+  pub fn tag(inout self) -> Result[ProtoTag, ProtoError] {
+    let n = self.varint()?
+    if n < 0 or n > 4294967295 { return Err(self.fail("a tag of more than 32 bits")) }
+    let number = n.shift_right(3)
+    let wire = n.bit_and(7)
+    if number == 0 { return Err(self.fail("field number 0")) }
+    if wire > 5 { return Err(self.fail("wire type ${wire} does not exist")) }
+    Ok(ProtoTag(number: number, wire: wire))
+  }
+
+  // The length of a field that says it; never more than what is there.
+  pub fn length(inout self) -> Result[Int, ProtoError] {
+    let n = self.varint()?
+    if n < 0 or n > self.end - self.at {
+      return Err(self.fail("a length beyond the end of the data"))
+    }
+    Ok(n)
+  }
+
+  pub fn int32(inout self) -> Result[Int32, ProtoError] = Ok(Int32.wrapping_from(self.varint()?))
+
+  pub fn int64(inout self) -> Result[Int64, ProtoError] = Ok(Int64.from(self.varint()?))
+
+  pub fn uint32(inout self) -> Result[UInt32, ProtoError] = Ok(UInt32.wrapping_from(self.varint()?))
+
+  pub fn uint64(inout self) -> Result[UInt64, ProtoError] = Ok(UInt64.wrapping_from(self.varint()?))
+
+  pub fn sint32(inout self) -> Result[Int32, ProtoError] = Ok(
+    Int32.wrapping_from(pw_unzigzag(self.varint()?.bit_and(4294967295))),
+  )
+
+  pub fn sint64(inout self) -> Result[Int64, ProtoError] = Ok(
+    Int64.from(pw_unzigzag(self.varint()?)),
+  )
+
+  pub fn bool(inout self) -> Result[Bool, ProtoError] = Ok(self.varint()? != 0)
+
+  // Four bytes as an unsigned number.
+  pub fn word(inout self) -> Result[Int, ProtoError] {
+    if self.end - self.at < 4 { return Err(self.fail("the data ends too soon")) }
+    let a = self.at
+    self.at += 4
+    Ok(
+      self.data[a] + self.data[a + 1] * 256 + self.data[a + 2] * 65536 + self.data[a + 3] * 16777216,
+    )
+  }
+
+  pub fn long(inout self) -> Result[Int, ProtoError] {
+    let low = self.word()?
+    let high = self.word()?
+    Ok(low.bit_or(high.shift_left(32)))
+  }
+
+  pub fn fixed32(inout self) -> Result[UInt32, ProtoError] = Ok(UInt32.wrapping_from(self.word()?))
+
+  pub fn sfixed32(inout self) -> Result[Int32, ProtoError] = Ok(Int32.wrapping_from(self.word()?))
+
+  pub fn float(inout self) -> Result[Float64, ProtoError] = Ok(pw_float_value(self.word()?))
+
+  pub fn fixed64(inout self) -> Result[UInt64, ProtoError] = Ok(UInt64.wrapping_from(self.long()?))
+
+  pub fn sfixed64(inout self) -> Result[Int64, ProtoError] = Ok(Int64.from(self.long()?))
+
+  pub fn double(inout self) -> Result[Float64, ProtoError] = Ok(Float64.from_bits(self.long()?))
+
+  pub fn bytes(inout self) -> Result[Bytes, ProtoError] {
+    let n = self.length()?
+    let out = self.data.slice(self.at, self.at + n)
+    self.at += n
+    Ok(out)
+  }
+
+  // Text, which has to be UTF-8.
+  pub fn string(inout self) -> Result[String, ProtoError] {
+    match self.bytes()?.to_text() {
+      Ok(s) => Ok(s)
+      Err(_) => Err(self.fail("a string that is not UTF-8"))
+    }
+  }
+
+  // Goes into a field of a length: what follows is read up to its end only. Gives what `leave`
+  // needs to go on after it.
+  pub fn enter(inout self) -> Result[Int, ProtoError] {
+    let n = self.length()?
+    if self.depth >= self.max_depth { return Err(self.fail("nested too deeply")) }
+    let outer = self.end
+    self.end = self.at + n
+    self.depth += 1
+    Ok(outer)
+  }
+
+  pub fn leave(inout self, outer: Int) -> Unit {
+    self.at = self.end
+    self.end = outer
+    self.depth -= 1
+  }
+
+  // Passes over the value of a field whose tag was just read, a whole group included.
+  pub fn skip(inout self, tag: ProtoTag) -> Result[Unit, ProtoError] {
+    match tag.wire {
+      0 => { let _ = self.varint()? }
+      1 => { let _ = self.long()? }
+      2 => {
+        let n = self.length()?
+        self.at += n
+      }
+      3 => {
+        if self.depth >= self.max_depth { return Err(self.fail("nested too deeply")) }
+        self.depth += 1
+        loop {
+          if self.done() { return Err(self.fail("a group without its end")) }
+          let inner = self.tag()?
+          if inner.wire == PW_END_GROUP {
+            if inner.number != tag.number { return Err(self.fail("the end of another group")) }
+            break
+          }
+          self.skip(inner)?
+        }
+        self.depth -= 1
+      }
+      4 => return Err(self.fail("the end of a group that was not begun"))
+      _ => { let _ = self.word()? }
+    }
+    Ok(())
+  }
+
+  // Packed repeated fields, appended to what is there.
+  pub fn packed_int32(inout self, inout into: List[Int32]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.int32()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_int64(inout self, inout into: List[Int64]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.int64()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_uint32(inout self, inout into: List[UInt32]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.uint32()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_uint64(inout self, inout into: List[UInt64]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.uint64()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_sint32(inout self, inout into: List[Int32]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.sint32()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_sint64(inout self, inout into: List[Int64]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.sint64()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_bool(inout self, inout into: List[Bool]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.bool()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_fixed32(inout self, inout into: List[UInt32]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.fixed32()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_sfixed32(inout self, inout into: List[Int32]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.sfixed32()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_float(inout self, inout into: List[Float64]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.float()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_fixed64(inout self, inout into: List[UInt64]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.fixed64()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_sfixed64(inout self, inout into: List[Int64]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.sfixed64()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+
+  pub fn packed_double(inout self, inout into: List[Float64]) -> Result[Unit, ProtoError] {
+    let outer = self.enter()?
+    while not self.done() {
+      into.push(self.double()?)
+    }
+    self.leave(outer)
+    Ok(())
+  }
+}

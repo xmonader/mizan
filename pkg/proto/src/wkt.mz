@@ -1,0 +1,1231 @@
+// The well-known types of `google.protobuf`, which have forms of their own in JSON. Generated code
+// uses these for the imports of `google/protobuf/*.proto`.
+module wkt
+
+import message.{ProtoEnum, ProtoJson, ProtoJsonIn, ProtoJsonOptions, ProtoMessage, ProtoTypes, proto_from_bool, proto_from_bytes, proto_from_double, proto_from_float, proto_from_int32, proto_from_int64, proto_from_string, proto_from_uint32, proto_from_uint64, proto_json_array, proto_json_bool, proto_json_bytes, proto_json_double, proto_json_float, proto_json_int32, proto_json_int64, proto_json_members, proto_json_map, proto_json_string, proto_json_uint32, proto_json_uint64, proto_read, proto_write}
+import wire.{ProtoError, ProtoReader, ProtoTag, ProtoWriter}
+import std.json.{Json}
+
+pub record ProtoDoubleValue {
+  pub value: Float64 = 0.0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoDoubleValue {
+  fn proto_name() -> String = "google.protobuf.DoubleValue"
+
+  fn proto_new() -> Self = ProtoDoubleValue()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value.to_bits() != 0 { out.double(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      9 => { self.value = input.double()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_double(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_double(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoFloatValue {
+  pub value: Float64 = 0.0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoFloatValue {
+  fn proto_name() -> String = "google.protobuf.FloatValue"
+
+  fn proto_new() -> Self = ProtoFloatValue()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value.to_bits() != 0 { out.float(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      13 => { self.value = input.float()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_float(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_float(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoInt64Value {
+  pub value: Int64 = 0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoInt64Value {
+  fn proto_name() -> String = "google.protobuf.Int64Value"
+
+  fn proto_new() -> Self = ProtoInt64Value()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value != 0 { out.int64(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.value = input.int64()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_int64(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_int64(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoUInt64Value {
+  pub value: UInt64 = 0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoUInt64Value {
+  fn proto_name() -> String = "google.protobuf.UInt64Value"
+
+  fn proto_new() -> Self = ProtoUInt64Value()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value != 0 { out.uint64(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.value = input.uint64()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_uint64(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_uint64(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoInt32Value {
+  pub value: Int32 = 0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoInt32Value {
+  fn proto_name() -> String = "google.protobuf.Int32Value"
+
+  fn proto_new() -> Self = ProtoInt32Value()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value != 0 { out.int32(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.value = input.int32()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_int32(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_int32(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoUInt32Value {
+  pub value: UInt32 = 0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoUInt32Value {
+  fn proto_name() -> String = "google.protobuf.UInt32Value"
+
+  fn proto_new() -> Self = ProtoUInt32Value()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value != 0 { out.uint32(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.value = input.uint32()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_uint32(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_uint32(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoBoolValue {
+  pub value: Bool = false
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoBoolValue {
+  fn proto_name() -> String = "google.protobuf.BoolValue"
+
+  fn proto_new() -> Self = ProtoBoolValue()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value { out.bool(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.value = input.bool()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_bool(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_bool(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoStringValue {
+  pub value: String = ""
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoStringValue {
+  fn proto_name() -> String = "google.protobuf.StringValue"
+
+  fn proto_new() -> Self = ProtoStringValue()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.value != "" { out.string(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.value = input.string()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_string(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_string(value)?
+    Ok(())
+  }
+}
+
+pub record ProtoBytesValue {
+  pub value: Bytes = Bytes.empty()
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoBytesValue {
+  fn proto_name() -> String = "google.protobuf.BytesValue"
+
+  fn proto_new() -> Self = ProtoBytesValue()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if not self.value.is_empty() { out.bytes(1, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.value = input.bytes()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(proto_json_bytes(self.value))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.value = proto_from_bytes(value)?
+    Ok(())
+  }
+}
+
+// The number of days from 1970-01-01 to a date, and back (the proleptic Gregorian calendar).
+fn pk_days(year: Int, month: Int, day: Int) -> Int {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let yoe = y - era * 400
+  let mp = (month + 9) % 12
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+}
+
+fn pk_date(days: Int) -> (Int, Int, Int) {
+  let z = days + 719468
+  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10 { mp + 3 } else { mp - 9 }
+  (yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month, day)
+}
+
+fn pk_pad(n: Int, width: Int) -> String = n.to_string().pad_left(width, "0")
+
+// The fraction of a second with 0, 3, 6 or 9 digits.
+fn pk_fraction(nanos: Int) -> String {
+  if nanos == 0 { return "" }
+  if nanos % 1000000 == 0 { return ".${pk_pad(nanos / 1000000, width: 3)}" }
+  if nanos % 1000 == 0 { return ".${pk_pad(nanos / 1000, width: 6)}" }
+  ".${pk_pad(nanos, width: 9)}"
+}
+
+// The digits at `at..<at + count`, as a number; -1 when they are not all digits.
+fn pk_digits(cs: List[Int], at: Int, count: Int) -> Int {
+  if at < 0 or at + count > cs.len() { return -1 }
+  var n = 0
+  for i in at..<at + count {
+    if cs[i] < 48 or cs[i] > 57 { return -1 }
+    n = n * 10 + cs[i] - 48
+  }
+  n
+}
+
+// The nanoseconds of a fraction that begins at `at`, and where it ends; None when it is none.
+fn pk_nanos(cs: List[Int], at: Int) -> Option[(Int, Int)] {
+  if at >= cs.len() or cs[at] != 46 { return Some((0, at)) }
+  var end = at + 1
+  while end < cs.len() and cs[end] >= 48 and cs[end] <= 57 {
+    end += 1
+  }
+  let count = end - at - 1
+  if count < 1 or count > 9 { return None }
+  var nanos = pk_digits(cs, at: at + 1, count: count)
+  for _ in count..<9 {
+    nanos *= 10
+  }
+  Some((nanos, end))
+}
+
+const PK_FIRST_SECOND: Int = -62135596800
+
+const PK_LAST_SECOND: Int = 253402300799
+
+const PK_MAX_DURATION: Int = 315576000000
+
+fn pk_format_time(seconds: Int, nanos: Int) -> Result[String, String] {
+  if seconds < PK_FIRST_SECOND or seconds > PK_LAST_SECOND or nanos < 0 or nanos > 999999999 {
+    return Err("a Timestamp out of range")
+  }
+  var days = seconds / 86400
+  var rest = seconds % 86400
+  if rest < 0 {
+    days -= 1
+    rest += 86400
+  }
+  let (year, month, day) = pk_date(days)
+  Ok(
+    "${pk_pad(year, width: 4)}-${pk_pad(month, width: 2)}-${pk_pad(day, width: 2)}T${pk_pad(rest / 3600, width: 2)}:${pk_pad(rest / 60 % 60, width: 2)}:${pk_pad(rest % 60, width: 2)}${pk_fraction(nanos)}Z",
+  )
+}
+
+// RFC 3339, with `T` and `Z` in capitals.
+fn pk_parse_time(text: String) -> Result[(Int, Int), String] {
+  let bad = "not an RFC 3339 time"
+  let cs = text.codes()
+  if cs.len() < 20 or cs[4] != 45 or cs[7] != 45 or cs[10] != 84 or cs[13] != 58 or cs[16] != 58 {
+    return Err(bad)
+  }
+  let year = pk_digits(cs, at: 0, count: 4)
+  let month = pk_digits(cs, at: 5, count: 2)
+  let day = pk_digits(cs, at: 8, count: 2)
+  let hour = pk_digits(cs, at: 11, count: 2)
+  let minute = pk_digits(cs, at: 14, count: 2)
+  let second = pk_digits(cs, at: 17, count: 2)
+  if year < 1 or month < 1 or month > 12 or day < 1 or hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+    return Err(bad)
+  }
+  let days = pk_days(year, month: month, day: day)
+  if pk_date(days) != (year, month, day) { return Err("no such day") }
+  let fraction = match pk_nanos(cs, at: 19) {
+    Some(f) => f
+    None => return Err(bad)
+  }
+  var at = fraction.1
+  var offset = 0
+  if at < cs.len() and cs[at] == 90 {
+    at += 1
+  } else if at < cs.len() and (cs[at] == 43 or cs[at] == 45) {
+    let h = pk_digits(cs, at: at + 1, count: 2)
+    let m = pk_digits(cs, at: at + 4, count: 2)
+    if h < 0 or h > 23 or m < 0 or m > 59 or cs[at + 3] != 58 { return Err(bad) }
+    offset = (h * 3600 + m * 60) * (if cs[at] == 43 { 1 } else { -1 })
+    at += 6
+  } else {
+    return Err(bad)
+  }
+  if at != cs.len() { return Err(bad) }
+  let seconds = days * 86400 + hour * 3600 + minute * 60 + second - offset
+  if seconds < PK_FIRST_SECOND or seconds > PK_LAST_SECOND {
+    return Err("a Timestamp out of range")
+  }
+  Ok((seconds, fraction.0))
+}
+
+fn pk_format_duration(seconds: Int, nanos: Int) -> Result[String, String] {
+  if seconds < -PK_MAX_DURATION or seconds > PK_MAX_DURATION or nanos < -999999999 or nanos > 999999999 or seconds > 0 and nanos < 0 or seconds < 0 and nanos > 0 {
+    return Err("a Duration out of range")
+  }
+  let sign = if seconds < 0 or nanos < 0 { "-" } else { "" }
+  Ok("${sign}${seconds.abs()}${pk_fraction(nanos.abs())}s")
+}
+
+fn pk_parse_duration(text: String) -> Result[(Int, Int), String] {
+  let bad = "not a duration such as \"1.5s\""
+  let cs = text.codes()
+  if cs.len() < 2 or cs[cs.len() - 1] != 115 { return Err(bad) }
+  let start = if cs[0] == 45 { 1 } else { 0 }
+  var end = start
+  while end < cs.len() and cs[end] >= 48 and cs[end] <= 57 {
+    end += 1
+  }
+  if end == start or end - start > 12 { return Err(bad) }
+  let seconds = pk_digits(cs, at: start, count: end - start)
+  let fraction = match pk_nanos(cs, at: end) {
+    Some(f) => f
+    None => return Err(bad)
+  }
+  if fraction.1 != cs.len() - 1 { return Err(bad) }
+  if seconds > PK_MAX_DURATION { return Err("a Duration out of range") }
+  if start == 1 { return Ok((-seconds, -fraction.0)) }
+  Ok((seconds, fraction.0))
+}
+
+pub record ProtoTimestamp {
+  pub seconds: Int64 = 0
+  pub nanos: Int32 = 0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoTimestamp {
+  fn proto_name() -> String = "google.protobuf.Timestamp"
+
+  fn proto_new() -> Self = ProtoTimestamp()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.seconds != 0 { out.int64(1, value: self.seconds) }
+    if self.nanos != 0 { out.int32(2, value: self.nanos) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.seconds = input.int64()? }
+      16 => { self.nanos = input.int32()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(JsonStr(s: pk_format_time(Int.from(self.seconds), nanos: Int.from(self.nanos))?))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    let time = pk_parse_time(proto_from_string(value)?)?
+    self.seconds = Int64.from(time.0)
+    self.nanos = Int32.narrow(time.1)
+    Ok(())
+  }
+}
+
+pub record ProtoDuration {
+  pub seconds: Int64 = 0
+  pub nanos: Int32 = 0
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoDuration {
+  fn proto_name() -> String = "google.protobuf.Duration"
+
+  fn proto_new() -> Self = ProtoDuration()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.seconds != 0 { out.int64(1, value: self.seconds) }
+    if self.nanos != 0 { out.int32(2, value: self.nanos) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.seconds = input.int64()? }
+      16 => { self.nanos = input.int32()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    Ok(JsonStr(s: pk_format_duration(Int.from(self.seconds), nanos: Int.from(self.nanos))?))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    let time = pk_parse_duration(proto_from_string(value)?)?
+    self.seconds = Int64.from(time.0)
+    self.nanos = Int32.narrow(time.1)
+    Ok(())
+  }
+}
+
+pub record ProtoEmpty {
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoEmpty {
+  fn proto_name() -> String = "google.protobuf.Empty"
+
+  fn proto_new() -> Self = ProtoEmpty()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] = Ok(
+    false,
+  )
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+}
+
+// `a.b_c` is `a.bC` in JSON; a path for which that cannot be undone is refused.
+fn pk_camel(path: String) -> Result[String, String] {
+  var out = ""
+  var up = false
+  for c in path.chars() {
+    if c >= "A" and c <= "Z" or up and not (c >= "a" and c <= "z") {
+      return Err("the path `${path}` has no JSON form")
+    }
+    if c == "_" {
+      up = true
+    } else {
+      out += if up { c.to_upper() } else { c }
+      up = false
+    }
+  }
+  if up { return Err("the path `${path}` has no JSON form") }
+  Ok(out)
+}
+
+fn pk_snake(path: String) -> Result[String, String] {
+  var out = ""
+  for c in path.chars() {
+    if c == "_" { return Err("a field mask has lowerCamelCase paths in JSON") }
+    if c >= "A" and c <= "Z" {
+      out += "_"
+      out += c.to_lower()
+    } else {
+      out += c
+    }
+  }
+  Ok(out)
+}
+
+pub record ProtoFieldMask {
+  pub paths: List[String] = []
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoFieldMask {
+  fn proto_name() -> String = "google.protobuf.FieldMask"
+
+  fn proto_new() -> Self = ProtoFieldMask()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    for p in self.paths {
+      out.string(1, value: p)
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => self.paths.push(input.string()?)
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    var parts: List[String] = []
+    for p in self.paths {
+      parts.push(pk_camel(p)?)
+    }
+    Ok(JsonStr(s: parts.join(",")))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    let text = proto_from_string(value)?
+    for part in text.split(",") {
+      if part != "" { self.paths.push(pk_snake(part)?) }
+    }
+    Ok(())
+  }
+}
+
+pub enum ProtoNullValue {
+  ProtoNullValue_NULL_VALUE
+  ProtoNullValue_Unrecognized(n: Int32)
+}
+
+impl ProtoEnum for ProtoNullValue {
+  fn number(self) -> Int32 {
+    match self {
+      ProtoNullValue_NULL_VALUE => 0
+      ProtoNullValue_Unrecognized(n: n) => n
+    }
+  }
+
+  fn name(self) -> Option[String] {
+    match self {
+      ProtoNullValue_NULL_VALUE => Some("NULL_VALUE")
+      ProtoNullValue_Unrecognized(n: _) => None
+    }
+  }
+
+  fn of_number(n: Int32) -> Option[Self] = Some(
+    if n == 0 { ProtoNullValue_NULL_VALUE } else { ProtoNullValue_Unrecognized(n: n) },
+  )
+
+  fn of_name(name: String) -> Option[Self] = if name == "NULL_VALUE" {
+    Some(ProtoNullValue_NULL_VALUE)
+  } else {
+    None
+  }
+}
+
+// The kind of a `google.protobuf.Value`.
+pub enum ProtoValueKind {
+  ProtoNull
+  ProtoNumber(value: Float64)
+  ProtoString(value: String)
+  ProtoBool(value: Bool)
+  ProtoObject(value: ProtoStruct)
+  ProtoArray(value: ProtoListValue)
+}
+
+pub record ProtoStruct {
+  pub fields: Map[String, ProtoValue] = Map.empty()
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoStruct {
+  fn proto_name() -> String = "google.protobuf.Struct"
+
+  fn proto_new() -> Self = ProtoStruct()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    for key in self.fields.keys() {
+      var entry = ProtoWriter.new()
+      entry.string(1, value: key)
+      proto_write(self.fields.get(key).or(ProtoValue()), out: inout entry, number: 2)
+      out.bytes(1, value: entry.data)
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => {
+        let outer = input.enter()?
+        var key = ""
+        var item = ProtoValue()
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            10 => { key = input.string()? }
+            18 => proto_read(inout item, input: inout input)?
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        self.fields.insert(key, item)
+      }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    var members: List[(String, Json)] = []
+    for key in self.fields.keys() {
+      members.push((key, self.fields.get(key).or(ProtoValue()).to_json_value(options)?))
+    }
+    Ok(JsonObj(fields: members))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    for member in proto_json_map(value)? {
+      var item = ProtoValue()
+      item.from_json_value(member.1, input: inout input)?
+      self.fields.insert(member.0, item)
+    }
+    Ok(())
+  }
+}
+
+pub record ProtoListValue {
+  pub values: List[ProtoValue] = []
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoListValue {
+  fn proto_name() -> String = "google.protobuf.ListValue"
+
+  fn proto_new() -> Self = ProtoListValue()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    for v in self.values {
+      proto_write(v, out: inout out, number: 1)
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => {
+        var item = ProtoValue()
+        proto_read(inout item, input: inout input)?
+        self.values.push(item)
+      }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    var items: List[Json] = []
+    for v in self.values {
+      items.push(v.to_json_value(options)?)
+    }
+    Ok(JsonArr(items: items))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    for item in proto_json_array(value)? {
+      var v = ProtoValue()
+      v.from_json_value(item, input: inout input)?
+      self.values.push(v)
+    }
+    Ok(())
+  }
+}
+
+pub record ProtoValue {
+  pub kind: Option[ProtoValueKind] = None
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoValue {
+  fn proto_name() -> String = "google.protobuf.Value"
+
+  fn proto_new() -> Self = ProtoValue()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    match self.kind {
+      Some(ProtoNull) => out.int32(1, value: 0)
+      Some(ProtoNumber(value: v)) => out.double(2, value: v)
+      Some(ProtoString(value: v)) => out.string(3, value: v)
+      Some(ProtoBool(value: v)) => out.bool(4, value: v)
+      Some(ProtoObject(value: v)) => proto_write(v, out: inout out, number: 5)
+      Some(ProtoArray(value: v)) => proto_write(v, out: inout out, number: 6)
+      None => ()
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => {
+        let _ = input.varint()?
+        self.kind = Some(ProtoNull)
+      }
+      17 => { self.kind = Some(ProtoNumber(value: input.double()?)) }
+      26 => { self.kind = Some(ProtoString(value: input.string()?)) }
+      32 => { self.kind = Some(ProtoBool(value: input.bool()?)) }
+      42 => {
+        var inner = match self.kind {
+          Some(ProtoObject(value: v)) => v
+          _ => ProtoStruct()
+        }
+        self.kind = None
+        proto_read(inout inner, input: inout input)?
+        self.kind = Some(ProtoObject(value: inner))
+      }
+      50 => {
+        var inner = match self.kind {
+          Some(ProtoArray(value: v)) => v
+          _ => ProtoListValue()
+        }
+        self.kind = None
+        proto_read(inout inner, input: inout input)?
+        self.kind = Some(ProtoArray(value: inner))
+      }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    match self.kind {
+      Some(ProtoNull) => Ok(JsonNull)
+      Some(ProtoNumber(value: v)) => {
+        if v - v != 0.0 { return Err("a Value cannot hold NaN or an infinity in JSON") }
+        Ok(JsonNum(n: v))
+      }
+      Some(ProtoString(value: v)) => Ok(JsonStr(s: v))
+      Some(ProtoBool(value: v)) => Ok(JsonBool(b: v))
+      Some(ProtoObject(value: v)) => v.to_json_value(options)
+      Some(ProtoArray(value: v)) => v.to_json_value(options)
+      None => Err("a Value with nothing set has no JSON form")
+    }
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    self.kind = Some(
+      match value {
+        JsonNull => ProtoNull
+        JsonBool(b: b) => ProtoBool(value: b)
+        JsonInt(n: n) => ProtoNumber(value: n.to_float())
+        JsonNum(n: x) => ProtoNumber(value: x)
+        JsonStr(s: s) => ProtoString(value: s)
+        JsonArr(items: _) => {
+          var list = ProtoListValue()
+          list.from_json_value(value, input: inout input)?
+          ProtoArray(value: list)
+        }
+        JsonObj(fields: _) => {
+          var object = ProtoStruct()
+          object.from_json_value(value, input: inout input)?
+          ProtoObject(value: object)
+        }
+      },
+    )
+    Ok(())
+  }
+}
+
+// Adds the well-known types, so that an `Any` may hold them.
+pub fn proto_add_well_known(inout types: ProtoTypes) -> Unit {
+  types.add(ProtoAny())
+  types.add(ProtoTimestamp())
+  types.add(ProtoDuration())
+  types.add(ProtoFieldMask())
+  types.add(ProtoStruct())
+  types.add(ProtoValue())
+  types.add(ProtoListValue())
+  types.add(ProtoEmpty())
+  types.add(ProtoDoubleValue())
+  types.add(ProtoFloatValue())
+  types.add(ProtoInt64Value())
+  types.add(ProtoUInt64Value())
+  types.add(ProtoInt32Value())
+  types.add(ProtoUInt32Value())
+  types.add(ProtoBoolValue())
+  types.add(ProtoStringValue())
+  types.add(ProtoBytesValue())
+}
+
+// The type that the URL of an `Any` names: what follows its last `/`.
+fn pk_type_name(url: String) -> Result[String, String] {
+  let parts = url.split("/")
+  if parts.len() < 2 or parts[parts.len() - 1] == "" {
+    return Err("`${url}` is not the URL of a type")
+  }
+  Ok(parts[parts.len() - 1])
+}
+
+pub record ProtoAny {
+  pub type_url: String = ""
+  pub value: Bytes = Bytes.empty()
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for ProtoAny {
+  fn proto_name() -> String = "google.protobuf.Any"
+
+  fn proto_new() -> Self = ProtoAny()
+
+  fn write_fields(self, inout out: ProtoWriter) {
+    if self.type_url != "" { out.string(1, value: self.type_url) }
+    if not self.value.is_empty() { out.bytes(2, value: self.value) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.type_url = input.string()? }
+      18 => { self.value = input.bytes()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn json_special() -> Bool = true
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())
+
+  fn json_number(name: String) -> Int = 0
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(
+    (),
+  )
+
+  fn to_json_value(self, options: ProtoJsonOptions) -> Result[Json, String] {
+    if self.type_url == "" and self.value.is_empty() { return Ok(JsonObj(fields: [])) }
+    let name = pk_type_name(self.type_url)?
+    var types = options.types
+    if not types.codecs.contains_key(name) { proto_add_well_known(inout types) }
+    let codec = match types.codecs.get(name) {
+      Some(c) => c
+      None => return Err("the type `${name}` of an Any is not known")
+    }
+    if options.nesting >= 100 { return Err("nested too deeply") }
+    let read = codec.to_json
+    let inner = read(self.value, options with { nesting: options.nesting + 1 })?
+    var members: List[(String, Json)] = [("@type", JsonStr(s: self.type_url))]
+    if codec.plain {
+      for member in proto_json_members(inner)? {
+        members.push(member)
+      }
+    } else {
+      members.push(("value", inner))
+    }
+    Ok(JsonObj(fields: members))
+  }
+
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    let members = proto_json_members(value)?
+    if members.is_empty() { return Ok(()) }
+    var url = ""
+    var rest: List[(String, Json)] = []
+    for member in members {
+      if member.0 == "@type" {
+        if url != "" { return Err("`@type` is given twice") }
+        url = proto_from_string(member.1)?
+      } else {
+        rest.push(member)
+      }
+    }
+    let name = pk_type_name(url)?
+    var types = input.options.types
+    if not types.codecs.contains_key(name) { proto_add_well_known(inout types) }
+    let codec = match types.codecs.get(name) {
+      Some(c) => c
+      None => return Err("the type `${name}` of an Any is not known")
+    }
+    if input.options.nesting >= 100 { return Err("nested too deeply") }
+    var body = JsonObj(fields: rest)
+    if not codec.plain {
+      if rest.len() != 1 or rest[0].0 != "value" {
+        return Err("an Any of ${name} has `@type` and `value`")
+      }
+      body = rest[0].1
+    }
+    let write = codec.from_json
+    self.value = write(body, input.options with { nesting: input.options.nesting + 1 })?
+    self.type_url = url
+    Ok(())
+  }
+}
+
+// An `Any` that holds `value`.
+pub fn proto_pack[T: ProtoMessage](value: T) -> ProtoAny = ProtoAny(
+  type_url: "type.googleapis.com/${T.proto_name()}",
+  value: value.encode(),
+)
+
+// The message of type `T` that an `Any` holds; `None` when it holds another type.
+pub fn proto_unpack[T: ProtoMessage](any: ProtoAny) -> Option[Result[T, ProtoError]] {
+  if not any.type_url.ends_with("/${T.proto_name()}") { return None }
+  Some(T.decode(any.value))
+}

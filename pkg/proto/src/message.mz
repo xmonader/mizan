@@ -1,0 +1,512 @@
+// What every generated message is: the `ProtoMessage` trait, with reading and writing in the
+// wire format and in the JSON mapping of proto3.
+module message
+
+import wire.{ProtoError, ProtoLimits, ProtoReader, ProtoTag, ProtoWriter, pw_float_bits, pw_float_value}
+import std.encoding.{Base64, Base64Url}
+import std.json.{Json}
+
+// ----- the traits -----
+
+// A message. The generator writes the `impl` for each message of a `.proto` file.
+pub trait ProtoMessage {
+  // The full name, `package.Outer.Inner`.
+  fn proto_name() -> String
+
+  // A message with nothing set.
+  fn proto_new() -> Self
+
+  // Appends the fields that are set, in the order of their numbers, then the unknown ones.
+  fn write_fields(self, inout out: ProtoWriter)
+
+  // Reads the value of the field whose tag was just read. `false`, with nothing read, when the
+  // message has no such field or it has another wire type.
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError]
+
+  // Keeps the bytes `lo..<hi` of a field that is not known, to be written again.
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int)
+
+  // The name of a required field that is not set, here or further in (proto2).
+  fn missing_required(self) -> Option[String] = None
+
+  // Puts the members of the JSON object.
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String]
+
+  // The number of the field that a JSON name means; 0 for none.
+  fn json_number(name: String) -> Int
+
+  // Takes the value of the member for field `number`.
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String]
+
+  // Whether the JSON form is not an object of the fields (the well-known types).
+  fn json_special() -> Bool = false
+
+  // The message in the wire format.
+  fn encode(self) -> Bytes {
+    var out = ProtoWriter.new()
+    self.write_fields(inout out)
+    out.data
+  }
+
+  // The message that `data` holds.
+  fn decode(data: Bytes) -> Result[Self, ProtoError] = Self.decode_with(data, limits: ProtoLimits())
+
+  fn decode_with(data: Bytes, limits: ProtoLimits) -> Result[Self, ProtoError] {
+    var value = Self.proto_new()
+    value.merge(data, limits: limits)?
+    match value.missing_required() {
+      Some(name) => Err(
+        ProtoError(message: "the required field `${name}` is not set", offset: data.len()),
+      )
+      None => Ok(value)
+    }
+  }
+
+  // Reads `data` into what is already there, as the format says for a message that comes twice.
+  fn merge(inout self, data: Bytes, limits: ProtoLimits = ProtoLimits()) -> Result[Unit, ProtoError] {
+    if data.len() > limits.max_size {
+      return Err(ProtoError(message: "a message of more than ${limits.max_size} bytes", offset: 0))
+    }
+    var input = ProtoReader.new(data, max_depth: limits.max_depth)
+    proto_read_fields(inout self, input: inout input)
+  }
+
+  // The value of the JSON mapping.
+  fn to_json_value(self, options: ProtoJsonOptions = ProtoJsonOptions()) -> Result[Json, String] {
+    var out = ProtoJson(options: options, fields: [])
+    self.write_json(inout out)?
+    Ok(JsonObj(fields: out.fields))
+  }
+
+  // Takes the value of the JSON mapping into a message with nothing set.
+  fn from_json_value(inout self, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    proto_read_object(inout self, value: value, input: inout input)
+  }
+
+  fn to_json(self, options: ProtoJsonOptions = ProtoJsonOptions()) -> Result[String, String] = Ok(
+    self.to_json_value(options)?.stringify(),
+  )
+
+  fn from_json(text: String, options: ProtoJsonOptions = ProtoJsonOptions()) -> Result[Self, String] {
+    let parsed = match Json.parse(text) {
+      Ok(v) => v
+      Err(e) => return Err("not JSON at character ${e.offset}: ${e.message}")
+    }
+    var value = Self.proto_new()
+    var input = ProtoJsonIn(options: options, depth: 0)
+    value.from_json_value(parsed, input: inout input)?
+    Ok(value)
+  }
+}
+
+// An enum of a `.proto` file.
+pub trait ProtoEnum {
+  fn number(self) -> Int32
+
+  // The name in the `.proto` file; `None` for a number that has none.
+  fn name(self) -> Option[String]
+
+  // `None` when a closed enum (proto2) has no such number; an open one takes every number.
+  fn of_number(n: Int32) -> Option[Self]
+
+  fn of_name(name: String) -> Option[Self]
+}
+
+// ----- the wire format -----
+
+// Writes `value` as field `number`.
+pub fn proto_write[T: ProtoMessage](value: T, inout out: ProtoWriter, number: Int) -> Unit {
+  var body = ProtoWriter.new()
+  value.write_fields(inout body)
+  out.bytes(number, value: body.data)
+}
+
+// Reads fields up to the end of what `input` is in.
+pub fn proto_read_fields[T: ProtoMessage](inout into: T, inout input: ProtoReader) -> Result[Unit, ProtoError] {
+  while not input.done() {
+    let start = input.at
+    let tag = input.tag()?
+    if not into.read_field(tag, input: inout input)? {
+      input.skip(tag)?
+      into.keep_unknown(input.data, lo: start, hi: input.at)
+    }
+  }
+  Ok(())
+}
+
+// Reads a message that is the value of a field.
+pub fn proto_read[T: ProtoMessage](inout into: T, inout input: ProtoReader) -> Result[Unit, ProtoError] {
+  let outer = input.enter()?
+  proto_read_fields(inout into, input: inout input)?
+  input.leave(outer)
+  Ok(())
+}
+
+// A number that a closed enum does not have is kept as a field that is not known.
+pub fn proto_unknown_varint(inout unknown: Bytes, number: Int, value: Int32) -> Unit {
+  var out = ProtoWriter.new()
+  out.int32(number, value: value)
+  unknown.append(out.data)
+}
+
+// ----- JSON: the types whose form is known by name, for `google.protobuf.Any` -----
+
+pub record ProtoCodec {
+  pub to_json: fn(Bytes, ProtoJsonOptions) -> Result[Json, String]
+  pub from_json: fn(Json, ProtoJsonOptions) -> Result[Bytes, String]
+  // Whether the JSON form is an object of the fields.
+  pub plain: Bool
+}
+
+// The messages that an `Any` may hold in JSON.
+pub record ProtoTypes {
+  pub codecs: Map[String, ProtoCodec] = Map.empty()
+}
+
+impl ProtoTypes {
+  // Makes the type of `witness`, `Foo()`, known.
+  pub fn add[T: ProtoMessage](inout self, witness: T) -> Unit {
+    self.codecs.insert(
+      T.proto_name(),
+      ProtoCodec(
+        to_json: fn(data: Bytes, options: ProtoJsonOptions) -> Result[Json, String] {
+          var value = T.proto_new()
+          match value.merge(data) {
+            Ok(_) => value.to_json_value(options)
+            Err(e) => Err("byte ${e.offset}: ${e.message}")
+          }
+        },
+        from_json: fn(json: Json, options: ProtoJsonOptions) -> Result[Bytes, String] {
+          var value = T.proto_new()
+          var input = ProtoJsonIn(options: options, depth: 0)
+          value.from_json_value(json, input: inout input)?
+          Ok(value.encode())
+        },
+        plain: not T.json_special(),
+      ),
+    )
+  }
+}
+
+// ----- JSON: writing -----
+
+pub record ProtoJsonOptions {
+  // Writes fields that hold their default too.
+  pub emit_defaults: Bool = false
+  // Writes the names of the `.proto` file instead of lowerCamelCase.
+  pub proto_names: Bool = false
+  pub enum_numbers: Bool = false
+  // Passes over members and enum names that are not known.
+  pub ignore_unknown: Bool = false
+  pub types: ProtoTypes = ProtoTypes()
+  // How many `Any` values this one is inside; 100 at most.
+  pub nesting: Int = 0
+}
+
+pub record ProtoJson {
+  pub options: ProtoJsonOptions
+  pub fields: List[(String, Json)]
+}
+
+impl ProtoJson {
+  // Adds a member; `name` is that of the `.proto` file and `json_name` the lowerCamelCase one.
+  pub fn put(inout self, name: String, json_name: String, value: Json) -> Unit {
+    self.fields.push((if self.options.proto_names { name } else { json_name }, value))
+  }
+}
+
+pub fn proto_json_int32(v: Int32) -> Json = JsonInt(n: Int.from(v))
+
+pub fn proto_json_uint32(v: UInt32) -> Json = JsonInt(n: Int.from(v))
+
+// 64-bit numbers are strings, so that nothing rounds them.
+pub fn proto_json_int64(v: Int64) -> Json = JsonStr(s: v.to_string())
+
+pub fn proto_json_uint64(v: UInt64) -> Json = JsonStr(s: v.to_string())
+
+pub fn proto_json_bool(v: Bool) -> Json = JsonBool(b: v)
+
+pub fn proto_json_string(v: String) -> Json = JsonStr(s: v)
+
+pub fn proto_json_bytes(v: Bytes) -> Json = JsonStr(s: Base64.encode(v))
+
+pub fn proto_json_double(x: Float64) -> Json {
+  if x.is_nan() { return JsonStr(s: "NaN") }
+  if x - x != 0.0 { return JsonStr(s: if x > 0.0 { "Infinity" } else { "-Infinity" }) }
+  JsonNum(n: x)
+}
+
+// A `float` with as few digits as give it back.
+pub fn proto_json_float(x: Float64) -> Json {
+  if x.is_nan() or x - x != 0.0 or x == 0.0 { return proto_json_double(x) }
+  let bits = pw_float_bits(x)
+  let exact = pw_float_value(bits)
+  // The digits of the number and where its point is.
+  let text = exact.abs().to_string()
+  var digits = ""
+  var point = -1
+  var exponent = 0
+  let parts = text.split("e")
+  if parts.len() > 1 { exponent = Int.parse(parts[1].replace("+", to: "")).or(0) }
+  for c in parts[0].chars() {
+    if c == "." { point = digits.len() } else { digits += c }
+  }
+  if point < 0 { point = digits.len() }
+  var lead = 0
+  while lead + 1 < digits.len() and digits.slice(lead, lead + 1) == "0" {
+    lead += 1
+  }
+  digits = digits.slice(lead, digits.len())
+  point += exponent - lead
+  for keep in 1..<10 {
+    if keep >= digits.len() { break }
+    var head = Int.parse(digits.slice(0, keep)).or(0)
+    if digits.slice(keep, keep + 1) >= "5" { head += 1 }
+    // Both neighbours are tried: the nearer one may belong to the next `float`.
+    for candidate in [head, head - 1, head + 1] {
+      let sign = if x < 0.0 { "-" } else { "" }
+      match Float64.parse("${sign}${candidate}e${point - keep}") {
+        Ok(y) => if pw_float_bits(y) == bits { return JsonNum(n: y) }
+        Err(_) => ()
+      }
+    }
+  }
+  JsonNum(n: exact)
+}
+
+pub fn proto_json_enum[E: ProtoEnum](value: E, options: ProtoJsonOptions) -> Json {
+  match value.name() {
+    Some(name) => if options.enum_numbers {
+      JsonInt(n: Int.from(value.number()))
+    } else {
+      JsonStr(s: name)
+    }
+    None => JsonInt(n: Int.from(value.number()))
+  }
+}
+
+// ----- JSON: reading -----
+
+pub record ProtoJsonIn {
+  pub options: ProtoJsonOptions
+  pub depth: Int
+}
+
+// The members of the object into the message.
+pub fn proto_read_object[T: ProtoMessage](inout into: T, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+  let members = proto_json_members(value)?
+  if input.depth >= 100 { return Err("nested too deeply") }
+  input.depth += 1
+  var seen: Set[Int] = Set.empty()
+  for member in members {
+    let number = T.json_number(member.0)
+    if number == 0 {
+      if input.options.ignore_unknown { continue }
+      return Err("no field `${member.0}` in ${T.proto_name()}")
+    }
+    if seen.contains(number) { return Err("the field `${member.0}` is given twice") }
+    seen.insert(number)
+    match into.read_json(number, value: member.1, input: inout input) {
+      Ok(_) => ()
+      Err(e) => return Err("`${member.0}`: ${e}")
+    }
+  }
+  input.depth -= 1
+  Ok(())
+}
+
+// A message that is the value of a member.
+pub fn proto_read_json_message[T: ProtoMessage](
+  inout into: T,
+  value: Json,
+  inout input: ProtoJsonIn,
+) -> Result[Unit, String] {
+  into.from_json_value(value, input: inout input)
+}
+
+pub fn proto_json_members(value: Json) -> Result[List[(String, Json)], String] {
+  match value {
+    JsonObj(fields: fields) => Ok(fields)
+    _ => Err("expected an object")
+  }
+}
+
+// The members of a map: no key twice.
+pub fn proto_json_map(value: Json) -> Result[List[(String, Json)], String] {
+  let members = proto_json_members(value)?
+  var seen: Set[String] = Set.empty()
+  for member in members {
+    if seen.contains(member.0) { return Err("the key `${member.0}` is given twice") }
+    seen.insert(member.0)
+  }
+  Ok(members)
+}
+
+pub fn proto_json_array(value: Json) -> Result[List[Json], String] {
+  match value {
+    JsonArr(items: items) => Ok(items)
+    _ => Err("expected an array")
+  }
+}
+
+// Whether text is a number as JSON writes one, with nothing around it.
+fn pm_number_text(s: String) -> Option[Json] {
+  if s.is_empty() { return None }
+  let cs = s.codes()
+  let first = cs[0]
+  let last = cs[cs.len() - 1]
+  if not (first == 45 or first >= 48 and first <= 57) or not (last >= 48 and last <= 57) {
+    return None
+  }
+  match Json.parse(s) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+// The whole number that a JSON number or string means.
+fn pm_int(value: Json) -> Result[Int, String] {
+  match value {
+    JsonInt(n: n) => Ok(n)
+    JsonNum(n: x) => {
+      if x != x.floor() or x < -9223372036854775808.0 or x >= 9223372036854775808.0 {
+        return Err("expected a whole number of 64 bits")
+      }
+      Ok(x.to_int())
+    }
+    JsonStr(s: s) => match pm_number_text(s) {
+      Some(v) => pm_int(v)
+      None => Err("expected a number")
+    }
+    _ => Err("expected a number")
+  }
+}
+
+pub fn proto_from_int32(value: Json) -> Result[Int32, String] = Int32.try_from(pm_int(value)?)
+
+pub fn proto_from_int64(value: Json) -> Result[Int64, String] = Ok(Int64.from(pm_int(value)?))
+
+pub fn proto_from_uint32(value: Json) -> Result[UInt32, String] = UInt32.try_from(pm_int(value)?)
+
+pub fn proto_from_uint64(value: Json) -> Result[UInt64, String] {
+  match value {
+    JsonStr(s: s) => match UInt64.parse(s) {
+      Ok(n) => Ok(n)
+      Err(_) => match pm_number_text(s) {
+        Some(v) => proto_from_uint64(v)
+        None => Err("expected a number")
+      }
+    }
+    JsonNum(n: x) => {
+      if x != x.floor() or x < 0.0 or x >= 18446744073709551616.0 {
+        return Err("expected an unsigned number of 64 bits")
+      }
+      if x < 9223372036854775808.0 { return Ok(UInt64.wrapping_from(x.to_int())) }
+      Ok(UInt64.wrapping_from((x - 9223372036854775808.0).to_int().bit_or(Int.MIN)))
+    }
+    _ => UInt64.try_from(pm_int(value)?)
+  }
+}
+
+pub fn proto_from_bool(value: Json) -> Result[Bool, String] {
+  match value {
+    JsonBool(b: b) => Ok(b)
+    _ => Err("expected true or false")
+  }
+}
+
+pub fn proto_from_string(value: Json) -> Result[String, String] {
+  match value {
+    JsonStr(s: s) => Ok(s)
+    _ => Err("expected a string")
+  }
+}
+
+// Base64, of either alphabet, with or without padding.
+pub fn proto_from_bytes(value: Json) -> Result[Bytes, String] {
+  let text = proto_from_string(value)?
+  let url = text.contains("-") or text.contains("_")
+  let got = if url {
+    if text.ends_with("=") { Base64Url.decode(text) } else { Base64Url.decode_nopad(text) }
+  } else {
+    if text.ends_with("=") { Base64.decode(text) } else { Base64.decode_nopad(text) }
+  }
+  match got {
+    Ok(data) => Ok(data)
+    Err(e) => Err("not Base64: ${e.message}")
+  }
+}
+
+pub fn proto_from_double(value: Json) -> Result[Float64, String] {
+  match value {
+    JsonInt(n: n) => Ok(n.to_float())
+    JsonNum(n: x) => {
+      if x - x != 0.0 { return Err("a number out of range") }
+      Ok(x)
+    }
+    JsonStr(s: s) => {
+      if s == "NaN" { return Ok(0.0 / 0.0) }
+      if s == "Infinity" { return Ok(1.0 / 0.0) }
+      if s == "-Infinity" { return Ok(-1.0 / 0.0) }
+      match pm_number_text(s) {
+        Some(v) => proto_from_double(v)
+        None => Err("expected a number")
+      }
+    }
+    _ => Err("expected a number")
+  }
+}
+
+pub fn proto_from_float(value: Json) -> Result[Float64, String] {
+  let x = proto_from_double(value)?
+  // A number that only rounds to infinity is one that `float` does not have.
+  if x - x == 0.0 and pw_float_bits(x).bit_and(2147483647) == 2139095040 {
+    return Err("a number out of range for float")
+  }
+  Ok(x)
+}
+
+// An enum from its name or its number. `None`: a name that is not known and may be passed over.
+pub fn proto_from_enum[E: ProtoEnum](value: Json, input: ProtoJsonIn) -> Result[Option[E], String] {
+  match value {
+    JsonStr(s: s) => {
+      let found: Option[E] = E.of_name(s)
+      if found.is_none() and not input.options.ignore_unknown {
+        return Err("no value `${s}` in this enum")
+      }
+      Ok(found)
+    }
+    _ => {
+      let n = proto_from_int32(value)?
+      let found: Option[E] = E.of_number(n)
+      if found.is_none() and not input.options.ignore_unknown {
+        return Err("no value ${n} in this enum")
+      }
+      Ok(found)
+    }
+  }
+}
+
+// ----- keys of maps, which are strings in JSON -----
+
+pub fn proto_key_int32(key: String) -> Result[Int32, String] = proto_from_int32(JsonStr(s: key))
+
+pub fn proto_key_int64(key: String) -> Result[Int64, String] = proto_from_int64(JsonStr(s: key))
+
+pub fn proto_key_uint32(key: String) -> Result[UInt32, String] = proto_from_uint32(JsonStr(s: key))
+
+pub fn proto_key_uint64(key: String) -> Result[UInt64, String] = proto_from_uint64(JsonStr(s: key))
+
+pub fn proto_key_bool(key: String) -> Result[Bool, String] {
+  if key == "true" { return Ok(true) }
+  if key == "false" { return Ok(false) }
+  Err("expected the key `true` or `false`")
+}
+
+// The same for an entry of a map, whose bytes are `data[lo..<hi]` with their length.
+pub fn proto_unknown_entry(inout unknown: Bytes, number: Int, data: Bytes, lo: Int, hi: Int) -> Unit {
+  var out = ProtoWriter.new()
+  out.tag(number, wire: 2)
+  unknown.append(out.data)
+  unknown.append_slice(data, lo, hi)
+}
