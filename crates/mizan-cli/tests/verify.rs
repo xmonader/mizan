@@ -219,7 +219,7 @@ fn trust_proofs_uses_the_proof_cache() {
 fn c_body<'c>(c: &'c str, name: &str) -> &'c str {
     let pat = format!("_{name}(");
     // A scalar result is an `int64_t` or `double`, anything else a `V`.
-    let start = c.lines().position(|l| ["static V f", "static int64_t f", "static double f"].iter().any(|p| l.starts_with(p)) && l.contains(&pat) && l.ends_with('{')).unwrap_or_else(|| panic!("no C function for `{name}`"));
+    let start = c.lines().position(|l| ["static V ", "static int64_t ", "static double "].iter().any(|p| l.starts_with(p)) && l.contains(&pat) && l.ends_with('{')).unwrap_or_else(|| panic!("no C function for `{name}`"));
     let off: usize = c.lines().take(start).map(|l| l.len() + 1).sum();
     let rest = &c[off..];
     // Bodies are not indented: the function ends where the next top-level definition starts.
