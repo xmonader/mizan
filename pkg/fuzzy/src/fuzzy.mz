@@ -104,7 +104,13 @@ impl Needle {
     if m > FZ_MAX_QUERY { return None }
     var original = text.chars()
     if original.len() > FZ_MAX_TEXT { original = original.take(FZ_MAX_TEXT) }
-    let cs = if self.fold { original.map(fn(c) => c.to_lower()) } else { original }
+    var cs = original
+    if self.fold {
+      // At once where that keeps one character for one, which is nearly always.
+      cs = text.to_lower().chars()
+      if cs.len() != text.len() { cs = original.map(fn(c) => c.to_lower()) }
+      if cs.len() > original.len() { cs = cs.take(original.len()) }
+    }
     if not self.appears(cs) { return None }
     let n = cs.len()
     let bonus = fz_bonus(original)
