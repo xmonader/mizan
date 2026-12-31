@@ -116,6 +116,8 @@ pub(crate) struct Ck<'a> {
     diags: Vec<Diagnostic>,
     warnings: Vec<Diagnostic>,
     subst: Vec<Option<Ty>>,
+    /// The variables bound so far, in order, so that a unification that fails can be taken back.
+    trail: Vec<u32>,
     decls: HashMap<String, &'a Item>,
     trait_names: HashSet<String>,
     types: HashMap<String, TDef<'a>>,
@@ -200,6 +202,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         diags: Vec::new(),
         warnings: Vec::new(),
         subst: Vec::new(),
+        trail: Vec::new(),
         decls: HashMap::new(),
         trait_names: order::BUILTIN_TRAITS.iter().map(|t| t.to_string()).collect(),
         types: HashMap::new(),
@@ -353,6 +356,7 @@ impl<'a> Ck<'a> {
                     return false;
                 }
                 self.subst[*x as usize] = Some(t.clone());
+                self.trail.push(*x);
                 true
             }
             (Ty::List(x), Ty::List(y)) | (Ty::Option(x), Ty::Option(y)) | (Ty::Task(x), Ty::Task(y)) => self.unify(x, y),
@@ -397,20 +401,33 @@ impl<'a> Ck<'a> {
             return true;
         }
         if let Some(base) = self.refined_base(&a) {
-            let snap = self.subst.clone();
+            let mark = self.mark();
             if self.coerce(&base, &e) {
                 return true;
             }
-            self.subst = snap;
+            self.undo(mark);
         }
         false
     }
 
+    /// The state of the type variables, for `undo`.
+    fn mark(&self) -> (usize, usize) {
+        (self.trail.len(), self.subst.len())
+    }
+
+    /// Take back what was bound and created since `mark`.
+    fn undo(&mut self, (bound, made): (usize, usize)) {
+        for v in self.trail.drain(bound..) {
+            self.subst[v as usize] = None;
+        }
+        self.subst.truncate(made);
+    }
+
     fn trial(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
-        let snap = self.subst.clone();
+        let mark = self.mark();
         let ok = f(self);
         if !ok {
-            self.subst = snap;
+            self.undo(mark);
         }
         ok
     }
@@ -459,9 +476,9 @@ impl<'a> Ck<'a> {
     }
 
     fn clone_trial_coerce(&mut self, a: &Ty, b: &Ty) -> bool {
-        let snap = self.subst.clone();
+        let mark = self.mark();
         let ok = self.coerce(a, b);
-        self.subst = snap;
+        self.undo(mark);
         ok
     }
 
