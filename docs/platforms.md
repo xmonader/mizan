@@ -138,6 +138,27 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
 - Test programs that need Unix (`sh`, `ln`, errno texts) carry `// only: unix`; package
   scenarios run what follows `# only: unix below` on Unix only.
 
+### What a native Windows build refuses
+
+| What | Refused | Why |
+| --- | --- | --- |
+| Tasks: `spawn`, `spawn_isolated`, actors, `par_map` | `M1004` | the runtime switches tasks with System V and AAPCS64 code (or `ucontext`) and uses pthreads |
+| Networking: all of `sys.net`, `std.net`, the HTTP client and server | `M1004` | `net.c` and the poller are written over BSD sockets, `epoll` and `poll` |
+| TLS: `std.tls`, `https://` | `M1004` | `build.rs` builds the TLS library on Unix only, and it needs the sockets above |
+| Signature verification, ciphers and private keys of `std.crypto` | `M1004` | they are in the TLS library |
+| `sys.random` (`SecureRandom`: keys, password salts, tokens) | `M1004` | the runtime reads randomness with `getrandom`/`getentropy` |
+| `sys.clock`, `sys.rng` | `M1004` | they are part of `os.c`, which is compiled on Unix only |
+| `sys.env` | `M1004` | the same; Windows names are UTF-16 and compare without regard to case |
+| `Fs` beyond `FsRead.read_text`, open files (`std.file`), `std.watch` | `M1004` | POSIX descriptors, `openat`-style confinement, `fcntl` locks and `fsync` |
+| `sys.process` | `M1004` | `posix_spawn`, process groups and Unix signals |
+| `sys.signals` | `M1004` | `sigaction` |
+| `sys.stdin` | `M1004` | read with `poll`, so that a task that waits for input lets others run |
+| `--lib` with TLS | `M1004` | on every system |
+| `--backend llvm` | refused | the bridge needs the System V x86-64 or AAPCS64 calling convention |
+| FFI in the interpreter | refused at the call | no `dlopen`, and the trampolines follow System V |
+
+Program arguments are read in the system's code page, not as UTF-8.
+
 ### A full Windows port of native builds (not started)
 
 The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in order:
