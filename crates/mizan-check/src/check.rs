@@ -67,6 +67,7 @@ struct ImplInfo<'a> {
     blocks: BTreeMap<String, Block>,
 }
 
+mod boxing;
 mod dynobj;
 mod order;
 mod stdm;
@@ -289,6 +290,9 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     ck.check_main();
     ck.check_dyn_uses();
     let mut out = ck.finish();
+    if ck.diags.is_empty() {
+        ck.check_boxed_params(modules, &out);
+    }
     if ck.diags.is_empty() {
         crate::affine::run(modules, &mut out, &mut ck.diags);
     }

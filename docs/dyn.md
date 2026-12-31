@@ -23,6 +23,7 @@ function argument, a `let` with a type annotation, a list element (when the list
 record field or variant field, a function result (also `return`), an assignment, and the branches of an
 `if` or `match` whose type is known. `T` must implement `Trait` (M0701) and must not hold a capability
 (M0724: a `dyn` type does not show what authority its value carries, and purity is decided from types).
+In a generic function that depends on the call, which is then where the error is.
 
 There is no other implicit conversion. In particular containers are not converted element by element:
 a `List[Circle]` is not a `List[dyn Shape]` (M0300, with a note). The explicit form `e as dyn Trait`
