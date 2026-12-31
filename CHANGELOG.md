@@ -9,6 +9,9 @@ the README.
 - `std.unicode` normalizes text (NFC, NFD, NFKC, NFKD), splits it into grapheme clusters and folds case.
 - `std.net` has `IpAddr` and `IpNetwork`, and `net.lookup` gives the addresses of a name.
 - `std.encoding` has `Base32`.
+- FFI: C structs in `foreign` blocks (checked against the header, also passed by value), callbacks
+  into Mizan, `mizan bind` to draft a block from a header, functions of SQL in `pkg/sqlite`, and
+  `pkg/zlib` ([docs/ffi.md](docs/ffi.md)).
 - `std.stats`: exact sums, mean, median, variance, standard deviation and quantiles.
 - `List` has `group_by`, `partition`, `min_by`, `max_by`, `permutations` and `combinations`; `Map`
   has `first`, `last` and `range`.

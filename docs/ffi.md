@@ -1,8 +1,9 @@
 # FFI
 
 Mizan calls C through `foreign` blocks in trusted modules, and C calls Mizan through
-`@export("C")`. The rules follow the FFI section of [DESIGN.md](DESIGN.md). The
-[tutorial](#tutorial-bind-a-small-c-library) binds a small library from nothing.
+[callbacks](#callbacks) and `@export("C")`. The rules follow the FFI section of
+[DESIGN.md](DESIGN.md). [`mizan bind`](#drafting-a-block-mizan-bind) drafts a block from a header,
+and the [tutorial](#tutorial-bind-a-small-c-library) binds a small library from nothing.
 
 ```mizan fragment
 @trusted
@@ -37,6 +38,7 @@ pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_UNSET").is_null()
 | Raw types never in the signature of a `pub` function or method | M0127 |
 | A function that calls a foreign function needs a parameter of type `Foreign` | M0128 |
 | Foreign signatures: C types only, at most 12 integer/pointer and 8 floating parameters, no `inout`; `len(x)` names a `CBytes` or `CText` parameter; one C symbol has one signature in the whole program | M0129 |
+| A struct or callback that cannot be declared: a field of another type, more than 16 bytes by value, too many parameters | M0129 |
 | A trusted package implicitly `uses = ["Foreign"]`, so each package depending on it must approve it with `allow = ["Foreign"]` | M0122 |
 | `@export("C")` only on `pub`, non-generic functions over `Int`, `Float64`, `Bool`, the sized integers (and `Unit` result), no `inout` parameters | M1010 |
 
@@ -129,6 +131,165 @@ machine with only `libsqlite3.so.0` and no development link works. A name with `
 (`lib "libfoo.so.4"`) or with a `/` is taken as written. Headers are only needed to check
 constants. On macOS the names are `lib<name>.dylib` and the build links `-l<name>`.
 
+## Structs
+
+A `struct` in a `foreign` block declares a C type field by field. With `header`, `mizan build`
+checks its size and the offset, size, sort (integer, floating, pointer) and signedness of every
+field against the header, and fails when one differs. Declare **every** field: the size must
+match. `= "..."` is what C calls the type, when the name differs.
+
+```mizan fragment
+foreign "C" lib "z" header "zlib.h" {
+  pub struct z_stream {
+    next_in: Ptr[UInt8]
+    avail_in: CUInt
+    total_in: UInt64
+    // ... every other field, in the order of the header
+  }
+  struct Box = "struct mzs_box" {
+    corners: Point[2]           // a struct of the block, here two of them
+    name: CChar[8]
+    input: Ptr[UInt8] = "in"    // the header calls it `in`, a keyword
+  }
+  fn inflate(strm: Ptr[z_stream], flush: CInt) -> CInt
+}
+```
+
+A field is a C number, a `Ptr[T]`, another struct of a `foreign` block, or a fixed array of one
+of these (`T[n]`). An `enum` field is a `CInt`, or a `CUInt` when no value is negative. There are
+no unions or bit-fields.
+
+`z_stream` is now a resource type. Its value owns zeroed memory that **never moves**, so C may
+keep its address, and which is freed exactly once.
+
+| Call | Gives |
+| --- | --- |
+| `z_stream.new()`, `z_stream.size()` | a zeroed struct; its `sizeof` |
+| `s.ptr()` | `Ptr[z_stream]`, for a C function |
+| `s.avail_in()`, `s.set_avail_in(v)` | read and write a field |
+| `s.name(i)`, `s.set_name(i, v: x)` | an element of an array field, bounds-checked |
+| `s.corners_ptr(i)` | the address of a nested struct or an array element |
+| `s.set_input_bytes(data)` | point the field at a copy of `data` |
+| `s.set_input_buffer(n)` | point the field at `n` zeroed bytes |
+| `s.input_bytes(n)` | the first `n` bytes of that copy or buffer, bounds-checked |
+| `Point.x_at(p)`, `Point.set_x_at(p, v: 1)`, `Box.corners_ptr_at(p, i: 0)` | the same through a pointer that C gave |
+
+The last three of the field calls are for fields of type `Ptr[CChar]`, `Ptr[UInt8]`, `Ptr[Int8]`
+or `Ptr[Unit]`. The struct **owns** those bytes: they live until the field is given others or the
+struct is dropped, which is as long as C can read them through it. This is the way to hand C
+memory that it reads or writes after the call returns; a `Bytes` passed as `CBytes` is borrowed
+for one call only.
+
+The `_at` calls check for a null pointer and nothing else. A `pub` struct has `pub` methods,
+except those with a `Ptr` in their signature, which stay in their module like every raw type. Put
+the struct in a resource record next to whatever has to run before its memory goes:
+
+```mizan fragment
+pub resource record Inflate {
+  strm: z_stream
+  ffi: Foreign
+  drop {
+    end_inflate(ffi, strm: strm.ptr())    // then `strm` is freed
+  }
+}
+```
+
+[`pkg/zlib`](../pkg/zlib) is a complete example.
+
+### By value
+
+A struct of at most 16 bytes can be a parameter or result by value; Mizan passes the struct value
+and gets a new one:
+
+```mizan fragment
+struct Point = "mzs_point" {
+  x: CInt
+  y: CInt
+}
+fn mzs_add(a: Point, b: Point) -> Point     // let sum = mzs_add(p, b: q)
+```
+
+With `out` parameters the result is the tuple of the struct and the `out` values. The C and LLVM
+backends leave the calling convention to the C compiler. The interpreter follows the System V
+x86-64 and AArch64 rules, and panics on a call where the struct would not go in registers as a
+whole. Larger structs are refused (M0129): declare `Ptr[S]` and pass `.ptr()`. Not on wasm.
+
+## Callbacks
+
+A `callback` declares the type of a C function pointer. A parameter of that type takes a closure
+or a function, which C may call **during** the call, on the same thread:
+
+```mizan fragment
+foreign "C" lib "c" header "stdlib.h" {
+  struct Item = "struct item" {
+    key: CInt
+  }
+  callback Order(a: Ptr[Item], b: Ptr[Item]) -> CInt
+  fn qsort(base: Ptr[Item], n: CSize, size: CSize, order: Order)
+}
+// ...
+qsort(first, n: n, size: Item.size(), order: fn(a, b) => Item.key_at(a) - Item.key_at(b))
+```
+
+Parameters are C numbers, `Ptr[T]` and `CStr` (copied into a `String`), at most 6 integer or
+pointer and 4 floating ones; the result is a number, a `Ptr` or nothing. A function takes at most
+4 callbacks. A closure captures by value, as everywhere: to collect results, write through a
+pointer or use a shared value.
+
+`user_data x` says that the parameter `x` of the callback is the `void *` that C was given at
+registration; it is not an argument of the closure. `user_data f(x)` says that the C function `f`
+gets that pointer from the parameter `x`, as `sqlite3_user_data(ctx)` does.
+
+### Callbacks that C keeps
+
+A callback with `user_data` can be stored by C. `Name.keep(closure)` makes a resource that holds
+the closure, `.state()` is the `void *` to register, and a parameter of type `Kept[Name]` passes
+the C function:
+
+```mizan fragment
+foreign "C" lib "sqlite3" header "sqlite3.h" {
+  callback Scalar(ctx: Ptr[Unit], argc: CInt, argv: Ptr[Args]) user_data sqlite3_user_data(ctx)
+  fn sqlite3_create_function(db: Ptr[Unit], name: CStr, arity: CInt, flags: CInt, app: Ptr[Unit], run: Kept[Scalar], step: Ptr[Unit], last: Ptr[Unit]) -> CInt
+  fn sqlite3_user_data(ctx: Ptr[Unit]) -> Ptr[Unit]
+}
+// ...
+let f = Scalar.keep(fn(ctx, argc, argv) => answer(ffi, ctx: ctx))
+let status = sqlite3_create_function(db, name: "f", arity: 0, flags: 1, app: f.state(), run: f, step: Ptr.null(), last: Ptr.null())
+```
+
+**The resource must outlive every use C makes of it.** Keep it next to the handle that C stores
+it in, and close the handle (or remove the function) in `drop`, which runs before the fields are
+dropped. [`pkg/sqlite`](../pkg/sqlite/src/native.mz) does this for functions of SQL.
+
+### Panics and lifetimes
+
+A panic inside a callback does not unwind through C frames. It is **carried over**: the callback
+returns 0 (or null) to C, later callbacks of the same call do not run, and the panic is raised
+when the C function returns, with its own message and position. This keeps C's state consistent
+(locks are released, buffers freed), so `drop` and `scope` work as after any panic; ending the
+program at once would not allow that. C must cope with the zeros it gets meanwhile; a comparison
+that always says "equal" or a step that says "continue" does.
+
+A callback that C calls after its call has returned, or from a thread other than the caller's,
+ends the program with a message. That check is by thread and call, not by pointer: a pointer that
+C stored and calls during a **later** call with another callback in the same position runs that
+later closure. So a callback without `user_data` is only for functions that use it before they
+return (`qsort`, `bsearch`, `nftw`). Callbacks from other threads are not supported.
+
+## Drafting a block: `mizan bind`
+
+```sh
+mizan bind zlib.h --lib z --only 'inflate*' --only z_stream -o src/zlib.mz
+```
+
+It reads the header with clang (set `MIZAN_CLANG` to choose one) and writes a `@trusted` module
+with the constants, structs, callbacks and functions, with a comment at whatever it could not
+translate (unions, bit-fields, arrays of pointers, macros that are not integers) and wherever it
+guessed. `--only` takes part of a name or a pattern with `*`; the structs that the chosen
+declarations need come along. The result checks and is formatted. It is a **draft**: a header
+does not say which pointer is an array, which one C writes, what C keeps, or who frees. Read
+every line against the library's documentation.
+
 ## Resources: close exactly once
 
 Put a handle in a `resource record` whose `drop` calls the closing function
@@ -150,6 +311,12 @@ pub resource record Counter {
 The compiler cannot see the C side. A foreign declaration is a promise, and a wrong one is
 undefined behaviour in every backend:
 
+- a callback whose parameters differ from C's function pointer type: nothing checks a `callback`
+  against the header;
+- a struct declared without `header`, or for another platform: nothing checks its layout;
+- `keep`: dropping the resource while C still holds the function; a callback without `user_data`
+  that C stores;
+- a `Ptr` from C used with `_at` after C freed it, or a `Ptr[A]` that points to something else;
 - wrong types or a wrong number of parameters: garbage arguments, or C writing past a smaller
   `out` value (a `CInt` declared for `size_t *` overwrites 4 bytes that are not there);
 - a `len(x)` naming the wrong parameter, or a byte length where C counts elements: C reads or
@@ -188,12 +355,16 @@ assumed at call sites.
 | Constants checked against a header | supported by `mizan build` |
 | `resource record` with `drop` calling foreign code | supported |
 | Variadic C functions (`printf`, `sqlite3_db_config`), a fixed argument list per declaration | supported (interpreter, C, LLVM; not wasm) |
-| Struct arguments or results, by value or by pointer | not yet. A struct needs its layout declared and checked (padding, alignment, per platform); until then C code that fills a struct the caller allocates cannot be called, only functions that allocate it themselves and return a pointer with accessor functions |
-| Callbacks from C into Mizan | not yet. It would need a C calling convention for closures, a rule for how long C may keep the pointer and what it captures, calls from threads the runtime did not start, and a way to stop a panic from unwinding through C frames |
+| Structs: fields of numbers, pointers, nested structs and fixed arrays, checked against a header | supported (interpreter, C, LLVM; not wasm) |
+| Structs by value, up to 16 bytes | supported (C, LLVM; interpreter on x86-64 and AArch64, the latter untested on hardware) |
+| Unions, bit-fields, larger structs by value | not yet |
+| Callbacks on the calling thread, during the call or kept in a resource | supported (interpreter, C, LLVM; not wasm). The interpreter runs at most 8 different kept callback types in a program |
+| Callbacks from other threads | not yet |
+| `mizan bind` | supported, needs clang |
 | Arrays of pointers (`char **argv`) | not yet |
 | Exporting `String`, records, lists | not yet |
 | Interpreter on other architectures and on Windows (no `dlopen`; its x64 convention shares registers between integer and `double` arguments) | not yet |
-| `CStr`/`Ptr` across wasm imports (needs an imported or shared memory), WIT, `mizan bindgen` | not yet |
+| `CStr`/`Ptr` across wasm imports (needs an imported or shared memory), WIT | not yet |
 
 ## Tutorial: bind a small C library
 
@@ -213,6 +384,11 @@ int tally_new(const char *name, tally **out) {
 }
 void tally_add(tally *t, const unsigned char *data, size_t n) {
     for (size_t i = 0; i < n; i++) t->total += data[i];
+}
+typedef struct { long total; long calls; } tally_stats;
+void tally_get(const tally *t, tally_stats *out) { out->total = t->total; out->calls = 0; }
+void tally_each(const tally *t, void (*f)(int digit, void *arg), void *arg) {
+    for (long v = t->total; v > 0; v /= 10) f(v % 10, arg);
 }
 long tally_total(const tally *t) { return t->total; }
 const char *tally_name(const tally *t) { return t->name; }
@@ -308,9 +484,39 @@ they are installed:
 
 ```sh
 LD_LIBRARY_PATH=c mizan run .
-LIBRARY_PATH=c C_INCLUDE_PATH=c mizan build . -o tally && LD_LIBRARY_PATH=c ./tally
+LIBRARY_PATH=$PWD/c C_INCLUDE_PATH=$PWD/c mizan build . -o tally && LD_LIBRARY_PATH=c ./tally
 mizan audit .
 ```
+
+**5. A struct and a callback.** `tally_get` fills a struct that the caller allocates, and
+`tally_each` calls back. `tally.h` declares `tally_stats` and the two functions; in the `foreign`
+block add
+
+```mizan fragment
+struct Stats = "tally_stats" {
+  total: CLong
+  calls: CLong
+}
+callback Digit(digit: CInt, arg: Ptr[Unit]) user_data arg
+fn tally_get(handle: Ptr[Unit], out_to: Ptr[Stats])
+fn tally_each(handle: Ptr[Unit], f: Digit, arg: Ptr[Unit])
+```
+
+and next to `total_of`
+
+```mizan fragment
+fn stats_total(ffi: Foreign, handle: Ptr[Unit]) -> Int {
+  let stats = Stats.new()
+  tally_get(handle, out_to: stats.ptr())
+  stats.total()
+}
+
+fn print_digits(ffi: Foreign, handle: Ptr[Unit], out: Out) {
+  tally_each(handle, f: fn(digit) => out.print_line("${digit}"), arg: Ptr.null())
+}
+```
+
+`mizan bind c/tally.h` writes the first of these two blocks for you.
 
 Before trusting it, read the `mizan audit` list against `tally.h`, run a test under
 AddressSanitizer (`mizan build --emit-c`, then compile the C with `-fsanitize=address`), and add
