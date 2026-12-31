@@ -157,9 +157,14 @@ pub const WASM_TASKS_MARK: &str = "#define MZ_WASM_TASKS 1\n";
 /// The line a generated C unit starts with when the program uses TLS.
 pub const TLS_MARK: &str = "#define MZ_TLS 1\n";
 
+/// Is `mark` among the first lines of `c`? Not only the first: `--schedule` puts its own before.
+fn marked(c: &str, mark: &str) -> bool {
+    c.lines().take(8).any(|l| l == mark.trim_end())
+}
+
 /// Does the generated C unit `c` need the TLS library?
 pub fn uses_tls(c: &str) -> bool {
-    c.starts_with(TLS_MARK)
+    marked(c, TLS_MARK)
 }
 
 /// Linker arguments for the TLS library: the archive, written into the private folder `dir` of
@@ -638,7 +643,7 @@ const WASM_SWITCH_C: &str = include_str!("wasm/switch.c");
 
 /// Does the wasm C unit `c` use tasks (and so need stack switching)?
 pub fn uses_wasm_tasks(c: &str) -> bool {
-    c.starts_with(WASM_TASKS_MARK)
+    marked(c, WASM_TASKS_MARK)
 }
 
 /// Build `c` (from [`compile_wasm`]) into the WebAssembly module `out` with `clang`
@@ -4221,5 +4226,14 @@ impl<'a> Gen<'a> {
         };
         let access = Self::retag(self.sty(e).as_ref(), access);
         self.borrow_from(e, v, access)
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    #[test]
+    fn a_mark_counts_after_the_defines_of_the_command_line() {
+        assert!(super::uses_tls(&format!("#define MZ_SCHED_DEFAULT 0\n{}int x;\n", super::TLS_MARK)));
+        assert!(!super::uses_tls("int x;\n"));
     }
 }
