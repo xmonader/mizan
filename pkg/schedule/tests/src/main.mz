@@ -330,7 +330,8 @@ fn runners(before: Checks, tasks: Scope) -> Checks {
 fn main(sys: System) {
   var t = Checks(out: sys.out, passed: 0, failed: 0)
   let first = t
-  t = scope(deadline: 60.seconds) { s =>
+  // No deadline: it would count the days that pass on the fake clocks.
+  t = scope(deadline: none) { s =>
     runners(retries(first, tasks: s), tasks: s)
   }
   t = cancelled(t, clock: sys.clock)
