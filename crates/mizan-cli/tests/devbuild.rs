@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn build(dir: &Path, cache: &str, extra: &[&str], out: &str) -> Vec<u8> {
+    build_printing(dir, cache, extra, out, "12 [1, 2]\n")
+}
+
+fn build_printing(dir: &Path, cache: &str, extra: &[&str], out: &str, prints: &str) -> Vec<u8> {
     let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "p.mz", "-o", out]).args(extra).env("MIZAN_CACHE", cache).current_dir(dir).output().expect("run mizan");
     assert!(o.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&o.stderr));
     let run = Command::new(dir.join(out)).output().expect("run the program");
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "12 [1, 2]\n", "{extra:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), prints, "{extra:?}");
     // The linker of macOS writes the paths and times of the object files into the program, so only
     // what it prints can be compared there.
     if cfg!(target_os = "macos") {
@@ -72,11 +76,11 @@ fn the_cache_does_not_change_the_output() {
     let whole = entries(&cache).iter().filter(|e| std::fs::metadata(e).unwrap().len() > 1000).count();
     assert!(whole > 1, "the entries were not rewritten");
     // A changed program is not given the objects of the old one.
-    let changed = std::fs::read_to_string(dir.join("p.mz")).unwrap().replace("x * 2", "x + x");
+    let changed = std::fs::read_to_string(dir.join("p.mz")).unwrap().replace("x * 2", "x * 3");
     std::fs::write(dir.join("p.mz"), changed).unwrap();
-    let new = build(&dir, "off", &[], "out");
+    let new = build_printing(&dir, "off", &[], "out", "18 [1, 2]\n");
     assert!(new != without);
-    assert!(build(&dir, path, &[], "out") == new, "after a change");
+    assert!(build_printing(&dir, path, &[], "out", "18 [1, 2]\n") == new, "after a change");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
