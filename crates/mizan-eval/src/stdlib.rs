@@ -615,7 +615,17 @@ impl<'a> Interp<'a> {
                 use std::io::IsTerminal;
                 Value::Bool(if matches!(c, Cap::Out) { std::io::stdout().is_terminal() } else { std::io::stderr().is_terminal() })
             }
-            ("in_take", Cap::In) => self.stdin_take(matches!(a0, Value::Bool(true)), span)?,
+            ("in_take", Cap::In) => self.stdin_take(if matches!(a0, Value::Bool(true)) { super::stdin::Want::Line } else { super::stdin::Want::All }, span)?,
+            ("in_some", Cap::In) => self.stdin_take(super::stdin::Want::Some, span)?,
+            // A host that reads the real input itself keeps its terminal as it is.
+            ("in_raw", Cap::In) => {
+                let _ = self.out.flush();
+                Value::Bool(!self.std.borrow().no_stdin && super::stdin::raw::set(matches!(a0, Value::Bool(true))))
+            }
+            ("out_width", Cap::Out | Cap::ErrOut) => match super::stdin::raw::width(if matches!(c, Cap::Out) { 1 } else { 2 }) {
+                Some(n) => some(Value::Int(i64::from(n))),
+                None => none(),
+            },
             ("read_only", Cap::FsAt { id, .. }) => Value::Cap(Cap::FsAt { write: false, id }),
             ("clock_now", Cap::Clock) => {
                 let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);

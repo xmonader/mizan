@@ -1419,6 +1419,7 @@ static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
 }
 
 /* ----- standard input (`sys.stdin`) ----- */
+#include <termios.h>
 /* What has been read from descriptor 0 and not taken yet: `p[at..n]`. One for the process.
  * `seen` is how far a newline has been looked for. */
 typedef struct { pthread_mutex_t mu; unsigned char *p; size_t at, seen, n, cap; } MzInput;
@@ -1427,17 +1428,16 @@ static MzInput mz_in = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0, 0, 0};
 /* `In.take(line)`: the next line with its newline, or all that is left, as `Bytes`; empty at the
  * end of the input. The reading and the taking are under one lock, and the task parks with what
  * it has read left in the buffer, so two readers never get parts of one line. */
-BI(in_take) {
-    UNUSED;
-    if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("take", r, site);
-    int line = a0.u.i != 0;
+/* `line`: 1 for a line, 0 for all that is left, -1 for what there is. */
+static V mz_stdin_take(int line, const char *site) {
     MzPoll wait = {-1, -1};
     static const int fd0 = 0;
     for (;;) {
         pthread_mutex_lock(&mz_in.mu);
         size_t end = 0;
         int have = 0, err = 0, got = 0;
-        if (line && mz_in.n > mz_in.seen) {
+        if (line < 0 && mz_in.n > mz_in.at) { end = mz_in.n; have = 1; }
+        if (line > 0 && mz_in.n > mz_in.seen) {
             unsigned char *nl = memchr(mz_in.p + mz_in.seen, '\n', mz_in.n - mz_in.seen);
             if (nl) { end = (size_t)(nl - mz_in.p) + 1; have = 1; }
             else mz_in.seen = mz_in.n;
@@ -1479,6 +1479,46 @@ BI(in_take) {
         mz_out_flush(0);
         mz_io_pause("standard input", &fd0, 0, POLLIN, &wait, site);
     }
+}
+BI(in_take) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("take", r, site);
+    return mz_stdin_take(a0.u.i != 0, site);
+}
+BI(in_some) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("read_some", r, site);
+    return mz_stdin_take(-1, site);
+}
+/* `In.set_raw(on)`: raw mode of the terminal that is the input. */
+static struct termios mz_cooked;
+static int mz_is_raw, mz_raw_hooked;
+static void mz_uncook(void) {
+    if (mz_is_raw) tcsetattr(0, TCSANOW, &mz_cooked);
+    mz_is_raw = 0;
+}
+BI(in_raw) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("set_raw", r, site);
+    mz_out_flush(0);
+    if (!a0.u.i) {
+        int was = mz_is_raw;
+        mz_uncook();
+        return mz_bool(was);
+    }
+    if (mz_is_raw) return mz_bool(1);
+    struct termios t;
+    if (tcgetattr(0, &t)) return mz_bool(0);
+    mz_cooked = t;
+    /* as `cfmakeraw`, but newlines are still translated on the way out */
+    t.c_iflag &= ~(tcflag_t)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+    t.c_lflag &= ~(tcflag_t)(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+    if (tcsetattr(0, TCSANOW, &t)) return mz_bool(0);
+    if (!mz_raw_hooked) { atexit(mz_uncook); mz_raw_hooked = 1; }
+    mz_is_raw = 1;
+    return mz_bool(1);
 }
 
 /* ----- `sys` ----- */

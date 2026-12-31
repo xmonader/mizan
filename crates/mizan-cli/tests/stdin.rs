@@ -154,3 +154,25 @@ fn a_waiting_read_does_not_stop_other_tasks() {
         assert!(c.wait().unwrap().success(), "{who}");
     }
 }
+
+const SOME: &str = r#"fn main(sys: System) -> Unit {
+  let raw = sys.stdin.set_raw(true)
+  var all = Bytes.empty()
+  while true {
+    match sys.stdin.read_some() {
+      Ok(b) => {
+        if b.is_empty() { break }
+        all.append(b)
+      }
+      Err(e) => { sys.out.print_line(e.message) }
+    }
+  }
+  sys.out.print_line("${raw} ${all.len()} ${all.to_text_lossy()}")
+}
+"#;
+
+/// What is not a terminal has no raw mode; `read_some` gives all of it, a piece at a time.
+#[test]
+fn read_some() {
+    check("some", SOME, &[(b"", "false 0 \n"), (b"a\nbc", "false 4 a\nbc\n")]);
+}

@@ -2565,6 +2565,9 @@ BI(out_write_bytes) {
     mz_write(r, (const char *)BYT(a0)->p, (size_t)BYT(a0)->len, 0);
     return MZ_UNIT;
 }
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
+#include <sys/ioctl.h>
+#endif
 #if defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
@@ -2576,6 +2579,15 @@ BI(out_is_terminal) {
     UNUSED;
     if (!mz_is_out(r)) mz_nomethod("is_terminal", r, site);
     return mz_bool(mz_isatty(r.u.i == CAP_OUT ? 1 : 2) != 0);
+}
+BI(out_width) {
+    UNUSED;
+    if (!mz_is_out(r)) mz_nomethod("width", r, site);
+#ifdef TIOCGWINSZ
+    struct winsize w;
+    if (ioctl(r.u.i == CAP_OUT ? 1 : 2, TIOCGWINSZ, &w) == 0 && w.ws_col > 0) return mz_some(mz_int(w.ws_col));
+#endif
+    return mz_none();
 }
 /* the OS capabilities (os.c) exist on Unix only */
 #if !((defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__))

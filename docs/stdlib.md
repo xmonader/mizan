@@ -238,8 +238,8 @@ and contracts cannot use one (`M0501`).
 
 | Capability | Functions | Backends |
 | --- | --- | --- |
-| `Out` (`sys.out`, `sys.err`) | `print_line(s)`, `print(s)`, `write_bytes(data)`, `flush() -> Result[Unit, IoError]`, `is_terminal()`; see [Output](#output) | all |
-| `In` (`sys.stdin`) | `read_line() -> Result[Option[String], IoError]`, `read_text() -> Result[String, IoError]`, `read_bytes() -> Result[Bytes, IoError]`; see [Input](#input) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `Out` (`sys.out`, `sys.err`) | `print_line(s)`, `print(s)`, `write_bytes(data)`, `flush() -> Result[Unit, IoError]`, `is_terminal()`, `width() -> Option[Int]`; see [Output](#output) | all |
+| `In` (`sys.stdin`) | `read_line() -> Result[Option[String], IoError]`, `read_text() -> Result[String, IoError]`, `read_bytes() -> Result[Bytes, IoError]`, `read_some()`, `set_raw(raw) -> Bool`; see [Input](#input) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)` (other tasks run meanwhile), `yield_now()` ([parallel.md](parallel.md#sleeping-and-yielding)), `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
@@ -292,6 +292,11 @@ tested for failing writes.
   tasks that read lines each get whole lines.
 - A read that has to wait first writes what `sys.out` has buffered, so a prompt is seen, and other
   tasks run meanwhile.
+- `read_some()` gives what has arrived, waiting for at least one byte: for programs that answer as
+  the input comes.
+- `set_raw(true)` puts a terminal into raw mode (nothing is echoed or edited, and Ctrl-C arrives as
+  a byte), and is `false` when the input is not a terminal. The mode is turned off when the program
+  ends, by a panic too, but not when a signal kills it. `pkg/readline` edits lines with it.
 
 In the REPL a program's standard input is empty.
 

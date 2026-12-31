@@ -39,7 +39,7 @@ pub const BUILTINS: &[&str] = &[
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
     "and_then", "map_err", "map", "first", "last", "map_range", "filter", "any", "all", "sorted", "sorted_by", "reversed", "take", "skip",
-    "concat", "indices", "join", "to_list", "print_line", "print", "out_write_bytes", "out_is_terminal", "flush", "read_only", "read_text", "flag", "positional",
+    "concat", "indices", "join", "to_list", "print_line", "print", "out_write_bytes", "out_is_terminal", "out_width", "flush", "read_only", "read_text", "flag", "positional",
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "format_float",
     "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
@@ -62,7 +62,7 @@ pub const BUILTINS: &[&str] = &[
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
-    "clock_now", "clock_ticks", "clock_sleep", "clock_yield", "clock_advance", "rng_next", "rng_next_u64", "in_take",
+    "clock_now", "clock_ticks", "clock_sleep", "clock_yield", "clock_advance", "rng_next", "rng_next_u64", "in_take", "in_some", "in_raw",
     "env_get", "env_vars", "process_run", "process_exit", "process_only", "process_calls", "process_allows", "process_start", "process_fake", "proc_pipe", "proc_wait", "proc_signal", "proc_finish", "proc_id", "signals_watch", "signals_requested", "signals_wait", "signals_raise", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_notifier", "fs_await_notice",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
