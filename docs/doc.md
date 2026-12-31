@@ -77,3 +77,11 @@ In a project the samples of private items are not looked at; in a single file al
 - The methods of built-in types (`String`, `List`, `Map`, `Int`, ...) are part of the compiler, not of
   a module, so they have no page; [docs/stdlib.md](stdlib.md) describes them.
 - Items that macros generate are not listed.
+
+## The built-in types
+
+`String`, `List`, `Map`, `Int`, the capabilities and the other types that are part of the language have
+a page each, under `builtin`; `mizan doc String.split` prints one method. The pages are made from
+`crates/mizan-check/src/builtins.txt`, which lists each method with its signature and a line of text. The
+checker accepts no method that is not listed, so none can be without a page, and a test compiles every
+signature. `mizan doc --std --check` runs the sample of each type.

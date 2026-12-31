@@ -1,5 +1,6 @@
 //! `mizan doc`: documentation from doc comments and checked signatures, as HTML, JSON or text in
 //! the terminal; see docs/doc.md.
+mod builtins;
 mod check;
 mod html;
 mod json;
@@ -50,6 +51,7 @@ impl Input {
             return Ok(());
         }
         self.about.insert("std".into(), "The standard library.".into());
+        self.about.insert(builtins::PACKAGE.into(), "The built-in types; their methods need no import.".into());
         for (name, text) in mizan_check::STD_SOURCES {
             self.add("std", name.strip_prefix("std.").unwrap_or(name), text.to_string())?;
         }
@@ -151,16 +153,22 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--missing" => o.missing = true,
             s if s.starts_with('-') => return Err(format!("error: unknown option `{s}`\n{USAGE}\n")),
             // `mizan doc std.path.Path` is a question, not a directory.
-            s if (s == "std" || s.starts_with("std.")) && !Path::new(s).exists() => o.show = Some(s.to_string()),
+            s if (s == "std" || s.starts_with("std.") || names_builtin(s)) && !Path::new(s).exists() => o.show = Some(s.to_string()),
             s => o.targets.push(s.to_string()),
         }
     }
     Ok(o)
 }
 
+/// `String` or `String.split`.
+pub(crate) fn names_builtin(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or(name);
+    mizan_check::builtins::all().iter().any(|b| b.name == first)
+}
+
 fn collect(o: &Options) -> Result<Input, String> {
     let mut input = Input::default();
-    let asks_std = o.std || o.show.as_deref().is_some_and(|s| s == "std" || s.starts_with("std."));
+    let asks_std = o.std || o.show.as_deref().is_some_and(|s| s == "std" || s.starts_with("std.") || names_builtin(s));
     let mut targets = o.targets.clone();
     if targets.is_empty() && (!asks_std || Path::new("mizan.toml").is_file()) {
         if !Path::new("mizan.toml").is_file() {
@@ -182,6 +190,8 @@ fn collect(o: &Options) -> Result<Input, String> {
     }
     if o.std {
         input.named.push("std".into());
+        input.named.push(builtins::PACKAGE.into());
+        input.origins.insert(builtins::PACKAGE.into(), Origin::Std);
     }
     Ok(input)
 }

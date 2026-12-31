@@ -217,7 +217,10 @@ fn frame(title: &str, home: Option<&str>, side: &str, body: &str) -> String {
 
 fn module_page(m: &ModuleDoc, home: Option<&str>, docs: &Docs) -> String {
     let mut body = format!("<p class=\"eyebrow\">module of {}</p>\n<h1>{}</h1>\n", esc(&m.package), esc(&m.name));
-    body.push_str(&format!("<pre class=\"code sig\"><code><span class=\"c-kw\">import</span> {}.{{...}}</code></pre>\n", esc(&m.name)));
+    let builtin = m.package == super::builtins::PACKAGE;
+    if !builtin {
+        body.push_str(&format!("<pre class=\"code sig\"><code><span class=\"c-kw\">import</span> {}.{{...}}</code></pre>\n", esc(&m.name)));
+    }
     body.push_str(&prose(&m.doc, m, docs));
     let groups: [(&str, &[Kind]); 4] = [("Types", &[Kind::Type, Kind::Record, Kind::Enum, Kind::Actor]), ("Traits", &[Kind::Trait]), ("Functions", &[Kind::Fn]), ("Implementations", &[Kind::Impl])];
     let mut side = String::from("<p class=\"title\">On this page</p>\n");
@@ -231,6 +234,13 @@ fn module_page(m: &ModuleDoc, home: Option<&str>, docs: &Docs) -> String {
         for d in ds {
             side.push_str(&format!("<li><a href=\"#{}\">{}</a></li>\n", esc(&d.anchor), esc(&d.name)));
             declaration(&mut body, d, 3, m, docs);
+        }
+        side.push_str("</ul>\n");
+    }
+    if builtin {
+        side.push_str("<p class=\"part\">Methods</p>\n<ul>\n");
+        for x in m.decls.iter().flat_map(|d| &d.methods) {
+            side.push_str(&format!("<li><a href=\"#{}\">{}</a></li>\n", esc(&x.anchor), esc(&x.name)));
         }
         side.push_str("</ul>\n");
     }

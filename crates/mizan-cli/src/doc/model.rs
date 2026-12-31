@@ -98,7 +98,7 @@ pub struct Decl {
 }
 
 impl Decl {
-    fn new(kind: Kind, name: &str, anchor: String, doc: String) -> Decl {
+    pub(super) fn new(kind: Kind, name: &str, anchor: String, doc: String) -> Decl {
         Decl {
             kind,
             name: name.to_string(),
@@ -232,7 +232,7 @@ struct Builder<'a> {
 }
 
 /// The tokens of `text` with their byte ranges.
-fn tokens(text: &str) -> Vec<(Tok, usize, usize)> {
+pub(super) fn tokens(text: &str) -> Vec<(Tok, usize, usize)> {
     lexer::lex(0, text).0.into_iter().map(|t| (t.tok, t.span.start as usize, t.span.end as usize)).collect()
 }
 
@@ -515,6 +515,9 @@ fn held_capabilities(sources: &[Source], scopes: &[HashMap<String, Target>]) -> 
 
 /// Document `sources`. With `private`, everything; else the public API.
 pub fn build(mut sources: Vec<Source>, private: bool) -> Docs {
+    // The signatures of the built-in types name types of the standard library, so the two go
+    // together.
+    let with_builtins = sources.iter().any(|s| s.package == "std");
     sources.sort_by(|a, b| a.name.cmp(&b.name));
     let all: HashMap<&str, &Source> = sources.iter().map(|s| (s.name.as_str(), s)).collect();
     // What each module declares, and the types of other modules that it gives methods.
@@ -535,7 +538,14 @@ pub fn build(mut sources: Vec<Source>, private: bool) -> Docs {
             }
         }
     }
-    let scopes: Vec<HashMap<String, Target>> = sources.iter().map(|s| scope_of(s, &all, &declared)).collect();
+    let mut scopes: Vec<HashMap<String, Target>> = sources.iter().map(|s| scope_of(s, &all, &declared)).collect();
+    // The built-in types need no import; a module's own names come first.
+    let built_in = with_builtins.then(super::builtins::scope).unwrap_or_default();
+    for scope in &mut scopes {
+        for (name, target) in &built_in {
+            scope.entry(name.clone()).or_insert_with(|| target.clone());
+        }
+    }
     let caps = held_capabilities(&sources, &scopes);
     let mut modules = Vec::new();
     let mut implemented: HashMap<Target, BTreeSet<(String, String, String)>> = HashMap::new();
@@ -576,6 +586,16 @@ pub fn build(mut sources: Vec<Source>, private: bool) -> Docs {
             }
         }
         modules.push(ModuleDoc { name: s.name.clone(), package: s.package.clone(), local: s.local.clone(), doc: b.comments.module(), decls, scope: scope.clone() });
+    }
+    if with_builtins {
+        // The declarations of the standard library, by name, for the signatures of the built-ins.
+        let std: HashMap<String, Target> = declared
+            .iter()
+            .filter(|(module, _)| module.starts_with("std."))
+            .flat_map(|(module, names)| names.iter().map(|n| (n.clone(), Target { module: module.clone(), anchor: n.clone() })))
+            .collect();
+        modules.extend(super::builtins::modules(&std));
+        modules.sort_by(|a, b| a.name.cmp(&b.name));
     }
     let mut anchors: Anchors = BTreeMap::new();
     for m in &mut modules {

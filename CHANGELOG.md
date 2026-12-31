@@ -20,6 +20,8 @@ the README.
 - `mizan doc`: documentation of a project, its packages and the standard library as searchable HTML,
   JSON or terminal text, made from the `//` comments above declarations; `--check` compiles and runs the
   samples in them ([docs/doc.md](docs/doc.md)). Hover in the language server shows the comments.
+- The built-in types (`String`, `List`, `Map`, the capabilities, ...) have documentation pages, one
+  line of text for every method and a checked sample per type.
 - `mizan test --coverage`: the lines and branches that ran, as a table, marked source and lcov
   (interpreter only, [docs/coverage.md](docs/coverage.md)).
 - `mizan profile`: the time spent in each Mizan function, with folded stacks for flame graphs

@@ -77,7 +77,7 @@ fn pages_link_escape_and_are_reproducible() {
     assert!(page.contains("<a href=\"shop.stock.html#total\"><code>total</code></a>"), "a backquoted name links");
     assert!(page.contains("<a href=\"std.path.html#Path\">Path</a>"), "a type of the standard library links");
     assert!(page.contains("requires</span> start &gt;= 0") && page.contains("ensures</span> result &gt;= start"));
-    assert!(page.contains("start: Int = 0"), "defaults are shown");
+    assert!(page.contains("start: <a href=\"builtin.Int.html#Int\">Int</a> = 0"), "defaults are shown, built-in types linked");
     assert!(page.contains("Capabilities needed: <code>Out</code> (held by <code>Store</code>)"), "{page}");
     assert!(page.contains("what it is called") && !page.contains("helper"));
     let index = read("one/assets/search-index.js");
@@ -144,4 +144,25 @@ fn a_single_file_has_all_its_samples_checked() {
     std::fs::write(dir.join("d.mz"), "// Twice `n`.\n//\n// ```\n// assert twice(3) == 7\n// ```\nfn twice(n: Int) -> Int = n * 2\n").unwrap();
     let (ok, out) = mizan(&dir, &["doc", "d.mz", "--check"]);
     assert!(!ok && out.contains("FAIL d.main.twice: sample 1"), "{out}");
+}
+
+#[test]
+fn the_built_in_types_have_pages_and_checked_samples() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("doc-builtins");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (ok, out) = mizan(&dir, &["doc", "--std", "--check"]);
+    assert!(ok, "{out}");
+    let (ok, out) = mizan(&dir, &["doc", "--std", "-o", "site"]);
+    assert!(ok, "{out}");
+    let page = std::fs::read_to_string(dir.join("site/builtin.String.html")).unwrap();
+    assert!(page.contains("id=\"String.split\"") && page.contains("The pieces between"), "{page}");
+    assert!(!page.contains("import</span> builtin"));
+    // The signatures of the library link to the types.
+    let time = std::fs::read_to_string(dir.join("site/std.time.html")).unwrap();
+    assert!(time.contains("href=\"builtin.Int.html#Int\""), "{time}");
+    for ask in [&["doc", "String.split"][..], &["doc", "--show", "String.split"]] {
+        let (ok, out) = mizan(&dir, ask);
+        assert!(ok && out.contains("fn split(separator: String) -> List[String]"), "{out}");
+    }
 }

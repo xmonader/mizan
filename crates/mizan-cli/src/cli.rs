@@ -410,7 +410,7 @@ fn check_operands(p: &mut Parsed) -> Result<(), String> {
         return Err(format!("`mizan {}` needs {}", command.name, command.operands));
     }
     // `mizan doc std.path` is a question about the library, not a path.
-    let question = |w: &str| command.name == "doc" && (w == "std" || w.starts_with("std."));
+    let question = |w: &str| command.name == "doc" && (w == "std" || w.starts_with("std.") || crate::doc::names_builtin(w));
     let paths = match command.take {
         Take::Words(..) => 0..0,
         Take::Dir(n) => n..p.operands.len(),
@@ -425,7 +425,7 @@ fn check_operands(p: &mut Parsed) -> Result<(), String> {
     let wants = match command.take {
         Take::Words(..) => false,
         Take::Target | Take::Program => p.operands.is_empty(),
-        Take::Targets => p.operands.is_empty() && !(command.name == "doc" && (p.has("--std") || p.value("--show").is_some_and(|s| s.starts_with("std")))),
+        Take::Targets => p.operands.is_empty() && !(command.name == "doc" && (p.has("--std") || p.value("--show").is_some_and(|s| s.starts_with("std") || crate::doc::names_builtin(s)))),
         Take::Dir(n) => p.operands.len() == n,
     };
     if wants {
