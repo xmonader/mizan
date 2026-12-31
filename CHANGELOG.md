@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.csv` parses two and a half times as fast.
 - `std.json` parses twice and writes two and a half times as fast.
 - Base64 encoding and decoding are three to four times as fast.
 - `std.regex` is five to six times as fast on searches through long texts and many lines.
