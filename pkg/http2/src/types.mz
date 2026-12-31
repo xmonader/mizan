@@ -62,6 +62,12 @@ pub record Http2Limits {
   pub body_timeout: Option[Duration] = Some(60.seconds)
   // Each write, and a stream that the peer gives no window to send on.
   pub io_timeout: Duration = 30.seconds
+  // The same for a server, as long as the peer has not opened the window of the stream, or of the
+  // connection, since the answer began.
+  pub window_timeout: Duration = 5.seconds
+  // Bytes of answers that wait for the client to take them. A connection over it starts no more
+  // handlers until it is under; one answer is let through whatever its size.
+  pub max_queued_answers: Int = 16777216
   // A server closes a connection without streams after this.
   pub idle_timeout: Duration = 120.seconds
 }

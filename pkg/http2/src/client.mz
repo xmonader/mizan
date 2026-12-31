@@ -98,6 +98,8 @@ impl Http2Client {
       greeted: false,
       stopping: fn(_) => false,
       start: fn(_, _) => (),
+      grant: fn(_) => true,
+      report: fn(_, _, _) => false,
     )
     let _task = tasks.spawn_isolated(
       fn() => h2_drive(io, limits: limits, clock: clock, cmds: cmds, handle: handle, side: side),

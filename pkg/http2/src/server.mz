@@ -203,6 +203,9 @@ pub record Http2Server {
   pub limits: Http2Limits
   // Connections served at once.
   pub max_connections: Int
+  // See `with_max_handlers` and `with_max_queued_answers`.
+  max_handlers: Int
+  max_queued: Int
   // See `with_stop`.
   stop: Option[Receiver[Bool]]
   grace: Duration
@@ -211,6 +214,8 @@ pub record Http2Server {
 pub fn http2_server() -> Http2Server = Http2Server(
   limits: Http2Limits(),
   max_connections: 100,
+  max_handlers: 256,
+  max_queued: 268435456,
   stop: None,
   grace: 10.seconds,
 )
@@ -249,6 +254,82 @@ actor SvStop {
     let _ = chosen.remove(id)
   }
 }
+
+// What the connections of one server hold together.
+actor SvShare {
+  var max_handlers: Int = 256
+  var budget: Int = 268435456
+  // By connection: handlers at work, bytes queued, and for how long those have not moved.
+  var at_work: Map[Int, Int] = Map.empty()
+  var queued: Map[Int, Int] = Map.empty()
+  var stalled: Map[Int, Int] = Map.empty()
+  var handlers: Int = 0
+  var bytes: Int = 0
+
+  on sv_bounds(most: Int, room: Int) {
+    max_handlers = most
+    budget = room
+  }
+
+  // A connection with no handler at work is always given one, so that none is starved; beyond
+  // that each has its share of the handlers.
+  on sv_grant(id: Int, mine: Int) -> Bool {
+    let known = at_work.get(id).or(0)
+    let active = at_work.len() + (if known == 0 { 1 } else { 0 })
+    let share = (max_handlers / active).max(1)
+    if mine > 0 and (handlers - known + mine >= max_handlers or mine >= share or bytes >= budget) {
+      return false
+    }
+    handlers += mine + 1 - known
+    at_work.insert(id, mine + 1)
+    true
+  }
+
+  // Over the budget, the connection that holds most among those whose bytes do not move goes.
+  on sv_report(id: Int, mine: Int, holds: Int, still: Int) -> Bool {
+    handlers += mine - at_work.get(id).or(0)
+    bytes += holds - queued.get(id).or(0)
+    if mine > 0 { at_work.insert(id, mine) } else { let _ = at_work.remove(id) }
+    if holds > 0 {
+      queued.insert(id, holds)
+      stalled.insert(id, still)
+    } else {
+      let _ = queued.remove(id)
+      let _ = stalled.remove(id)
+    }
+    if bytes <= budget or holds == 0 or still < 1000 { return false }
+    for other in queued.keys() {
+      if stalled.get(other).or(0) >= 1000 and queued.get(other).or(0) > holds { return false }
+    }
+    // Counted out now, so that the next is not sent away for what this one holds.
+    bytes -= holds
+    let _ = queued.remove(id)
+    let _ = stalled.remove(id)
+    true
+  }
+
+  on sv_left(id: Int) {
+    handlers -= at_work.get(id).or(0)
+    bytes -= queued.get(id).or(0)
+    let _ = at_work.remove(id)
+    let _ = queued.remove(id)
+    let _ = stalled.remove(id)
+  }
+}
+
+// What one connection may ask of the server as a whole.
+record SvSeat {
+  stopping: fn(Bool) -> Bool
+  grant: fn(Int) -> Bool
+  report: fn(Int, Int, Int) -> Bool
+}
+
+// A connection that is served by itself shares with no other.
+fn sv_alone() -> SvSeat = SvSeat(
+  stopping: fn(_) => false,
+  grant: fn(_) => true,
+  report: fn(_, _, _) => false,
+)
 
 // Tells the accept loop that a connection's task is over, however it ends.
 resource record SvGuard {
@@ -304,6 +385,19 @@ impl Http2Server {
   pub fn with_max_connections(self, n: Int) -> Http2Server
     requires n >= 1 and n <= 10000
   = self with { max_connections: n }
+
+  // Handlers at work at once on all connections together (256). A connection with none is
+  // always given one; the others wait their turn, each connection having its share.
+  pub fn with_max_handlers(self, n: Int) -> Http2Server
+    requires n >= 1
+  = self with { max_handlers: n }
+
+  // Bytes of answers that wait for clients to take them, on all connections together (256 MiB;
+  // each connection is also bounded by `Http2Limits.max_queued_answers`). Over it, the
+  // connections that hold most and do not move are given up.
+  pub fn with_max_queued_answers(self, n: Int) -> Http2Server
+    requires n >= 0
+  = self with { max_queued: n }
 
   // Stop when `signal` receives a value or closes: accept no more connections, send GOAWAY on
   // those that are open, and give the streams in progress up to `grace` to end.
@@ -440,7 +534,7 @@ impl Http2Server {
       greeted: false,
       clock: clock,
       handler: handler,
-      stopping: fn(_) => false,
+      seat: sv_alone(),
     )
   }
 }
@@ -454,7 +548,7 @@ fn sv_connection[H: Http2Handler](
   greeted: Bool,
   clock: Clock,
   handler: H,
-  stopping: fn(Bool) -> Bool,
+  seat: SvSeat,
 ) {
   let peer = io.peer_addr()
   let scheme = match io {
@@ -468,7 +562,9 @@ fn sv_connection[H: Http2Handler](
     let side = H2Side(
       server: true,
       greeted: greeted,
-      stopping: stopping,
+      stopping: seat.stopping,
+      grant: seat.grant,
+      report: seat.report,
       start: fn(t, ready) => sv_start(
         t,
         ready: ready,
@@ -532,7 +628,7 @@ fn sv_refuse(handle: H2Handle, id: Int) {
 
 fn sv_run[H: Http2Handler](server: Http2Server, l: SvListener, clock: Clock, handler: H) -> Result[Unit, Http2Error] {
   let limits = server.limits
-  sv_accepting(server, l: l, connection: fn(tcp, stopping) {
+  sv_accepting(server, l: l, connection: fn(tcp, seat) {
     match l.open(tcp, limit: limits.header_timeout) {
       Some(io) => sv_connection(
         limits,
@@ -540,7 +636,7 @@ fn sv_run[H: Http2Handler](server: Http2Server, l: SvListener, clock: Clock, han
         greeted: false,
         clock: clock,
         handler: handler,
-        stopping: stopping,
+        seat: seat,
       )
       None => ()
     }
@@ -555,7 +651,8 @@ fn sv_both[H: Http2Handler](
   other: SvOther,
 ) -> Result[Unit, Http2Error] {
   let limits = server.limits
-  sv_accepting(server, l: l, connection: fn(tcp, stopping) {
+  sv_accepting(server, l: l, connection: fn(tcp, seat) {
+    let stopping = seat.stopping
     // HTTP/1.1 is closed only while it waits for a request, which is its own to know.
     let closing = fn() => stopping(true)
     let h2 = fn(io, greeted) => sv_connection(
@@ -564,7 +661,7 @@ fn sv_both[H: Http2Handler](
       greeted: greeted,
       clock: clock,
       handler: handler,
-      stopping: stopping,
+      seat: seat,
     )
     match l {
       SvSecure(l: secure) => {
@@ -616,15 +713,13 @@ fn sv_sniff(c: TcpStream, limit: Duration, closing: fn() -> Bool) -> Option[(Boo
 }
 
 // Accept connections and run `connection` for each in an isolated task, until told to stop.
-// `connection` is given the question whether to close, with whether it has nothing in progress.
-fn sv_accepting(
-  server: Http2Server,
-  l: SvListener,
-  connection: fn(TcpStream, fn(Bool) -> Bool) -> Unit,
-) -> Result[Unit, Http2Error] {
+// `connection` is given its seat: what it may ask of the server.
+fn sv_accepting(server: Http2Server, l: SvListener, connection: fn(TcpStream, SvSeat) -> Unit) -> Result[Unit, Http2Error] {
   l.set_timeout(20.millis)
   let failure = scope(deadline: none) { s =>
     let state = s.start(SvStop())
+    let share = s.start(SvShare())
+    share.send(sv_bounds(server.max_handlers, room: server.max_queued))
     let (gone_in, gone) = channel[Bool](capacity: server.max_connections)
     var failed: Option[NetError] = None
     var open = 0
@@ -647,10 +742,21 @@ fn sv_accepting(
         queued = queued.skip(1)
         open += 1
         let id = state.ask(sv_id()).or(0)
-        let guard = SvGuard(gone: gone_in, left: fn() => state.send(sv_gone(id)))
-        let stopping = fn(idle) => state.ask(sv_close(id, idle: idle)).or(true)
+        let guard = SvGuard(gone: gone_in, left: fn() {
+          state.send(sv_gone(id))
+          share.send(sv_left(id))
+        })
+        let seat = SvSeat(
+          stopping: fn(idle) => state.ask(sv_close(id, idle: idle)).or(true),
+          grant: fn(mine) => share.ask(sv_grant(id, mine: mine)).or(false),
+          report: fn(mine, holds, still) => share.ask(
+            sv_report(id, mine: mine, holds: holds, still: still),
+          ).or(
+            false,
+          ),
+        )
         let _task = s.spawn_isolated(
-          fn() => sv_accepted(guard, tcp: tcp, connection: connection, stopping: stopping),
+          fn() => sv_accepted(guard, tcp: tcp, connection: connection, seat: seat),
         )
       }
       if queued.len() < spare {
@@ -702,8 +808,8 @@ const SV_SPARE: Int = 32
 fn sv_accepted(
   guard: SvGuard,
   tcp: TcpStream,
-  connection: fn(TcpStream, fn(Bool) -> Bool) -> Unit,
-  stopping: fn(Bool) -> Bool,
+  connection: fn(TcpStream, SvSeat) -> Unit,
+  seat: SvSeat,
 ) {
-  connection(tcp, stopping)
+  connection(tcp, seat)
 }

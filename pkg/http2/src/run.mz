@@ -2,7 +2,7 @@
 module run
 
 import types.{Http2Error, Http2Limits, H2Io, H2Event, H2Reply, H2Cmd, H2Ready}
-import frame.{H2_PREFACE, H2_FRAME_SIZE_ERROR, H2_PROTOCOL_ERROR, H2_MIN_FRAME, H2_MAX_WINDOW, h2_u32}
+import frame.{H2_PREFACE, H2_FRAME_SIZE_ERROR, H2_PROTOCOL_ERROR, H2_MIN_FRAME, H2_MAX_WINDOW, h2_u32, H2_ENHANCE_YOUR_CALM}
 import conn.{H2Core, h2_core}
 
 // Lets commands in while the connection runs, so that nobody sends into one that has ended and
@@ -145,6 +145,11 @@ pub record H2Side {
   pub stopping: fn(Bool) -> Bool
   // Start the handler of a request.
   pub start: fn(Scope, H2Ready) -> Unit
+  // Whether the server has room for one more handler on a connection that has this many.
+  pub grant: fn(Int) -> Bool
+  // Tell the server what a connection holds: handlers at work, bytes queued, and for how long
+  // they have not moved. `true` when the connection is to be given up.
+  pub report: fn(Int, Int, Int) -> Bool
 }
 
 fn h2_take_event(
@@ -203,6 +208,9 @@ pub fn h2_drive(
     let _write = t.spawn_isolated(fn() => h2_writing(io, chunks: chunks_out, events: events_in))
     let stopping = side.stopping
     let start = side.start
+    let grant = side.grant
+    let report = side.report
+    var reported = false
     var core = h2_core(server, limits: limits, now: clock.now().unix_millis)
     var writing = false
     var broken = false
@@ -225,7 +233,8 @@ pub fn h2_drive(
           read_over: inout read_over,
         )
         cmd from cmds => core.command(cmd)
-        after 100.millis => {}
+        // Sooner while requests wait their turn.
+        after if core.ready.is_empty() { 100.millis } else { 5.millis } => {}
       }
       // What else is there already, so that one write carries it all.
       var more = 32
@@ -247,10 +256,23 @@ pub fn h2_drive(
       if stopping(core.idle()) { core.drain() }
       core.tick()
       core.advance()
-      while not core.ready.is_empty() {
+      while not core.ready.is_empty() and core.may_start() and grant(core.at_work()) {
         let ready = core.ready[0]
         core.ready = core.ready.skip(1)
-        start(t, ready)
+        if core.starting(ready.id) { start(t, ready) }
+      }
+      if server {
+        let at_work = core.at_work()
+        let queued = core.queued_bytes()
+        // Nothing to say while it has held nothing since the last word.
+        if at_work > 0 or queued > 0 or reported {
+          reported = at_work > 0 or queued > 0
+          if report(at_work, queued, core.stalled_for()) {
+            core.fail(H2_ENHANCE_YOUR_CALM, message: "the server is out of room for answers")
+            // The client is told, unless a write to it is stuck.
+            if writing { broken = true }
+          }
+        }
       }
     }
     core.broke(H2Closed(message: "the connection is closed"))

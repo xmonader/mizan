@@ -10,6 +10,7 @@ import codec.{codec}
 import behaviour.{behaviour}
 import attacks.{attacks, damage}
 import dual.{dual}
+import memory.{memory}
 
 fn main(sys: System) {
   var t = Checks(out: sys.out, passed: 0, failed: 0)
@@ -17,6 +18,7 @@ fn main(sys: System) {
   behaviour(inout t, clock: sys.clock)
   attacks(inout t, clock: sys.clock)
   damage(inout t, clock: sys.clock)
+  memory(inout t, clock: sys.clock)
   dual(inout t, net: sys.net.only("127.0.0.1"), clock: sys.clock)
   t.done("http2")
 }

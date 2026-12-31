@@ -12,7 +12,7 @@ dependencies = []
 name = "http2"
 version = "0.1.0"
 source = "path+../http2"
-hash = "sha256:94438b642bca047410014afbb1585a01e843634394c7ab5ce213ee93fc27ad65"
+hash = "sha256:8e7077311bc2bb4a7c296c82fe498f736fda1893612735fa6278b9f7db2db175"
 dependencies = []
 
 [[package]]

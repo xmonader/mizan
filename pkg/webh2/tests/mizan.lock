@@ -12,7 +12,7 @@ dependencies = []
 name = "http2"
 version = "0.1.0"
 source = "path+../../http2"
-hash = "sha256:94438b642bca047410014afbb1585a01e843634394c7ab5ce213ee93fc27ad65"
+hash = "sha256:8e7077311bc2bb4a7c296c82fe498f736fda1893612735fa6278b9f7db2db175"
 dependencies = []
 
 [[package]]
@@ -26,5 +26,5 @@ dependencies = ["brotli"]
 name = "webh2"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:c1ef421ac4ff53131825cbbb66d68fc4e310a20c183b5afd147b01ccbcbf2f0f"
+hash = "sha256:5bbe592059a0983d3b38fabf7cf291818a32e5cf5835aea8728205ffa023404a"
 dependencies = ["http2", "web"]

@@ -51,6 +51,10 @@ record H2Stream {
   got: Int = 0
   // Whether the client has been told of the end.
   told: Bool = false
+  // Whether the handler has been started and has not ended.
+  at_work: Bool = false
+  // Whether the peer has opened this stream's window since it began.
+  opened: Bool = false
   since: Int = 0
   moved: Int = 0
 }
@@ -96,6 +100,10 @@ pub record H2Core {
   started: Int = 0
   idle_since: Int = 0
   window_moved: Int = 0
+  // Whether the peer has ever opened the connection's window.
+  window_opened: Bool = false
+  // When a handler was last started.
+  last_start: Int = 0
   decayed: Int = 0
 }
 
@@ -838,6 +846,7 @@ impl H2Core {
     if id == 0 {
       if n == 0 { return self.fail(H2_PROTOCOL_ERROR, message: "a window update of 0") }
       self.send_window += n
+      self.window_opened = true
       if self.send_window > H2_MAX_WINDOW {
         return self.fail(H2_FLOW_CONTROL_ERROR, message: "a window that is too large")
       }
@@ -850,6 +859,7 @@ impl H2Core {
         None => return self.cost()
       }
       st.send_window += n
+      st.opened = true
       let over = st.send_window > H2_MAX_WINDOW
       self.streams.insert(id, st)
       if n == 0 { return self.stream_error(id, code: H2_PROTOCOL_ERROR) }
@@ -1106,6 +1116,7 @@ impl H2Core {
       return h2_say(reply, what: H2Fail(error: H2Invalid(message: "no response was begun")))
     }
     if st.pending.len() == st.at { st.moved = self.now }
+    if self.queued_bytes() == 0 { self.window_moved = self.now }
     if not bytes.is_empty() {
       if st.pending.is_empty() { st.pending = bytes } else { st.pending.append(bytes) }
     }
@@ -1157,6 +1168,7 @@ impl H2Core {
       None => return
     }
     st.running = false
+    st.at_work = false
     st.kill = None
     st.read_waiter = None
     st.write_waiter = None
@@ -1179,6 +1191,61 @@ impl H2Core {
       return
     }
     self.settle(id)
+  }
+
+  // ----- handlers and what they have queued -----
+
+  // Handlers at work.
+  pub fn at_work(self) -> Int {
+    var n = 0
+    for st in self.streams.values() {
+      if st.at_work { n += 1 }
+    }
+    n
+  }
+
+  // Bytes made that the peer has not taken.
+  pub fn queued_bytes(self) -> Int {
+    var n = self.out.len()
+    for st in self.streams.values() {
+      n += st.pending.len()
+    }
+    n
+  }
+
+  // For how long, in milliseconds, none of the queued bytes have moved.
+  pub fn stalled_for(self) -> Int = self.now - self.window_moved
+
+  // Whether this connection has room to start another handler. Those that have not answered yet
+  // are started a few at a time, so that the size of their answers is seen before many run: two,
+  // then one more every few milliseconds, and no more than two while much is queued.
+  pub fn may_start(self) -> Bool {
+    var at_work = 0
+    var unanswered = 0
+    for st in self.streams.values() {
+      if st.at_work {
+        at_work += 1
+        if not st.sent_head and st.error == None { unanswered += 1 }
+      }
+    }
+    if at_work == 0 { return true }
+    let queued = self.queued_bytes()
+    if queued >= self.limits.max_queued_answers { return false }
+    if unanswered < 2 { return true }
+    queued < self.limits.max_queued_answers / 4 and self.now - self.last_start >= 5
+  }
+
+  // A handler is about to start for `id`; `false` when the stream was given up while it waited.
+  pub fn starting(inout self, id: Int) -> Bool {
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return false
+    }
+    let wanted = st.error == None
+    st.at_work = wanted
+    self.streams.insert(id, st)
+    if wanted { self.last_start = self.now } else { self.on_ended(id, failed: false) }
+    wanted
   }
 
   // ----- time -----
@@ -1205,7 +1272,14 @@ impl H2Core {
       return self.fail(H2_ENHANCE_YOUR_CALM, message: "a header block that takes too long")
     }
     let io_limit = self.limits.io_timeout.to_millis()
-    if not self.sending.is_empty() and self.send_window <= 0 and now - self.window_moved > io_limit {
+    // A client that never gave room for what it asked for is not waited for as long.
+    let window_limit = if self.server {
+      self.limits.window_timeout.to_millis().min(io_limit)
+    } else {
+      io_limit
+    }
+    let conn_limit = if self.window_opened { io_limit } else { window_limit }
+    if not self.sending.is_empty() and self.send_window <= 0 and now - self.window_moved > conn_limit {
       return self.fail(H2_ENHANCE_YOUR_CALM, message: "the connection's window stays closed")
     }
     for id in self.streams.keys() {
@@ -1214,7 +1288,8 @@ impl H2Core {
         None => continue
       }
       if st.error != None { continue }
-      let stalled = st.pending.len() > st.at and st.send_window <= 0 and now - st.moved > io_limit
+      let limit = if st.opened { io_limit } else { window_limit }
+      let stalled = st.pending.len() > st.at and st.send_window <= 0 and now - st.moved > limit
       var slow = false
       match self.limits.body_timeout {
         Some(limit) => {

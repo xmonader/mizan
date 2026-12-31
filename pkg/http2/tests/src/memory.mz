@@ -1,0 +1,223 @@
+// What clients that do not take their answers can make a server hold.
+module memory
+
+import check.{Checks}
+import std.net.{Net, TcpStream}
+import std.http.{Request, Response}
+import http2.server.{Http2Server, http2_server}
+import http2.client.{Http2Connection, http2_client}
+import http2.types.{Http2Limits}
+import http2.frame.{H2_HEADERS, H2_SETTINGS, H2_RST_STREAM, H2_GOAWAY, H2_END_STREAM, H2_END_HEADERS, H2_PREFACE, h2_put_frame, h2_u32, h2_code_name}
+import http2.hpack.{hpack_encode}
+
+actor Calls {
+  var made: Int = 0
+
+  on one_call() {
+    made += 1
+  }
+
+  on calls() -> Int {
+    made
+  }
+}
+
+// A client that allows no byte of any answer, and asks `count` times for `path`.
+fn mute(net: Net, port: Int, path: String, count: Int) -> Option[TcpStream] {
+  var out = Bytes.from_text(H2_PREFACE)
+  // SETTINGS_INITIAL_WINDOW_SIZE 0.
+  h2_put_frame(
+    inout out,
+    kind: H2_SETTINGS,
+    flags: 0,
+    stream: 0,
+    payload: Bytes.from_list([0, 4, 0, 0, 0, 0]).or(Bytes.empty()),
+  )
+  match net.connect("127.0.0.1:${port}") {
+    Ok(c) => {
+      let _sent = c.write(out)
+      ask(c, path: path, first: 0, count: count)
+      c.set_timeout(3.seconds)
+      Some(c)
+    }
+    Err(_) => None
+  }
+}
+
+// Ask `count` times for `path`, after `first` requests on the connection.
+fn ask(c: TcpStream, path: String, first: Int, count: Int) {
+  var out = Bytes.empty()
+  for i in first..<first + count {
+    let block = hpack_encode(
+      [(":method", "GET"), (":scheme", "http"), (":path", path), (":authority", "test")],
+    )
+    h2_put_frame(
+      inout out,
+      kind: H2_HEADERS,
+      flags: H2_END_HEADERS + H2_END_STREAM,
+      stream: 2 * i + 1,
+      payload: block,
+    )
+  }
+  let _sent = c.write(out)
+}
+
+// The first RST_STREAM or GOAWAY the server sends, or "quiet".
+fn verdict(c: TcpStream) -> String {
+  loop {
+    let head = match c.read_exact(9) {
+      Ok(h) => h
+      Err(_) => return "quiet"
+    }
+    let n = head[0] * 65536 + head[1] * 256 + head[2]
+    var body = Bytes.empty()
+    if n > 0 {
+      match c.read_exact(n) {
+        Ok(b) => { body = b }
+        Err(_) => return "quiet"
+      }
+    }
+    if head[3] == H2_GOAWAY { return "goaway ${h2_code_name(h2_u32(body, at: 4))}" }
+    if head[3] == H2_RST_STREAM { return "rst ${h2_code_name(h2_u32(body, at: 0))}" }
+  }
+  "quiet"
+}
+
+fn sizes(req: Request) -> Int = if req.path == "/huge" { 600000 } else { 150000 }
+
+fn with_server(
+  inout t: Checks,
+  clock: Clock,
+  server: Http2Server,
+  body: fn(Scope, Net, Int, fn() -> Int, Checks) -> Checks,
+) {
+  let net = Net.fake()
+  let listener = match net.listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => return t.that(false, what: e.message())
+  }
+  let port = listener.port()
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  let checks = t
+  t = scope(deadline: 60.seconds) { s =>
+    let counted = s.start(Calls())
+    let made = fn() => counted.ask(calls()).or(0)
+    let ready = server.with_stop(stopped, grace: 100.millis)
+    let serving = s.spawn(
+      fn() => ready.serve(listener, clock: clock, handler: fn(req) {
+        counted.send(one_call())
+        if req.path == "/slow" { clock.sleep(100.millis) }
+        Response.text(200, body: "x".repeat(sizes(req)))
+      }).is_ok(),
+    )
+    var done = body(s, net, port, made, checks)
+    stop.send(true)
+    done.that(serving.join(), what: "the server ends")
+    done
+  }
+}
+
+fn limits(window_timeout: Duration) -> Http2Limits = Http2Limits(
+  max_queued_answers: 200000,
+  window_timeout: window_timeout,
+  io_timeout: 20.seconds,
+)
+
+fn one_connection(inout t: Checks, clock: Clock) {
+  let server = http2_server().with_limits(limits(500.millis))
+  with_server(inout t, clock: clock, server: server, body: fn(s, net, port, made, checks) {
+    var t = checks
+    match mute(net, port: port, path: "/a", count: 1) {
+      Some(c) => {
+        clock.sleep(150.millis)
+        ask(c, path: "/a", first: 1, count: 49)
+        clock.sleep(150.millis)
+        let ran = made()
+        t.that(ran >= 1 and ran <= 4, what: "requests wait while answers are queued: ${ran} ran")
+        t.eq(verdict(c), want: "rst CANCEL", what: "a window never opened is not waited for long")
+        c.close()
+      }
+      None => t.that(false, what: "connect")
+    }
+    // Waiting is not refusing: a client that reads gets everything, and more than the budget in
+    // one answer.
+    match http2_client().connect(s, net: net, url: "http://127.0.0.1:${port}", clock: clock) {
+      Ok(conn) => {
+        var asked: List[Task[Int]] = []
+        for i in 0..<20 {
+          asked.push(s.spawn(fn() => length(conn, path: "/a")))
+        }
+        var whole = 0
+        for task in asked {
+          if task.join() == 150000 { whole += 1 }
+        }
+        t.eq(whole, want: 20, what: "twenty answers past the budget")
+        t.eq(length(conn, path: "/huge"), want: 600000, what: "one answer larger than the budget")
+        conn.close()
+      }
+      Err(e) => t.that(false, what: e.message())
+    }
+    t
+  })
+}
+
+fn length(conn: Http2Connection, path: String) -> Int = match conn.get(path) {
+  Ok(r) => r.body.len()
+  Err(_) => -1
+}
+
+// Over the server's budget, a connection that holds much and does not move is given up.
+fn whole_server(inout t: Checks, clock: Clock) {
+  let server = http2_server().with_limits(limits(20.seconds)).with_max_queued_answers(200000)
+  with_server(inout t, clock: clock, server: server, body: fn(_, net, port, _, checks) {
+    var t = checks
+    match (mute(net, port: port, path: "/a", count: 1), mute(net, port: port, path: "/a", count: 1)) {
+      (Some(a), Some(b)) => {
+        let said = [verdict(a), verdict(b)]
+        let sent_away = said.filter(fn(v) => v == "goaway ENHANCE_YOUR_CALM").len()
+        t.eq(sent_away, want: 1, what: "one of two holders goes: ${said.join(", ")}")
+        a.close()
+        b.close()
+      }
+      _ => t.that(false, what: "connect")
+    }
+    t
+  })
+}
+
+// With room for one handler, every connection still gets one.
+fn shares(inout t: Checks, clock: Clock) {
+  let server = http2_server().with_max_handlers(1)
+  with_server(inout t, clock: clock, server: server, body: fn(s, net, port, _, checks) {
+    var t = checks
+    var asked: List[Task[Int]] = []
+    for i in 0..<4 {
+      asked.push(
+        s.spawn(fn() {
+          match http2_client().connect(s, net: net, url: "http://127.0.0.1:${port}", clock: clock) {
+            Ok(conn) => {
+              let first = s.spawn(fn() => length(conn, path: "/slow"))
+              let second = length(conn, path: "/slow")
+              let both = first.join() + second
+              conn.close()
+              both
+            }
+            Err(_) => -1
+          }
+        }),
+      )
+    }
+    var whole = 0
+    for task in asked {
+      if task.join() == 300000 { whole += 1 }
+    }
+    t.eq(whole, want: 4, what: "four connections share one handler")
+    t
+  })
+}
+
+pub fn memory(inout t: Checks, clock: Clock) -> Unit {
+  one_connection(inout t, clock: clock)
+  whole_server(inout t, clock: clock)
+  shares(inout t, clock: clock)
+}
