@@ -33,6 +33,7 @@ mizan run [options] [file.mz|project] [program args...]
 
 | Option | What it does |
 |---|---|
+| `--watch` | run again each time a source file of the project changes |
 | `--trust-proofs` | drop the run-time `ensures` checks that an earlier `mizan prove` proved (docs/verify.md) |
 | `--elide-proved-checks` | drop every run-time check that the proof cache shows proved for this source (docs/verify.md) |
 
@@ -64,6 +65,7 @@ mizan test [options] [file.mz|project]
 |---|---|
 | `--coverage` | report the lines and branches that ran (docs/coverage.md) |
 | `--coverage-out <dir>` | write the coverage report there (implies --coverage) |
+| `--watch` | run again each time a source file of the project changes |
 | `--format <text\|json>` | how diagnostics are written: for people, or JSON lines on stdout |
 | `--trust-proofs` | drop the run-time `ensures` checks that an earlier `mizan prove` proved (docs/verify.md) |
 | `--elide-proved-checks` | drop every run-time check that the proof cache shows proved for this source (docs/verify.md) |

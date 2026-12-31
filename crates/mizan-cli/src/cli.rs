@@ -48,6 +48,7 @@ pub struct Command {
 const FORMAT: Opt = with("--format", "text|json", "how diagnostics are written: for people, or JSON lines on stdout");
 const TRUST: Opt = flag("--trust-proofs", "drop the run-time `ensures` checks that an earlier `mizan prove` proved (docs/verify.md)");
 const ELIDE: Opt = flag("--elide-proved-checks", "drop every run-time check that the proof cache shows proved for this source (docs/verify.md)");
+const WATCH: Opt = flag("--watch", "run again each time a source file of the project changes");
 const NEW_KEY: Opt = flag("--accept-new-key", "accept that a registry signs with a key other than the recorded one");
 const REGISTRY: Opt = with("--registry", "url", "the registry to use (default: $MIZAN_REGISTRY)");
 const KEY_DIR: Opt = with("--key-dir", "dir", "where the signing key is (default: ~/.mizan/keys)");
@@ -59,7 +60,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "run", group: GROUPS[0], operands: "[file.mz|project] [program args...]", take: Take::Program,
         purpose: "check a program, then run its `main`",
-        options: &[TRUST, ELIDE],
+        options: &[WATCH, TRUST, ELIDE],
         example: "mizan run wordfreq.mz --top 3 notes.txt",
     },
     Command { name: "check", group: GROUPS[0], operands: "[file.mz|project]", take: Take::Target, purpose: "type-check without running", options: &[FORMAT], example: "mizan check --format json" },
@@ -69,7 +70,7 @@ pub const COMMANDS: &[Command] = &[
         options: &[
             flag("--coverage", "report the lines and branches that ran (docs/coverage.md)"),
             with("--coverage-out", "dir", "write the coverage report there (implies --coverage)"),
-            FORMAT, TRUST, ELIDE,
+            WATCH, FORMAT, TRUST, ELIDE,
         ],
         example: "mizan test --coverage",
     },

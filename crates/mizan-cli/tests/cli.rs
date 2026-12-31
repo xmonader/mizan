@@ -115,3 +115,23 @@ fn completion_scripts() {
     }
     assert!(refused(here, &["completion", "tcsh"]).contains("unknown shell"));
 }
+
+#[test]
+fn watch_runs_again_when_a_source_changes() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let (shop, _) = project("watch");
+    let program = |word: &str| format!("module main\n\npub fn main(sys: System) -> Unit {{\n  sys.out.print_line(\"{word}\")\n}}\n");
+    std::fs::write(shop.join("src/main.mz"), program("first")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["run", "--watch"]).current_dir(&shop).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| drop(tx.send(l))));
+    let next = || rx.recv_timeout(std::time::Duration::from_secs(60));
+    let first = next();
+    std::fs::write(shop.join("src/main.mz"), program("second")).unwrap();
+    let second = next();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!((first.as_deref(), second.as_deref()), (Ok("first"), Ok("second")));
+}

@@ -15,6 +15,7 @@ mod coverage;
 mod debug;
 mod doc;
 mod repl;
+mod watch;
 
 const LAW_CASES: usize = 200;
 const LAW_SEED: u64 = 0x4D49_5A41_4E00_0001;
@@ -38,6 +39,14 @@ fn real_main() -> u8 {
             return 1;
         }
     };
+    if parsed.has("--watch") {
+        // Mizan's own options come before the program's, so the first one is ours.
+        let mut again = args.clone();
+        if let Some(i) = again.iter().position(|a| a == "--watch") {
+            again.remove(i);
+        }
+        return watch::main(&again, parsed.operands.first().map_or(".", String::as_str));
+    }
     let cmd = parsed.command.name;
     let word = |i: usize| parsed.operands.get(i).map(String::as_str).unwrap_or_default();
     match cmd {
