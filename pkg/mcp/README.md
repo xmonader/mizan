@@ -55,6 +55,11 @@ fn main(sys: System) -> Result[Unit, String] {
 - `ctx.progress(done, total:, message:)` and `ctx.log(level, text:)` send something only when the
   caller asked. `ctx.cancelled()` says that the caller has given up: a tool that waits is stopped
   where it waits, and one that only computes should ask.
+- Cancelling does not reach a tool that blocks in a system call, such as a read through `sys.fs` of
+  a named pipe or of a network file system that has stopped answering: the task is only stopped
+  once the call returns, and no scope deadline helps either. It can also stop the whole server
+  (`mizan run`, C and LLVM alike): nothing else is answered until the call returns. Give tools a
+  capability narrowed with `under`, which refuses pipes and devices instead of waiting for them.
 - Requests run at the same time, at most 64 on standard input and output.
 - On standard input, a line that is not UTF-8 or is longer than 1 MiB (`max_bytes` of
   `serve_pipe`) is answered with a parse error (`-32700`, `id` null) and the server goes on.
