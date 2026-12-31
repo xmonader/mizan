@@ -87,7 +87,8 @@ foreign function and `M1306` every `--lib` build.
 `crates/mizan-cli/tests/llvm.rs` builds every program in `tests/conformance/`, `tests/stdlib/`, `examples/`
 and `crates/mizan-codegen-c/tests/programs/` with `--backend llvm` at **both `-O0` and `-O2`**, runs each
 binary, and requires stdout, stderr and exit status to equal `mizan run` exactly; a program the backend
-rejects must be rejected with an `M1300`-range diagnostic. It is skipped with a note when clang, opt or
+rejects must be rejected with an `M1300`-range diagnostic, and the test fails if the C backend compiles
+it. It is skipped with a note when clang, opt or
 llvm-link is missing. It prints its counts and every rejected program. Now:
 
 - **357 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
@@ -96,10 +97,8 @@ llvm-link is missing. It prints its counts and every rejected program. Now:
   moves, drops, stores into fields and elements, generic functions over resources, drops on panic and
   cancellation) and the networking and TLS programs (`examples/http_hello.mz`, `tests/stdlib/90`-`92`,
   `100`-`102`, `tests/conformance/201`) and the capability programs (`tests/stdlib/35`-`45`, `53`,
-  `103`-`114`). The test fails if any `_dyn_` or `_resource_` program is
-  rejected.
-- **1 rejected** with `M1300` that the C backend compiles: `164_from_in_try.mz` (an error conversion through
-  `From` in `?`).
+  `103`-`114`).
+- **None is rejected** that the C backend compiles.
 - 77 programs are not run: they expect a compile error or are `mizan test` programs.
 
 The differential test runs every binary with `MIZAN_SCHEDULE=deterministic`. At v0.7 the counts were
@@ -126,7 +125,6 @@ docs/native.md has the table of `bench/` for both backends, measured in one sess
 
 ## Not done yet
 
-- `From` conversions in `?` (`M1300`; conformance 164); they work with the C backend.
 - `--lib` exports whose parameters are boxed in this backend (`M1306`; none of the exportable
   types is boxed today).
 - Unboxed `Duration`; untagged storage of scalars in lists, records and closure environments; variables of

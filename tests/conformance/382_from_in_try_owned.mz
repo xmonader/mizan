@@ -1,0 +1,79 @@
+// `?` with a `From` conversion where the program also drops things: in generic functions, closures
+// and tasks, with a scalar error, and with resources alive at the early return.
+resource record Guard {
+  name: String
+  out: Out
+  drop {
+    out.print_line("drop ${name}")
+  }
+}
+
+record Fault {
+  text: String
+}
+
+enum AppError {
+  Read(f: Fault)
+  Code(n: Int)
+  Text(s: String)
+}
+
+impl From[Fault] for AppError {
+  fn from(e: Fault) -> AppError = Read(f: e)
+}
+
+impl From[Int] for AppError {
+  fn from(e: Int) -> AppError = Code(n: e * 10)
+}
+
+impl From[String] for AppError {
+  fn from(e: String) -> AppError = Text(s: "${e}!")
+}
+
+fn fault(bad: Bool) -> Result[Int, Fault] = if bad { Err(Fault(text: "disk")) } else { Ok(1) }
+
+fn code(bad: Bool) -> Result[Int, Int] = if bad { Err(7) } else { Ok(2) }
+
+fn text(bad: Bool) -> Result[Int, String] = if bad { Err("digit".repeat(2)) } else { Ok(3) }
+
+fn pass[T](x: T, bad: Bool) -> Result[T, AppError] {
+  let n = text(bad)?
+  Ok(x)
+}
+
+fn load(out: Out, a: Bool, b: Bool, c: Bool) -> Result[Int, AppError] {
+  let g = Guard(name: "outer", out: out)
+  var sum = 0
+  for i in 0..<2 {
+    let h = Guard(name: "inner ${i}", out: out)
+    sum += fault(a)? + code(b)?
+  }
+  let t = text(c)?
+  Ok(sum + t + pass("kept", bad: c)?.len())
+}
+
+fn show(r: Result[Int, AppError]) -> String = match r {
+  Ok(n) => "ok ${n}"
+  Err(Read(f: f)) => "read ${f.text}"
+  Err(Code(n: n)) => "code ${n}"
+  Err(Text(s: s)) => "text ${s}"
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line(show(load(out, a: false, b: false, c: false)))
+  out.print_line(show(load(out, a: true, b: false, c: false)))
+  out.print_line(show(load(out, a: false, b: true, c: false)))
+  out.print_line(show(load(out, a: false, b: false, c: true)))
+  out.print_line("${pass([1, 2], bad: true).is_err()} ${pass("s", bad: false).is_ok()}")
+  let f = fn(bad: Bool) -> Result[Int, AppError] {
+    let g = Guard(name: "closure", out: out)
+    Ok(fault(bad)? + text(bad)?)
+  }
+  out.print_line(show(f(true)))
+  out.print_line(show(f(false)))
+  scope(deadline: none) { s =>
+    let t = s.spawn(fn() => show(load(out, a: false, b: true, c: false)))
+    out.print_line(t.join())
+  }
+}

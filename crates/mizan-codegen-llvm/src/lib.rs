@@ -754,7 +754,7 @@ impl<'a> Gen<'a> {
                     }
                     ItemKind::Impl(im) => {
                         let TypeKind::Named(key, _) = &im.target.kind else { continue };
-                        let tn = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        let tn = mizan_check::impl_trait_key(im);
                         let e = g.impls.entry((tn, key.clone())).or_default();
                         for f in &im.methods {
                             e.insert(&f.name, f);
@@ -2334,10 +2334,21 @@ impl<'a> Gen<'a> {
                 self.rel(&vals[1]);
                 v
             }
-            ExprKind::Try(_) if matches!(self.info.ann.res.get(&e.id), Some(Res::Method { .. })) => {
-                self.unsup("M1300", e.span, "an error conversion through `From` in `?`")
-            }
             ExprKind::Try(inner) => {
+                // `impl From[E1] for E2`: the checker resolved a conversion for the error.
+                let conv = match self.info.ann.res.get(&e.id) {
+                    Some(Res::Method { self_ty, trait_name, name, targs }) => {
+                        let st = self.ty_now(self_ty);
+                        let Some(d) = self.find_impl(&st, trait_name, name) else {
+                            return self.unsup("M1300", e.span, &format!("the conversion `{name}` for `{st}`"));
+                        };
+                        let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                        let tyenv = self.generic_env(d, &targs, Some(&st));
+                        let lent = d.params.first().is_some_and(|p| mizan_codegen_c::borrows_param(d, p));
+                        Some((self.inst(d, tyenv), lent))
+                    }
+                    _ => None,
+                };
                 let v = self.expr(inner);
                 let v = self.own(v);
                 let p = self.take(&v);
@@ -2347,6 +2358,9 @@ impl<'a> Gen<'a> {
                 let (good, bad) = (self.label(), self.label());
                 self.cbr(&c, &good, &bad);
                 self.lbl(&bad);
+                if let Some((c, lent)) = conv {
+                    self.convert_error(&p, &c, lent, &site);
+                }
                 self.ret_to(&Val::P(p.clone(), K::Own));
                 self.lbl(&good);
                 let t = self.tmpv();
@@ -2804,6 +2818,32 @@ impl<'a> Gen<'a> {
             Val::P(t, if sc { K::Imm } else { K::Own })
         } else {
             Val::P(t, if sc { K::Imm } else { K::Bor })
+        }
+    }
+
+    /// Replace the `Err` at `p` with the `Err` of what `from` (the function `c`) makes of its
+    /// error. `from` borrows its argument or takes it over.
+    fn convert_error(&mut self, p: &str, c: &str, lent: bool, site: &str) {
+        let sig = self.sigs[c].clone();
+        let ex = self.tmpv();
+        self.emit(&format!("call void @mzl_unwrap0(ptr {ex}, ptr {p})"));
+        let arg = match sig.params.first().copied() {
+            Some(rep) if rep != Rep::P => {
+                let x = self.payload(&ex, rep);
+                self.arg(&x, rep)
+            }
+            _ => format!("ptr {ex}"),
+        };
+        let made = self.tmpv();
+        if sig.ret == Rep::P {
+            self.emit(&format!("call void @{c}(ptr {made}, {arg}, ptr {site})"));
+        } else {
+            let r = self.ins(&format!("call {} @{c}({arg}, ptr {site})", sig.ret.ll()));
+            self.store_boxed(&made, &val_of(sig.ret, r));
+        }
+        self.emit(&format!("call void @mzl_err(ptr {p}, ptr {made})"));
+        if lent {
+            self.drop_p(&ex);
         }
     }
 

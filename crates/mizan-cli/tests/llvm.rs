@@ -1,7 +1,8 @@
 //! Differential test of the LLVM backend: every conformance program and example that
 //! `mizan build --backend llvm` accepts must behave exactly like `mizan run` (same stdout, same
-//! stderr, same exit status), at `-O0` and at `-O2`. Programs the backend rejects must be
-//! rejected with an `M1300`-range diagnostic, never miscompiled. Skipped (with a note) when
+//! stderr, same exit status), at `-O0` and at `-O2`. A program the backend rejects must be
+//! rejected with an `M1300`-range diagnostic, never miscompiled, and the C backend must reject
+//! it too. Skipped (with a note) when
 //! clang, opt or llvm-link is missing.
 #[path = "support/only.rs"]
 mod only;
@@ -68,6 +69,10 @@ fn build_and_run(mizan: &str, file: &str, dir: &Path, tmp: &Path, path: &Path, a
     let (code, _, err) = out(Command::new(mizan).arg("build").arg("--backend").arg("llvm").arg(opt).arg(file).arg("-o").arg(&exe).current_dir(dir));
     if code != 0 {
         if err.contains("error[M13") {
+            // The backends must not drift apart: only what both reject may be rejected here.
+            if out(Command::new(mizan).arg("build").arg(file).arg("-o").arg(&exe).current_dir(dir)).0 == 0 {
+                return Outcome::Fail(format!("the C backend compiles it, the LLVM backend does not:\n{err}"));
+            }
             let mut codes: Vec<String> = err.lines().filter_map(|l| l.strip_prefix("error[").map(|r| r[..5].to_string())).collect();
             codes.dedup();
             return Outcome::Unsupported(codes.join(","));
@@ -130,10 +135,6 @@ fn llvm_matches_interpreter() {
         eprintln!("  unsupported: {u}");
     }
     assert!(fails.is_empty(), "{} program(s) differ:\n{}", fails.len(), fails.join("\n"));
-    // `dyn Trait` (docs/dyn.md) is supported here: no `dyn` program may be rejected.
-    assert!(!unsupported.iter().any(|u| u.contains("_dyn_")), "dyn programs rejected: {unsupported:?}");
-    // Resource types (docs/resources.md) are supported here too.
-    assert!(!unsupported.iter().any(|u| u.contains("_resource_")), "resource programs rejected: {unsupported:?}");
     assert!(matched >= 100, "only {matched} programs matched");
 }
 
