@@ -246,6 +246,14 @@ pub fn h2_drive(
       }
     }
     core.broke(H2Closed(message: "the connection is closed"))
+    // Responses that have arrived are read before the connection is forgotten.
+    while core.holds() {
+      select {
+        cmd from cmds => core.command(cmd)
+        after 100.millis => {}
+      }
+      core.out = Bytes.empty()
+    }
     let shut = handle.shut
     shut()
     // Answer what was on its way.

@@ -88,6 +88,8 @@ pub record H2Core {
   pings: List[Sender[H2Reply]]
   goaway_sent: Bool = false
   pub stopping: Bool = false
+  // The user has closed the connection.
+  closed: Bool = false
   peer_goaway: Bool = false
   // Why the connection is over, once it is.
   pub dead: Option[Http2Error] = None
@@ -194,7 +196,7 @@ impl H2Core {
   pub fn broke(inout self, error: Http2Error) -> Unit {
     if self.dead == None { self.dead = Some(error) }
     for id in self.streams.keys() {
-      self.abort(id, error: error)
+      if not self.arrived(id) { self.abort(id, error: error) }
     }
     for w in self.waiting {
       h2_say(w.3, what: H2Fail(error: error))
@@ -204,6 +206,38 @@ impl H2Core {
       h2_say(p, what: H2Fail(error: error))
     }
     self.pings = []
+  }
+
+  // Whether a client has the whole response of the stream, which can be read whatever happens
+  // to the connection.
+  fn arrived(inout self, id: Int) -> Bool {
+    if self.server { return false }
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return false
+    }
+    let whole = st.recv_done and st.error == None and st.head != None
+    if whole {
+      st.pending = Bytes.empty()
+      st.at = 0
+      st.send_done = true
+      match st.write_waiter {
+        Some(w) => h2_say(w, what: H2Ack)
+        None => ()
+      }
+      st.write_waiter = None
+    }
+    self.streams.insert(id, st)
+    whole
+  }
+
+  // Whether responses that have arrived are still to be read.
+  pub fn holds(self) -> Bool {
+    if self.server or self.closed { return false }
+    for st in self.streams.values() {
+      if st.error == None { return true }
+    }
+    false
   }
 
   // End a stream with an error: its users are told, its handler is stopped.
@@ -355,7 +389,7 @@ impl H2Core {
           st.pending = Bytes.empty()
           st.at = 0
           self.drop_sending(id)
-        } else if st.at >= H2_OUT_TARGET {
+        } else if st.at >= H2_OUT_TARGET and st.at >= st.pending.len() / 2 {
           st.pending = st.pending.slice(st.at, st.pending.len())
           st.at = 0
         }
@@ -646,7 +680,9 @@ impl H2Core {
       return self.cost()
     }
     self.last_peer = id
-    if self.streams.len() >= self.limits.max_streams {
+    // A stream that is answered makes room, though its handler may still be returning; a reset
+    // one does not until its handler has ended. Handlers never number more than twice the streams.
+    if self.occupied() >= self.limits.max_streams or self.streams.len() >= 2 * self.limits.max_streams {
       self.put_reset(id, code: H2_REFUSED_STREAM)
       self.reset_debt += 1
       return
@@ -912,8 +948,17 @@ impl H2Core {
     n
   }
 
+  fn occupied(self) -> Int {
+    var n = 0
+    for st in self.streams.values() {
+      if st.error != None or not st.send_done { n += 1 }
+    }
+    n
+  }
+
   fn open_waiting(inout self) {
-    while not self.waiting.is_empty() and self.live_streams() < self.peer_streams {
+    // What the server allows is not known before its SETTINGS.
+    while self.got_settings and not self.waiting.is_empty() and self.live_streams() < self.peer_streams {
       let w = self.waiting[0]
       self.waiting = self.waiting.skip(1)
       self.open(w.0, end: w.1, head_request: w.2, reply: w.3)
@@ -949,7 +994,7 @@ impl H2Core {
           Some(e) => h2_say(reply, what: H2Fail(error: e))
           None => if self.peer_goaway or self.stopping {
             h2_say(reply, what: H2Fail(error: H2Refused(message: "the connection is closing")))
-          } else if not self.waiting.is_empty() or self.live_streams() >= self.peer_streams {
+          } else if not self.got_settings or not self.waiting.is_empty() or self.live_streams() >= self.peer_streams {
             self.waiting.push((fields, end, head_request, reply))
           } else {
             self.open(fields, end: end, head_request: head_request, reply: reply)
@@ -1004,6 +1049,12 @@ impl H2Core {
         }
       }
       H2Close => {
+        self.closed = true
+        if not self.server and self.dead != None {
+          for id in self.streams.keys() {
+            let _gone = self.streams.remove(id)
+          }
+        }
         if self.dead == None and not self.stopping {
           self.stopping = true
           self.put_goaway(H2_NO_ERROR, message: "")

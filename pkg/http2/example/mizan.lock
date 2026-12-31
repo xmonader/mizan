@@ -5,5 +5,5 @@ version = 1
 name = "http2"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:e3005bac4ab1ab96c5f556191c3d4b3bba6039554cb91af252b8993287365e09"
+hash = "sha256:f578c0342227d35cf8d222b41b7f0a2fd7c7372c1a8a41f1a1c142cea4492dd2"
 dependencies = []
