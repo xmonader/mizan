@@ -85,6 +85,25 @@ foreign "C" lib "sqlite3" {
   up to the first NUL. Both panic on a null pointer (`copy_bytes(0)` does not). For text use
   `to_text()` on the copy, which gives an error instead of a panic when it is not UTF-8.
 
+## Variadic functions
+
+A C function with `...` is declared once for each list of arguments that a program uses, with the
+`...` where C has it. The names and types after it are fixed by the declaration.
+
+```mizan fragment
+foreign "C" lib "sqlite3" {
+  // int sqlite3_db_config(sqlite3 *, int op, ...), for the options that take `int, int *`.
+  fn sqlite3_db_config(db: Ptr[Unit], op: CInt, ..., on: CInt, out now: CInt) -> CInt
+}
+```
+
+To use a second list, declare another Mizan name with `= "symbol"`. All declarations of one symbol
+agree on what comes before `...` and on the result. There must be 1 to 6 integer or pointer
+parameters before it, the result is an integer, a pointer or nothing, and `CFloat` cannot follow
+it (C passes a `float` there as a `double`). C checks nothing here: a list that does not match what
+the function reads (a format string, an option number) is undefined behaviour. Not available on
+wasm. The interpreter on macOS AArch64 passes no `double` after `...`.
+
 ## Constants
 
 A `foreign` block can declare the `#define`d numbers and enum values of a header. With
@@ -168,12 +187,11 @@ assumed at call sites.
 | `float`, `char`, `unsigned int`, fixed-width integers | supported |
 | Constants checked against a header | supported by `mizan build` |
 | `resource record` with `drop` calling foreign code | supported |
-| Variadic C functions (`printf`, `sqlite3_config`) | not yet: they pass arguments differently |
+| Variadic C functions (`printf`, `sqlite3_db_config`), a fixed argument list per declaration | supported (interpreter, C, LLVM; not wasm) |
 | Struct arguments or results, by value or by pointer | not yet. A struct needs its layout declared and checked (padding, alignment, per platform); until then C code that fills a struct the caller allocates cannot be called, only functions that allocate it themselves and return a pointer with accessor functions |
 | Callbacks from C into Mizan | not yet. It would need a C calling convention for closures, a rule for how long C may keep the pointer and what it captures, calls from threads the runtime did not start, and a way to stop a panic from unwinding through C frames |
 | Arrays of pointers (`char **argv`) | not yet |
 | Exporting `String`, records, lists | not yet |
-| `mizan fmt` on files with FFI syntax | refused with an error, the file is left unchanged |
 | Interpreter on other architectures and on Windows (no `dlopen`; its x64 convention shares registers between integer and `double` arguments) | not yet |
 | `CStr`/`Ptr` across wasm imports (needs an imported or shared memory), WIT, `mizan bindgen` | not yet |
 

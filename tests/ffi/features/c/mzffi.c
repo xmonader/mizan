@@ -1,3 +1,5 @@
+#include <stdarg.h>
+#include <string.h>
 #include "mzffi.h"
 #include <stdlib.h>
 #include <string.h>
@@ -41,5 +43,19 @@ int64_t mzt_many(int a, int b, int c, int d, int e, int f, int g, int h, int i, 
     int64_t r = 0;
     for (int k = 0; k < 10; k++) r = r * 10 + v[k];
     return r * 100 + (int64_t)(x * 10 + y);
+}
+int64_t mzt_fold(const char *format, ...) {
+    va_list ap;
+    int64_t r = 0;
+    va_start(ap, format);
+    for (const char *f = format; *f; f++) {
+        if (*f == 'i') r = r * 100 + va_arg(ap, int);
+        else if (*f == 'l') r = r * 100 + va_arg(ap, int64_t);
+        else if (*f == 'd') r = r * 100 + (int64_t)(va_arg(ap, double) * 10);
+        else if (*f == 's') r = r * 100 + (int64_t)strlen(va_arg(ap, const char *));
+        else if (*f == 'o') *va_arg(ap, int *) = (int)(r % 1000);
+    }
+    va_end(ap);
+    return r;
 }
 void mzt_name_out(const char **some, const char **none) { *some = "mzt"; *none = NULL; }

@@ -223,6 +223,8 @@ impl CType {
 /// The most integer and pointer parameters, and the most floating ones, of a foreign function.
 pub const MAX_INT_PARAMS: usize = 12;
 pub const MAX_FLOAT_PARAMS: usize = 8;
+/// The most integer and pointer parameters before the `...` of a variadic function.
+pub const MAX_VARIADIC_FIXED: usize = 6;
 
 const TYPES: &str = "CInt, CUInt, CLong, CSize, CChar, CFloat, CDouble, CStr, Option[CStr], Ptr[T] or a sized integer (Int8 .. UInt64)";
 
@@ -235,16 +237,35 @@ fn prototype(sig: &CSig) -> String {
         CType::Sized(IntKind::U32) => "unsigned int",
         t => t.c_name(),
     };
-    let ps: Vec<String> = sig.params.iter().map(|p| {
+    // What follows `...` is up to each declaration.
+    let fixed = sig.variadic.unwrap_or(sig.params.len()).min(sig.params.len());
+    let mut ps: Vec<String> = sig.params[..fixed].iter().map(|p| {
         let t = CType::of(Some(&p.ty)).map_or("?", name);
         if p.source == CSource::Out { format!("{t} *") } else { t.to_string() }
     }).collect();
+    if sig.variadic.is_some() {
+        ps.push("...".into());
+    }
     format!("{} ({})", CType::of(sig.ret.as_ref()).map_or("?", name), ps.join(", "))
 }
 
 /// M0129: a foreign signature the interpreter's trampolines and the C backend cannot call.
 fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
     let sig = f.cabi.as_deref()?;
+    if let Some(fixed) = sig.variadic {
+        let bad = |what: &str| Some(Diagnostic::new("M0129", f.name_span, format!("variadic foreign function `{}` {what}", f.name)));
+        let named = &sig.params[..fixed.min(sig.params.len())];
+        let ints = named.iter().filter(|p| p.source == CSource::Out || !CType::of(Some(&p.ty)).is_some_and(CType::is_float)).count();
+        if ints == 0 || ints > MAX_VARIADIC_FIXED {
+            return bad(&format!("needs 1 to {MAX_VARIADIC_FIXED} integer or pointer parameters before `...`"));
+        }
+        if sig.params.iter().skip(fixed).any(|p| p.source != CSource::Out && CType::of(Some(&p.ty)) == Some(CType::Float)) {
+            return bad("cannot take `CFloat` after `...`: C passes it as a `double`, so write `CDouble`");
+        }
+        if CType::of(sig.ret.as_ref()).is_some_and(CType::is_float) {
+            return bad("must return an integer, a pointer or nothing");
+        }
+    }
     let (mut ints, mut floats) = (0, 0);
     for p in &sig.params {
         let t = CType::of(Some(&p.ty));

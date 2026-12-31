@@ -26,3 +26,5 @@ unsigned int mzt_next(unsigned int x);
 char mzt_upper(char c);
 int64_t mzt_many(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, double x, double y);
 void mzt_name_out(const char **some, const char **none);
+/* Folds its arguments as `format` says: i int, l int64_t, d double, s string, o int * to set. */
+int64_t mzt_fold(const char *format, ...);

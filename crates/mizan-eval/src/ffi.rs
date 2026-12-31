@@ -96,6 +96,13 @@ fn symbol(lib: &str, name: &str) -> Result<usize, String> {
 type Regs = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64) -> i64;
 type RegsF32 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64) -> f32;
 type RegsF64 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64) -> f64;
+// For variadic functions, by the number of integer parameters before the `...`.
+type Var1 = unsafe extern "C" fn(i64, ...) -> i64;
+type Var2 = unsafe extern "C" fn(i64, i64, ...) -> i64;
+type Var3 = unsafe extern "C" fn(i64, i64, i64, ...) -> i64;
+type Var4 = unsafe extern "C" fn(i64, i64, i64, i64, ...) -> i64;
+type Var5 = unsafe extern "C" fn(i64, i64, i64, i64, i64, ...) -> i64;
+type Var6 = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, ...) -> i64;
 
 /// A panic unless `v` fits in the C integer type `k`; `length` for a `len(x)` parameter.
 fn range_check(k: CType, v: i64, who: &str, length: bool) -> Result<(), String> {
@@ -175,7 +182,12 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
     let mut keep: Vec<CString> = Vec::new();
     // What C writes through `out` parameters: 8 zeroed bytes each, with its type and name.
     let mut outs: Vec<(CType, Box<std::cell::UnsafeCell<i64>>, &str)> = Vec::new();
-    for p in &sig.params {
+    // The integer registers taken before the `...` of a variadic function.
+    let mut fixed = 0;
+    for (at, p) in sig.params.iter().enumerate() {
+        if sig.variadic == Some(at) {
+            fixed = ni;
+        }
         let k = CType::of(Some(&p.ty)).ok_or_else(bad_sig)?;
         let bits = match p.source {
             CSource::Out => {
@@ -209,6 +221,11 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
                 match (k, v) {
                     (_, None) => 0,
                     (CType::Float | CType::Double, Some(Value::Float(f))) => {
+                        // There the arguments after `...` are all on the stack, in order, which
+                        // the trampoline does for integers only.
+                        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && sig.variadic.is_some_and(|v| at >= v) {
+                            return Err(format!("foreign function `{name}`: the interpreter on macOS AArch64 passes no `double` after `...`; build the program instead"));
+                        }
                         flts[nf] = if k == CType::Float { f64::from_bits(u64::from((*f as f32).to_bits())) } else { *f };
                         nf += 1;
                         continue;
@@ -234,11 +251,14 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
             }
         };
         // macOS on AArch64 packs narrow stack arguments, which the trampoline cannot do.
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && ni >= 8 && !matches!(k, CType::Long | CType::Size | CType::Ptr | CType::Str { .. } | CType::Buf { .. }) && p.source != CSource::Out {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && sig.variadic.is_none() && ni >= 8 && !matches!(k, CType::Long | CType::Size | CType::Ptr | CType::Str { .. } | CType::Buf { .. }) && p.source != CSource::Out {
             return Err(format!("foreign function `{name}`: the interpreter on macOS AArch64 passes only 64-bit values after the eighth argument; build the program instead"));
         }
         ints[ni] = bits;
         ni += 1;
+    }
+    if sig.variadic == Some(sig.params.len()) {
+        fixed = ni;
     }
     let rk = CType::of(sig.ret.as_ref()).ok_or_else(bad_sig)?;
     let (i, f) = (ints, flts);
@@ -246,7 +266,7 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
     // convention numbers integer and `double` registers together, so it is not supported.
     #[cfg(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     {
-        let _ = (addr, i, f, rk, keep, outs);
+        let _ = (addr, i, f, fixed, rk, keep, outs);
         Err("foreign calls in the interpreter are only supported on Unix systems on x86-64 and AArch64".into())
     }
     #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -261,6 +281,15 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
         // trampoline passes every argument register, which the callee reads by position.
         let r = unsafe {
             match rk {
+                _ if sig.variadic.is_some() => match fixed {
+                    1 => go!(Var1),
+                    2 => go!(Var2),
+                    3 => go!(Var3),
+                    4 => go!(Var4),
+                    5 => go!(Var5),
+                    6 => go!(Var6),
+                    _ => return Err(bad_sig()),
+                },
                 CType::Float => i64::from(go!(RegsF32).to_bits()),
                 CType::Double => go!(RegsF64).to_bits() as i64,
                 _ => go!(Regs),

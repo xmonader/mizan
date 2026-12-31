@@ -72,7 +72,7 @@ pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax
             let (Some(lib), Some(sig)) = (&f.foreign, f.cabi.as_deref()) else { continue };
             any = true;
             // The C parameters as declared: `out` and lengths change what may be written where.
-            let ps: Vec<String> = sig.params.iter().map(|p| {
+            let mut ps: Vec<String> = sig.params.iter().map(|p| {
                 let t = sm.snippet(p.ty.span);
                 match p.source {
                     CSource::Out => format!("out {}: {t}", p.name),
@@ -80,6 +80,9 @@ pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax
                     CSource::Arg(_) => format!("{}: {t}", p.name),
                 }
             }).collect();
+            if let Some(at) = sig.variadic {
+                ps.insert(at.min(ps.len()), "...".into());
+            }
             let ret = sig.ret.as_ref().map(|t| format!(" -> {}", sm.snippet(t.span))).unwrap_or_default();
             let sym = f.symbol.as_ref().map(|s| format!(", symbol \"{s}\"")).unwrap_or_default();
             let _ = writeln!(o, "  {name}.{}({}){ret}  [C, lib \"{lib}\"{sym}]", f.name, ps.join(", "));

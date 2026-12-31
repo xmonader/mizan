@@ -441,6 +441,12 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         }
     };
     let params = if ps.is_empty() { "void".to_string() } else { ps.iter().map(|k| wide(k)).collect::<Vec<_>>().join(", ") };
+    // A variadic function is declared with what comes before its `...`; C promotes the rest.
+    let params = match sig.variadic {
+        Some(_) if wasm => return Err((d.name_span, format!("the variadic foreign function `{}` on wasm", d.name))),
+        Some(n) => format!("{}, ...", ps[..n.min(ps.len())].join(", ")),
+        None => params,
+    };
     let proto = if wasm {
         let lib = d.foreign.as_deref().unwrap_or("env");
         format!("{} {alias}({params}) __attribute__((import_module({}), import_name({})));", wide(rk.c_name()), cstr(lib), cstr(sym))

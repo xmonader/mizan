@@ -1,6 +1,6 @@
 module main
 
-import lib.{Counter, live, divide, wide, checksum, nulls, name, blob, cstring, scale, next, upper, many, names_out, constants}
+import lib.{Counter, live, divide, wide, checksum, nulls, name, blob, cstring, scale, next, upper, many, names_out, constants, folds}
 
 fn use_and_fail(ffi: Foreign) -> Result[Unit, String] {
   match Counter.open(ffi, name: "b") {
@@ -85,4 +85,5 @@ fn main(sys: System) -> Unit {
   out.print_line("many ${many(ffi)}")
   let (some, none) = names_out(ffi)
   out.print_line("out strings ${some.or("-")} ${none.or("-")}")
+  out.print_line("variadic ${folds(ffi)}")
 }

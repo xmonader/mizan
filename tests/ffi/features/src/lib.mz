@@ -39,6 +39,22 @@ foreign "C" lib "mzffi" header "mzffi.h" {
     y: CDouble,
   ) -> Int64
   fn mzt_name_out(out some: Option[CStr], out none: Option[CStr])
+
+  // One variadic function, declared once for each list of arguments that is used.
+  fn mzt_fold_none(format: CStr, ...) -> Int64 = "mzt_fold"
+  fn mzt_fold_mixed(format: CStr, ..., a: CInt, b: CDouble, c: CStr, d: Int64, out seen: CInt) -> Int64 = "mzt_fold"
+  fn mzt_fold_many(
+    format: CStr,
+    ...,
+    a: CInt,
+    b: CInt,
+    c: CInt,
+    d: CInt,
+    e: CInt,
+    f: CInt,
+    x: CDouble,
+    g: CInt,
+  ) -> Int64 = "mzt_fold"
 }
 
 // A handle that is closed exactly once, however its owner goes away.
@@ -106,5 +122,11 @@ pub fn many(ffi: Foreign) -> Int64 = mzt_many(
 )
 
 pub fn names_out(ffi: Foreign) -> (Option[String], Option[String]) = mzt_name_out()
+
+pub fn folds(ffi: Foreign) -> String {
+  let (r, seen) = mzt_fold_mixed("idslo", a: 7, b: 2.5, c: "four", d: 9)
+  let many = mzt_fold_many("iiiiiidi", a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, x: 0.7, g: 8)
+  "${mzt_fold_none("")} ${r} ${seen} ${many}"
+}
 
 pub fn constants(ffi: Foreign) -> String = "${MZT_OK} ${MZT_FULL} ${MZT_NEGATIVE} ${MZT_BIG}"

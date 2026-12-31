@@ -790,7 +790,16 @@ impl Fmt<'_> {
                 let span = crate::Span { end: c.ty.span.end.max(c.span.end), ..c.span };
                 Param { name, ty: None, inout: false, sink: false, default: None, span }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut params = params;
+        if let Some(at) = sig.variadic {
+            let at = at.min(params.len());
+            // The place of the `...` for comments: just before what follows it.
+            let near = params.get(at).or_else(|| params.last()).map_or(f.name_span, |p| p.span);
+            let start = if at < params.len() { near.start } else { near.end };
+            let span = crate::Span { start, end: start, ..near };
+            params.insert(at, Param { name: "...".into(), ty: None, inout: false, sink: false, default: None, span });
+        }
         let mut written = f.clone();
         written.params = params;
         written.ret = sig.ret.clone();

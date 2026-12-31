@@ -14,6 +14,8 @@ pub struct Parser {
     pub quote_ok: bool,
     /// Inside a `foreign` block: the names of the `out` parameters of the function being read.
     foreign_outs: Option<Vec<String>>,
+    /// How many parameters of the foreign function being read come before its `...`.
+    foreign_variadic: Option<usize>,
 }
 
 type P<T> = Result<T, ()>;
@@ -31,7 +33,7 @@ impl Parser {
             let span = toks.last().map(|t| t.span).unwrap_or_default();
             toks.push(Token { tok: Tok::Eof, span });
         }
-        Parser { toks, pos: 0, item_start: 0, next_id, diags: Vec::new(), quote_ok: false, foreign_outs: None }
+        Parser { toks, pos: 0, item_start: 0, next_id, diags: Vec::new(), quote_ok: false, foreign_outs: None, foreign_variadic: None }
     }
 
     // ----- token helpers -----
@@ -470,7 +472,7 @@ impl Parser {
             };
         }
         f.params = written.iter().filter(|p| visible.contains(&p.name.as_str())).map(|p| Param { default: None, inout: false, ..p.clone() }).collect();
-        f.cabi = Some(Box::new(CSig { params, ret: c_ret, header }));
+        f.cabi = Some(Box::new(CSig { params, variadic: self.foreign_variadic.take(), ret: c_ret, header }));
     }
 
     /// `foreign "C" lib "name" { fn sym(params) -> T requires ... ensures ... }`: one item per function.
@@ -512,7 +514,7 @@ impl Parser {
                         *n = "Int".into();
                     }
                 }
-                f.cabi = Some(Box::new(CSig { params: Vec::new(), ret: c, header: header.clone() }));
+                f.cabi = Some(Box::new(CSig { params: Vec::new(), variadic: None, ret: c, header: header.clone() }));
                 let span = start.to(f.span);
                 items.push(Item { kind: ItemKind::Fn(f), is_pub, span });
                 continue;
@@ -764,6 +766,21 @@ impl Parser {
         self.skip_nl();
         let mut ps = Vec::new();
         while !self.at(&Tok::RParen) {
+            // `...` lexes as `..` and `.`.
+            if self.foreign_outs.is_some() && self.at(&Tok::DotDot) && self.peek_at(1) == &Tok::Dot {
+                let at = self.span();
+                self.bump();
+                self.bump();
+                if self.foreign_variadic.replace(ps.len()).is_some() {
+                    self.diags.push(Diagnostic::new("M0129", at, "a foreign function has one `...`"));
+                }
+                self.skip_nl();
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+                self.skip_nl();
+                continue;
+            }
             if self.foreign_outs.is_some() && matches!(self.peek(), Tok::Ident(k) if k == "out") && matches!(self.peek_at(1), Tok::Ident(_)) {
                 self.bump();
                 if let (Tok::Ident(n), Some(outs)) = (self.peek().clone(), self.foreign_outs.as_mut()) {
