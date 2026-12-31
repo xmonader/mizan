@@ -194,7 +194,7 @@ fn fmt_leaves_ffi_files_alone() {
     assert!(err.contains("does not format FFI syntax"), "{err}");
 }
 
-/// On wasm32-wasi a foreign function is an import from another wasm module; `CStr` and `Ptr`
+/// On wasm32-wasi a foreign function is an import from another wasm module; pointers and strings
 /// cannot cross (M1203).
 #[test]
 fn foreign_functions_are_wasm_imports() {
@@ -212,7 +212,7 @@ fn foreign_functions_are_wasm_imports() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "42 2.5 44\n", "{}", String::from_utf8_lossy(&o.stderr));
     let (c, _, err) = mizan(&["build", "--target", "wasm32-wasi", ffi("calls").to_str().unwrap(), "-o", d.join("calls.wasm").to_str().unwrap()]);
     assert_ne!(c, 0);
-    assert!(err.contains("error[M1203]") && err.contains("`CStr` and `Ptr`"), "{err}");
+    assert!(err.contains("error[M1203]") && err.contains("pointers, strings, bytes and `out` parameters cannot cross"), "{err}");
 }
 
 /// `out` parameters, pointer and length, nullable strings, `float`, `unsigned int`, `char`,
