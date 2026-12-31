@@ -8,7 +8,9 @@
 //! the task waits for in the same way.
 use super::*;
 use crate::iowait::{self, Fd};
-use crate::net::{split_addr, Addrs, FakeListener, FakeUdp, NetObj, Obj, Policy, UnixSock};
+use crate::net::{split_addr, Addrs, FakeListener, FakeUdp, NetObj, Obj, Policy};
+#[cfg(unix)]
+use crate::net::UnixSock;
 use crate::sched::Wait;
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
