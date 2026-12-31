@@ -5,6 +5,13 @@ the README.
 
 ## Unreleased
 
+- `mizan build` makes a fast development build unless `--release` or `-O1` to `-O3` is given: the runtime
+  is compiled once and cached, the program without optimization on several cores. `-O0` now has an
+  effect with the C backend ([docs/native.md](docs/native.md)).
+- Compiled programs can be debugged: lines and variables point at the Mizan source, `tools/mizan_gdb.py`
+  prints values in gdb, and `MIZAN_BACKTRACE=1` adds the Mizan calls to a panic
+  ([docs/debugging.md](docs/debugging.md)).
+- Compiled programs search long needles in linear time, and `r.field = r.field + x` appends in place.
 - `mizan doc`: documentation of a project, its packages and the standard library as searchable HTML,
   JSON or terminal text, made from the `//` comments above declarations; `--check` compiles and runs the
   samples in them ([docs/doc.md](docs/doc.md)). Hover in the language server shows the comments.
