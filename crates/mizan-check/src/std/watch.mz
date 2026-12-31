@@ -1,0 +1,194 @@
+// std.watch: telling when files change.
+//
+// ```
+// import std.watch.{Watcher, Change}
+// import std.path.{Path}
+// let fs = Fs.fake()
+// let made = fs.create_dir(Path.from("src"))
+// match Watcher.new(fs.read_only(), path: Path.from("src"), recursive: true) {
+//   Ok(start) => {
+//     var watcher = start
+//     let wrote = fs.write_text(Path.from("src/a.mz"), "fn main() {}")
+//     assert watcher.changes() == Ok([Created(path: Path.from("src/a.mz"))])
+//     assert watcher.changes() == Ok([])
+//   }
+//   Err(_) => assert false
+// }
+// ```
+//
+// A watcher remembers what it last saw and reports the difference, so no change is lost
+// however many there are or however late it looks: there is no queue to overflow. What follows
+// from that: a file made and removed between two looks is not reported, several writes are one
+// `Modified`, and a rename is a `Removed` and a `Created`. A file counts as modified when its
+// size or modification time changed. A directory is only ever `Created` or `Removed`. Symbolic
+// links are not followed into directories.
+//
+// On Linux, waiting sleeps until the system (inotify) says something happened, and looks every
+// two seconds besides, for file systems that do not say. Elsewhere, and on `Fs.fake()`, it
+// looks every 200 ms. Other tasks run meanwhile.
+module std.watch
+
+import std.path.{Path}
+import std.fs.{FsError}
+import std.time.{Instant, Duration}
+
+pub enum Change {
+  Created(path: Path)
+  Modified(path: Path)
+  Removed(path: Path)
+}
+
+record WatchStamp {
+  is_dir: Bool
+  size: Int
+  modified: Option[Instant]
+}
+
+record WatchScan {
+  seen: Map[String, WatchStamp]
+  // The directories to ask the system about.
+  dirs: List[Path]
+}
+
+// What it sees: `root`, and what is in it; with `recursive`, in the directories below too.
+pub record Watcher {
+  fs: FsRead
+  root: Path
+  recursive: Bool
+  seen: Map[String, WatchStamp]
+  dirs: List[Path]
+  notice: Option[TcpStream]
+}
+
+// The stamp of `path`, or `None` when nothing is there; and whether to look inside it.
+fn watch_stamp(fs: FsRead, path: Path) -> Option[(WatchStamp, Bool)] {
+  match fs.metadata(path) {
+    Ok(info) => {
+      let modified = match fs.modified(path) {
+        Ok(at) => Some(at)
+        Err(_) => None
+      }
+      Some(
+        (
+          WatchStamp(is_dir: info.is_dir, size: info.size, modified: modified),
+          info.is_dir and not info.is_link,
+        ),
+      )
+    }
+    Err(_) => None
+  }
+}
+
+// A directory that cannot be listed, or has gone since it was seen, counts as empty.
+fn watch_scan(fs: FsRead, root: Path, recursive: Bool) -> WatchScan {
+  var seen: Map[String, WatchStamp] = Map.from([])
+  var dirs: List[Path] = []
+  // The directory that holds the root says when the root itself is replaced or comes back.
+  match root.parent() {
+    Some(parent) => dirs.push(if "${parent}" == "" { Path.from(".") } else { parent })
+    None => {}
+  }
+  var open: List[Path] = []
+  match watch_stamp(fs, path: root) {
+    Some((stamp, inside)) => {
+      if inside or stamp.is_dir {
+        // The root is looked into even when it is a link to a directory.
+        open.push(root)
+      } else {
+        seen.insert("${root}", stamp)
+      }
+    }
+    None => {}
+  }
+  while true {
+    match open.pop() {
+      Some(dir) => {
+        dirs.push(dir)
+        let names = match fs.list_dir(dir) {
+          Ok(all) => all
+          Err(_) => []
+        }
+        for name in names {
+          let path = dir.join(name)
+          match watch_stamp(fs, path: path) {
+            Some((stamp, inside)) => {
+              seen.insert("${path}", stamp)
+              if inside and recursive { open.push(path) }
+            }
+            None => {}
+          }
+        }
+      }
+      None => break
+    }
+  }
+  WatchScan(seen: seen, dirs: dirs)
+}
+
+// What differs between two looks, in the order of the paths.
+fn watch_diff(before: Map[String, WatchStamp], after: Map[String, WatchStamp]) -> List[Change] {
+  var found: Map[String, Change] = Map.from([])
+  for (name, old) in before {
+    match after.get(name) {
+      Some(new) => {
+        if new.is_dir != old.is_dir {
+          found.insert(name, Modified(path: Path.from(name)))
+        } else if not new.is_dir and new != old {
+          found.insert(name, Modified(path: Path.from(name)))
+        }
+      }
+      None => found.insert(name, Removed(path: Path.from(name)))
+    }
+  }
+  for (name, _) in after {
+    if not before.contains_key(name) { found.insert(name, Created(path: Path.from(name))) }
+  }
+  found.values()
+}
+
+impl Watcher {
+  // Watches the file or directory at `path` from now on. It must exist.
+  pub fn new(fs: FsRead, path: Path, recursive: Bool) -> Result[Watcher, FsError] {
+    let _ = fs.metadata(path)?
+    let first = watch_scan(fs, root: path, recursive: recursive)
+    let notice = fs.notifier(first.dirs)
+    // Look again: something may have changed before the system was asked to say so.
+    let scan = watch_scan(fs, root: path, recursive: recursive)
+    Ok(
+      Watcher(
+        fs: fs,
+        root: path,
+        recursive: recursive,
+        seen: scan.seen,
+        dirs: first.dirs,
+        notice: notice,
+      ),
+    )
+  }
+
+  // What changed since the last look (or since `new`), without waiting.
+  pub fn changes(inout self) -> List[Change] {
+    var scan = watch_scan(self.fs, root: self.root, recursive: self.recursive)
+    if scan.dirs != self.dirs {
+      self.notice = self.fs.notifier(scan.dirs)
+      self.dirs = scan.dirs
+      scan = watch_scan(self.fs, root: self.root, recursive: self.recursive)
+    }
+    let found = watch_diff(self.seen, after: scan.seen)
+    self.seen = scan.seen
+    found
+  }
+
+  // Waits until something changes, for `limit` at most: empty when nothing did.
+  pub fn wait(inout self, limit: Duration) -> List[Change] {
+    var left = limit.to_millis()
+    while true {
+      let found = self.changes()
+      if not found.is_empty() or left <= 0 { return found }
+      let step = left.min(if self.notice.is_some() { 2000 } else { 200 })
+      let spent = self.fs.await_notice(self.notice, step.millis)
+      left = left - spent.to_millis().max(1)
+    }
+    []
+  }
+}

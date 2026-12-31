@@ -1,0 +1,88 @@
+// std.watch: what changed under a directory, on the real file system and a fake one.
+// expect-output: fake: []
+// expect-output: fake: +w/a +w/d +w/d/b
+// expect-output: fake: ~w/a
+// expect-output: fake: -w/a +w/c -w/d/b
+// expect-output: fake: []
+// expect-output: shallow: +w/e
+// expect-output: file: ~one -one +one
+// expect-output: missing: true
+// expect-output: woken: +w/late
+import std.watch.{Watcher, Change}
+import std.path.{Path}
+import std.time.{Duration}
+
+fn text(changes: List[Change]) -> String {
+  if changes.is_empty() { return "[]" }
+  changes.map(
+    fn(c) => match c {
+      Created(path: path) => "+${path}"
+      Modified(path: path) => "~${path}"
+      Removed(path: path) => "-${path}"
+    },
+  ).join(
+    " ",
+  )
+}
+
+fn p(name: String) -> Path = Path.from(name)
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let fs = Fs.fake()
+  let _ = fs.create_dir(p("w"))
+  let made = Watcher.new(fs.read_only(), path: p("w"), recursive: true)
+  let flat = Watcher.new(fs.read_only(), path: p("w"), recursive: false)
+  let none = Watcher.new(fs.read_only(), path: p("nowhere"), recursive: true)
+  match (made, flat) {
+    (Ok(a), Ok(b)) => {
+      var watcher = a
+      var shallow = b
+      out.print_line("fake: ${text(watcher.changes())}")
+      let _ = fs.write_text(p("w/a"), "1")
+      let _ = fs.create_dir(p("w/d"))
+      let _ = fs.write_text(p("w/d/b"), "2")
+      out.print_line("fake: ${text(watcher.changes())}")
+      let _ = fs.write_text(p("w/a"), "11")
+      out.print_line("fake: ${text(watcher.changes())}")
+      let _ = fs.rename(p("w/a"), p("w/c"))
+      let _ = fs.remove_file(p("w/d/b"))
+      let _ = fs.write_text(p("w/brief"), "x")
+      let _ = fs.remove_file(p("w/brief"))
+      out.print_line("fake: ${text(watcher.changes())}")
+      out.print_line("fake: ${text(watcher.changes())}")
+      let _ = shallow.changes()
+      let _ = fs.write_text(p("w/d/deep"), "3")
+      let _ = fs.write_text(p("w/e"), "4")
+      out.print_line("shallow: ${text(shallow.changes())}")
+    }
+    _ => out.print_line("no watcher")
+  }
+  let _ = fs.write_text(p("one"), "1")
+  match Watcher.new(fs.read_only(), path: p("one"), recursive: false) {
+    Ok(w) => {
+      var watcher = w
+      let _ = fs.write_text(p("one"), "12")
+      let first = text(watcher.changes())
+      let _ = fs.remove_file(p("one"))
+      let second = text(watcher.changes())
+      let _ = fs.write_text(p("one"), "123")
+      out.print_line("file: ${first} ${second} ${text(watcher.changes())}")
+    }
+    Err(e) => out.print_line(e.message())
+  }
+  out.print_line("missing: ${none.is_err()}")
+  scope(deadline: none) { s =>
+    match Watcher.new(fs.read_only(), path: p("w"), recursive: true) {
+      Ok(w) => {
+        var watcher = w
+        s.spawn(fn() {
+          sys.clock.sleep(50.millis)
+          let _ = fs.write_text(p("w/late"), "z")
+        })
+        out.print_line("woken: ${text(watcher.wait(10.seconds))}")
+      }
+      Err(e) => out.print_line(e.message())
+    }
+  }
+}

@@ -563,6 +563,8 @@ modified(path: Path) -> Result[Instant, FsError] | When the contents last change
 permissions(path: Path) -> Result[Int, FsError] | The Unix mode.
 real_path(path: Path) -> Result[String, FsError] | The absolute path without symbolic links, for code outside Mizan; the file need not exist. Not for `Fs.fake()`.
 under(root: Path) -> Fs | The same capability, confined to a directory.
+notifier(dirs: List[Path]) -> Option[TcpStream] | What `std.watch` asks the system with: says when something happens in the directories. `None` where the system cannot.
+await_notice(notifier: Option[TcpStream], limit: Duration) -> Duration | Waits for a `notifier` to say something, for `limit` at most, and gives the time waited.
 read_only() -> FsRead | The same files, without the right to change them.
 write_text(path: Path, text: String) -> Result[Unit, FsError] | Replaces the contents of a file, creating it.
 append_text(path: Path, text: String) -> Result[Unit, FsError] | Adds to the end of a file, creating it.
@@ -600,6 +602,8 @@ modified(path: Path) -> Result[Instant, FsError] | When the contents last change
 permissions(path: Path) -> Result[Int, FsError] | The Unix mode.
 real_path(path: Path) -> Result[String, FsError] | The absolute path without symbolic links, for code outside Mizan; the file need not exist. Not for `Fs.fake()`.
 under(root: Path) -> FsRead | The same capability, confined to a directory.
+notifier(dirs: List[Path]) -> Option[TcpStream] | What `std.watch` asks the system with: says when something happens in the directories. `None` where the system cannot.
+await_notice(notifier: Option[TcpStream], limit: Duration) -> Duration | Waits for a `notifier` to say something, for `limit` at most, and gives the time waited.
 
 == Clock
 import std.time.{Clock, Duration, Instant}

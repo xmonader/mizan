@@ -397,6 +397,8 @@ impl<'a> Ck<'a> {
                     "modified" => pure(vec![path()], fserr(Ty::named("Instant")), "fs_modified"),
                     "permissions" => pure(vec![path()], fserr(Int), "fs_permissions"),
                     "real_path" => pure(vec![path()], fserr(Str), "fs_real_path"),
+                    "notifier" => pure(vec![Ty::list(path())], Ty::option(Ty::named("TcpStream")), "fs_notifier"),
+                    "await_notice" => pure(vec![Ty::option(Ty::named("TcpStream")), Ty::Duration], Ty::Duration, "fs_await_notice"),
                     "set_permissions" if write => pure(vec![path(), Int], fserr(Unit), "fs_set_permissions"),
                     "under" => pure(vec![path()], me, "fs_under"),
                     "write_text" | "append_text" if write => pure(vec![path(), Str], fserr(Unit), &format!("fs_{name}")),

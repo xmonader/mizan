@@ -54,6 +54,8 @@ enum Target {
 
 type Opt<'a> = R<Option<Value<'a>>>;
 
+#[path = "watch.rs"]
+mod watch;
 #[path = "filecall.rs"]
 mod filecall;
 use filecall::Inode;
@@ -591,6 +593,12 @@ impl<'a> Interp<'a> {
         if let Some(v) = self.file_op(m, c, a0, a1, span)? {
             return Ok(Some(v));
         }
+        if m == "fs_notifier" {
+            return Ok(Some(self.fs_notifier(c, a0)));
+        }
+        if m == "fs_await_notice" {
+            return self.fs_await_notice(a0, dur(a1), span).map(Some);
+        }
         if m.starts_with("fs_") || (m == "read_text" && matches!(c, Cap::FsAt { .. })) {
             return self.fs_op(m, c, a0, a1, span).map(Some);
         }
@@ -822,6 +830,52 @@ impl<'a> Interp<'a> {
             Some(s) => Ok(Target::Fake(*s, if root.is_empty() { rel } else if rel.is_empty() { root.clone() } else { format!("{root}/{rel}") })),
             None => confined(root, p).map(Target::Real).ok_or_else(|| fs_err("FsEscapes", p, None)),
         }
+    }
+
+    /// `fs.notifier(dirs)`: an inotify descriptor, as a pipe, that becomes readable when
+    /// something happens in one of the directories that the capability reaches.
+    fn fs_notifier(&mut self, c: Cap, dirs: &Value<'a>) -> Value<'a> {
+        let real: Vec<PathBuf> = list_of(dirs)
+            .iter()
+            .filter_map(|d| match self.fs_target(c, &str_of(d)) {
+                Ok(Target::Real(p)) => Some(p),
+                _ => None,
+            })
+            .collect();
+        match watch::open(&real) {
+            Some(f) => some(super::netcall::wrap(Obj::Pipe(RefCell::new(Some(f)), RefCell::new(Vec::new())))),
+            None => none(),
+        }
+    }
+
+    /// `fs.await_notice(notifier, limit)`: the time waited.
+    fn fs_await_notice(&mut self, notice: &Value<'a>, limit: i64, span: Span) -> R<Value<'a>> {
+        let started = std::time::Instant::now();
+        let ms = limit.max(0) as u64;
+        let _ = self.out.flush();
+        let file = match notice {
+            Value::Variant(v) => v.fields.first().and_then(|(_, x)| match x {
+                Value::Net(n) => Some(n.clone()),
+                _ => None,
+            }),
+            _ => None,
+        };
+        match &file {
+            Some(n) if self.handler_depth == 0 => {
+                let Obj::Pipe(f, _) = &n.obj else { return self.panic(span, "not a notifier") };
+                let fd = f.borrow().as_ref().map(crate::iowait::fd);
+                let Some(fd) = fd else { return self.panic(span, "the notifier is closed") };
+                let mut poll = super::netcall::Poll { deadline: started.checked_add(std::time::Duration::from_millis(ms)), hard: None };
+                if !watch::drain(f.borrow_mut().as_mut()) && self.io_pause("a file to change", fd, false, &mut poll, span)? {
+                    // The rest of a burst, such as an editor writing a file in several steps.
+                    self.parked(|s| s.sched.sleep(s.me, 20)).map_err(|m| self.block_panic(m, span))?;
+                    watch::drain(f.borrow_mut().as_mut());
+                }
+            }
+            _ if self.handler_depth > 0 => std::thread::sleep(std::time::Duration::from_millis(ms)),
+            _ => self.parked(|s| s.sched.sleep(s.me, ms)).map_err(|m| self.block_panic(m, span))?,
+        }
+        Ok(Value::Duration(started.elapsed().as_millis() as i64))
     }
 
     fn fs_op(&mut self, m: &str, c: Cap, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<Value<'a>> {

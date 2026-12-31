@@ -400,6 +400,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.semver` | `Semver`, `SemverReq`: versions and version requirements | all |
 | `std.stats` | `Stats`: exact sums, mean, median, variance, standard deviation, quantiles | all |
 | `std.ini` | `Ini.parse(text) -> Result[Map[String, Map[String, String]], IniError]`, `Ini.stringify(file) -> Result[String, IniError]`: `[section]`, `key = value` or `key: value`, `;` and `#` comment lines; values as written; keys before the first section are in `""`; a repeated section or key is an error | all |
+| `std.watch` | `Watcher.new(fs, path:, recursive:)`, then `changes()` or `wait(limit)`: `Created`, `Modified`, `Removed` | native and interpreter |
 | `std.unicode` | `Unicode`: `nfc`, `nfd`, `nfkc`, `nfkd`, grapheme clusters, case folding | all |
 | `std.glob` | `Glob`: shell-style patterns; walking needs a file system | all |
 | `std.random` | `Random`: more draws from an `Rng`; not for secrets | all |
@@ -1223,3 +1224,39 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${same_name("Stra\u{df}e", b: "STRASSE")} ${Unicode.graphemes("e\u{301}!").len()}")
 }
 ```
+
+## std.watch (*Mizan*; not on wasm)
+
+```mizan
+import std.watch.{Watcher, Change}
+import std.path.{Path}
+
+fn main(sys: System) -> Unit {
+  match Watcher.new(sys.fs.read_only(), path: Path.from("."), recursive: false) {
+    Ok(start) => {
+      var watcher = start
+      for change in watcher.wait(1.seconds) {
+        sys.out.print_line("${change}")
+      }
+    }
+    Err(e) => sys.err.print_line(e.message())
+  }
+}
+```
+
+A watcher takes an `FsRead` and sees only what that reaches, so `fs.under(dir)` confines it, and
+`Fs.fake()` serves in tests: write to it, then call `changes()`. It reports the difference from
+what it saw last, which gives the rules:
+
+| What happened | What is reported |
+| --- | --- |
+| a rename | `Removed` of the old path and `Created` of the new one |
+| made and removed between two looks | nothing |
+| several writes between two looks | one `Modified` |
+| more changes than the system queues | all of them: nothing depends on the system's queue |
+| a rewrite that keeps the size and the modification time | nothing |
+
+`wait(limit)` lets other tasks run. On Linux it sleeps until inotify says something happened
+(and looks every two seconds besides); on macOS and other systems, and on a fake, it looks every
+200 ms. Every look reads the whole tree that is watched, so watch the sources, not a directory of
+build outputs.

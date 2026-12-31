@@ -208,15 +208,19 @@ static V mz_b_clock_ticks(V r, V a0, V a1, const char *site) {
     if (__atomic_compare_exchange_n(&mz_start_ns, &start, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) start = now;
     return mz_dur(now > start ? (now - start) / 1000000 : 0);
 }
+/* Let the other tasks run for `ms` milliseconds. */
+static void mz_nap(int64_t ms, const char *site) {
+    mz_out_flush(0); /* what was printed is seen before a wait */
+    if (mz_sched_ready && !mz_hdepth) { mz_task_sleep(ms < 0 ? 0 : ms, site); return; }
+    /* no task to run meanwhile, or an actor handler, which cannot block: the thread sleeps */
+    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
+    while (nanosleep(&ts, &ts) && errno == EINTR) {}
+}
 static V mz_b_clock_sleep(V r, V a0, V a1, const char *site) {
     (void)a1;
     int64_t ms = mz_dur_arg(a0);
     if (mz_is_clock(r)) { mz_clock_add(OSO(r), ms); return MZ_UNIT; }
-    mz_out_flush(0); /* what was printed is seen before a wait */
-    if (mz_sched_ready && !mz_hdepth) { mz_task_sleep(ms < 0 ? 0 : ms, site); return MZ_UNIT; }
-    /* no task to run meanwhile, or an actor handler, which cannot block: the thread sleeps */
-    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
-    while (nanosleep(&ts, &ts) && errno == EINTR) {}
+    mz_nap(ms, site);
     return MZ_UNIT;
 }
 static V mz_b_clock_yield(V r, V a0, V a1, const char *site) {
@@ -1193,6 +1197,70 @@ static V mz_s_fs_fake(V a0, V a1, const char *site) {
     s->rc = 1;
     pthread_mutex_init(&s->mu, NULL);
     return mz_fs_new(s, mz_s_of("", 0), 1, &mz_nroot);
+}
+#ifdef __linux__
+#include <sys/inotify.h>
+#endif
+/* `fs.notifier(dirs)` (std.watch): an inotify descriptor, as a pipe, that becomes readable when
+ * something happens in one of the directories that the capability reaches. */
+static V mz_b_fs_notifier(V r, V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+#if defined(__linux__) && defined(MZ_NET)
+    MzVec *dirs = (MzVec *)a0.u.o;
+    if ((r.t == T_OS && OSO(r)->store) || !dirs->len) return mz_none();
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return mz_none();
+    for (int64_t i = 0; i < dirs->len; i++) {
+        MzS p = mz_s_val(dirs->a[i]), t = {NULL, 0};
+        int ok = mz_fs_target(r, &p, &t);
+        if (ok) ok = !mz_has_nul(t.p, t.n) && inotify_add_watch(fd, t.p,
+            IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF) >= 0;
+        free(p.p); free(t.p);
+        if (!ok) { close(fd); return mz_none(); }
+    }
+    return mz_some(mz_obj(T_NET, mz_net_new(NK_PIPE, fd)));
+#else
+    (void)r; (void)a0;
+    return mz_none();
+#endif
+}
+static int mz_notice_drain(int fd) {
+    int any = 0;
+#ifdef MZ_NET
+    char buf[4096];
+    while (read(fd, buf, sizeof buf) > 0) any = 1;
+#else
+    (void)fd;
+#endif
+    return any;
+}
+/* `fs.await_notice(notifier, limit)`: the time waited. */
+static V mz_b_fs_await_notice(V r, V a0, V a1, const char *site) {
+    (void)r;
+    int64_t ms = mz_dur_arg(a1);
+    if (ms < 0) ms = 0;
+    int64_t started = mz_now_ns();
+    mz_out_flush(0);
+    int waited = 0;
+#if defined(__linux__) && defined(MZ_NET)
+    if (mz_is_var(a0, VID_SOME) && !mz_hdepth) {
+        MzNet *n = NET(mz_inner(a0));
+        int fd = mz_fd(n);
+        if (fd >= 0) {
+            waited = 1;
+            MzPoll p = {mz_after_ms(ms), -1};
+            if (!mz_notice_drain(fd) && mz_io_pause("a file to change", &n->fd, fd, POLLIN, &p, site)) {
+                /* the rest of a burst, such as an editor writing a file in several steps */
+                mz_task_sleep(20, site);
+                mz_notice_drain(fd);
+            }
+        }
+    }
+#else
+    (void)a0;
+#endif
+    if (!waited) mz_nap(ms, site);
+    return (V){.t = T_DUR, .u.i = (mz_now_ns() - started) / 1000000};
 }
 static V mz_b_fs_under(V r, V a0, V a1, const char *site) {
     (void)a1;

@@ -64,6 +64,7 @@ pub const BUILTINS: &[&str] = &[
     // OS capabilities (os.c)
     "clock_now", "clock_ticks", "clock_sleep", "clock_yield", "clock_advance", "rng_next", "rng_next_u64", "in_take",
     "env_get", "env_vars", "process_run", "process_exit", "process_only", "process_calls", "process_allows", "process_start", "process_fake", "proc_pipe", "proc_wait", "proc_signal", "proc_finish", "proc_id", "signals_watch", "signals_requested", "signals_wait", "signals_raise", "fs_read_text", "fs_read_bytes", "fs_exists",
+    "fs_notifier", "fs_await_notice",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
     "fs_create_dir", "fs_remove_dir", "fs_remove_dir_all", "fs_modified", "fs_permissions", "fs_set_permissions", "fs_real_path",

@@ -1,0 +1,76 @@
+// std.watch on the real file system: a waiting watcher is woken by what another task does,
+// follows directories made later, and reaches no further than its `Fs`. Works under target/.
+// only: unix
+// expect-output: woken: +D/a promptly: true
+// expect-output: woken: ~D/a
+// expect-output: woken: +D/new +D/new/deep
+// expect-output: woken: +D/new/deep/f
+// expect-output: woken: -D/a +D/new/b
+// expect-output: idle: [] true
+// expect-output: escapes: true
+import std.watch.{Watcher, Change}
+import std.path.{Path}
+import std.time.{Duration}
+
+fn text(changes: List[Change], dir: String) -> String {
+  if changes.is_empty() { return "[]" }
+  changes.map(
+    fn(c) => match c {
+      Created(path: path) => "+${path}"
+      Modified(path: path) => "~${path}"
+      Removed(path: path) => "-${path}"
+    },
+  ).join(
+    " ",
+  ).replace(
+    dir,
+    "D",
+  )
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let fs = sys.fs
+  let dir = "target/test_watch_562"
+  let p = fn(name: String) => Path.from("${dir}/${name}")
+  let _ = fs.remove_dir_all(Path.from(dir))
+  let _ = fs.create_dir_all(Path.from(dir))
+  scope(deadline: none) { s =>
+    match Watcher.new(fs.read_only(), path: Path.from(dir), recursive: true) {
+      Ok(w) => {
+        var watcher = w
+        s.spawn(fn() {
+          sys.clock.sleep(100.millis)
+          let _ = fs.write_text(p("a"), "1")
+        })
+        let before = sys.clock.ticks()
+        let found = watcher.wait(10.seconds)
+        let prompt = sys.clock.ticks().sub(before) < 1900.millis
+        out.print_line("woken: ${text(found, dir: dir)} promptly: ${prompt}")
+      }
+      Err(e) => out.print_line(e.message())
+    }
+  }
+  match Watcher.new(fs.read_only(), path: Path.from(dir), recursive: true) {
+    Ok(w) => {
+      var watcher = w
+      let _ = fs.append_text(p("a"), "2")
+      out.print_line("woken: ${text(watcher.wait(10.seconds), dir: dir)}")
+      let _ = fs.create_dir_all(p("new/deep"))
+      out.print_line("woken: ${text(watcher.wait(10.seconds), dir: dir)}")
+      let _ = fs.write_text(p("new/deep/f"), "x")
+      out.print_line("woken: ${text(watcher.wait(10.seconds), dir: dir)}")
+      let _ = fs.rename(p("a"), p("new/b"))
+      out.print_line("woken: ${text(watcher.wait(10.seconds), dir: dir)}")
+      let before = sys.clock.ticks()
+      let nothing = text(watcher.wait(300.millis), dir: dir)
+      out.print_line("idle: ${nothing} ${sys.clock.ticks().sub(before) >= 300.millis}")
+    }
+    Err(e) => out.print_line(e.message())
+  }
+  let narrow = fs.under(Path.from("${dir}/new"))
+  out.print_line(
+    "escapes: ${Watcher.new(narrow.read_only(), path: Path.from(".."), recursive: true).is_err()}",
+  )
+  let _ = fs.remove_dir_all(Path.from(dir))
+}
