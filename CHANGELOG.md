@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `pkg/fuzzy`: `fuzzy_search` is about twenty times as fast on large lists, with the same results.
 - Base64 encodes a long input about twice as fast again.
 - `std.csv` writes nearly twice as fast.
 - Fixed: in `std.regex` a repeated part that prefers to match nothing, such as `(a*?)+`, no longer

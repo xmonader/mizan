@@ -5,5 +5,5 @@ version = 1
 name = "fuzzy"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:8c279cc948cb918c79ba26b9ba0e2fb3a3bbc254de9b257d09e7ecf58ec55d60"
+hash = "sha256:af94237c3b717692c3c6af64c4949d78335334bb7a375c1546ae95bf8e4c7f56"
 dependencies = []

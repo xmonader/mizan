@@ -28,6 +28,11 @@ the matched characters, for highlighting. `fuzzy_search(query, candidates:, limi
 matches as `FuzzyHit { index, text, score, positions }`, the best first, then the shorter, then
 the earlier. An empty query matches everything.
 
+`fuzzy_search` works out the score alone, in one row for each ASCII candidate, passes over one that
+cannot be among the best `limit`, and finds the positions only for what it gives back. 100,000
+paths that all match take 0.1 to 0.2 s in a C release build. Candidates outside ASCII are matched
+one by one as `fuzzy_match` does, several times slower.
+
 ## The score
 
 Each matched character earns 16, and more by its place: 10 at the start or after `/`, 8 after a

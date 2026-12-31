@@ -177,27 +177,196 @@ impl Needle {
 // query with no capital ignores case.
 pub fn fuzzy_match(query: String, text: String) -> Option[FuzzyMatch] = fz_needle(query).best(text)
 
+// The bonus of a place from the byte before it and its own, as `fz_bonus` has it for characters.
+fn fz_byte_bonus(prev: Int, c: Int) -> Int {
+  if prev == 47 or prev == 92 { return FZ_PATH }
+  if prev == 32 or prev == 95 or prev == 45 or prev == 46 or prev == 58 or prev == 9 {
+    return FZ_WORD
+  }
+  let small = prev >= 97 and prev <= 122
+  if small and c >= 65 and c <= 90 { return FZ_HUMP }
+  if c >= 48 and c <= 57 and (small or prev >= 65 and prev <= 90) { return FZ_HUMP }
+  0
+}
+
+// What a search uses again for every candidate, so that none of it is made anew. `q` is the
+// query; the lists by character of the query are `lo` and `hi`, the earliest and latest place it
+// can have, and those by place in the candidate are `cs`, `bonus` and `row`.
+record Scratch {
+  q: List[Int]
+  lo: List[Int]
+  hi: List[Int]
+  cs: List[Int]
+  bonus: List[Int]
+  row: List[Int]
+}
+
+fn fz_scratch(query: String) -> Scratch {
+  let q = query.codes()
+  Scratch(q: q, lo: q, hi: q, cs: [], bonus: [], row: [])
+}
+
+impl Scratch {
+  // Takes in an ASCII candidate and says where each character of the query can be. False when
+  // they do not appear in order, or the candidate is not ASCII (then `ascii` is false).
+  fn load(inout self, b: Bytes, fold: Bool, inout ascii: Bool) -> Bool {
+    let n = b.len().min(FZ_MAX_TEXT)
+    let m = self.q.len()
+    ascii = true
+    while self.cs.len() < n {
+      self.cs.push(0)
+      self.bonus.push(0)
+      self.row.push(0)
+    }
+    var i = 0
+    var prev = 47
+    for j in 0..<n {
+      var c = b[j]
+      if c >= 128 {
+        ascii = false
+        return false
+      }
+      self.bonus[j] = fz_byte_bonus(prev, c: c)
+      prev = c
+      if fold and c >= 65 and c <= 90 { c += 32 }
+      self.cs[j] = c
+      if i < m and c == self.q[i] {
+        self.lo[i] = j
+        i += 1
+      }
+    }
+    // A byte past the looked at part may still make the lower case of the whole differ.
+    for j in n..<b.len() {
+      if b[j] >= 128 {
+        ascii = false
+        return false
+      }
+    }
+    if i < m { return false }
+    var j = n - 1
+    i = m - 1
+    while i >= 0 {
+      if self.cs[j] == self.q[i] {
+        self.hi[i] = j
+        i -= 1
+      }
+      j -= 1
+    }
+    true
+  }
+
+  // No way of placing the query scores more than this: the best place of each character taken
+  // alone, and one gap where the query is nowhere in one piece.
+  fn bound(self) -> Int {
+    let m = self.q.len()
+    var sum = 0
+    var whole = false
+    for i in 0..<m {
+      var best = 0
+      let c = self.q[i]
+      for j in self.lo[i]..<self.hi[i] + 1 {
+        if self.cs[j] == c and self.bonus[j] > best { best = self.bonus[j] }
+      }
+      sum += FZ_MATCH + (if i == 0 { 2 * best } else { best.max(FZ_RUN) })
+    }
+    for j in self.lo[0]..<self.hi[0] + 1 {
+      var k = 0
+      while k < m and j + k <= self.hi[m - 1] and self.cs[j + k] == self.q[k] {
+        k += 1
+      }
+      if k == m {
+        whole = true
+        break
+      }
+    }
+    if whole { sum } else { sum - FZ_GAP_FIRST }
+  }
+
+  // The score `Needle.best` would give, in one row and without the places.
+  fn score(inout self) -> Int {
+    let m = self.q.len()
+    let first = self.q[0]
+    for j in self.lo[0]..<self.hi[0] + 1 {
+      self.row[j] = if self.cs[j] == first { FZ_MATCH + 2 * self.bonus[j] } else { FZ_NONE }
+    }
+    for i in 1..<m {
+      let c = self.q[i]
+      // The row before is filled from `from` to `to`; this one from `lo[i]` to `hi[i]`.
+      let from = self.lo[i - 1]
+      let to = self.hi[i - 1]
+      let end = self.hi[i] + 1
+      var one = FZ_NONE
+      var two = FZ_NONE
+      var gap = FZ_NONE
+      var j = from
+      while j < end {
+        gap -= FZ_GAP_MORE
+        if two - FZ_GAP_FIRST > gap { gap = two - FZ_GAP_FIRST }
+        var score = FZ_NONE
+        if self.cs[j] == c {
+          let b = self.bonus[j]
+          if one > FZ_NONE { score = one + FZ_MATCH + b.max(FZ_RUN) }
+          // Too low to be a real score when it comes from no place at all.
+          if gap > FZ_NONE / 2 and gap + FZ_MATCH + b > score { score = gap + FZ_MATCH + b }
+        }
+        two = one
+        one = if j <= to { self.row[j] } else { FZ_NONE }
+        self.row[j] = score
+        j += 1
+      }
+    }
+    var best = FZ_NONE
+    for j in self.lo[m - 1]..<self.hi[m - 1] + 1 {
+      if self.row[j] > best { best = self.row[j] }
+    }
+    best
+  }
+}
+
 // The candidates that match, the best first: by score, then the shorter, then the earlier.
 pub fn fuzzy_search(query: String, candidates: List[String], limit: Int = 50) -> List[FuzzyHit] {
   let needle = fz_needle(query)
-  // (minus the score, the length, the number of the candidate) sorts best first.
+  let m = needle.cs.len()
+  if limit <= 0 or m > FZ_MAX_QUERY { return [] }
+  var scratch = fz_scratch(query)
+  // (minus the score, the length, the number of the candidate) sorts best first. Only the best
+  // `limit` are kept: the list is cut when it has twice as many.
   var keys: List[(Int, Int, Int)] = []
-  var found: Map[Int, FuzzyMatch] = Map.from([])
+  // What a candidate has to beat once `limit` are known; later ones lose a tie.
+  var worst = (-FZ_NONE, 0, 0)
   for i in 0..<candidates.len() {
-    match needle.best(candidates[i]) {
-      Some(m) => {
-        keys.push((-m.score, candidates[i].len(), i))
-        found.insert(i, m)
+    let text = candidates[i]
+    let bytes = Bytes.from_text(text)
+    var ascii = false
+    var score = FZ_NONE
+    var len = bytes.len()
+    if m > 0 and scratch.load(bytes, fold: needle.fold, ascii: inout ascii) {
+      let most = -scratch.bound()
+      if most > worst.0 or most == worst.0 and len >= worst.1 { continue }
+      score = scratch.score()
+    } else if m == 0 or not ascii {
+      len = text.len()
+      match needle.best(text) {
+        Some(found) => { score = found.score }
+        None => ()
       }
-      None => ()
+    }
+    if score == FZ_NONE { continue }
+    if -score > worst.0 or -score == worst.0 and len >= worst.1 { continue }
+    keys.push((-score, len, i))
+    if keys.len() >= 64 and keys.len() / 2 >= limit {
+      keys.sort()
+      keys = keys.take(limit)
+      worst = keys[limit - 1]
     }
   }
   keys.sort()
   var out: List[FuzzyHit] = []
   for k in keys.take(limit) {
-    match found.get(k.2) {
-      Some(m) => out.push(
-        FuzzyHit(index: k.2, text: candidates[k.2], score: m.score, positions: m.positions),
+    // The places are worked out only for what is given back.
+    match needle.best(candidates[k.2]) {
+      Some(found) => out.push(
+        FuzzyHit(index: k.2, text: candidates[k.2], score: found.score, positions: found.positions),
       )
       None => ()
     }
