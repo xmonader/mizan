@@ -493,6 +493,7 @@ fn counterexample(model: &str, show: &[(String, String)], p: &Prog) -> Option<St
     }
     let parts: Vec<String> = show
         .iter()
+        .filter(|(label, _)| !mizan_check::fuse::is_hidden(label.trim_end_matches(" (now)")))
         .filter_map(|(label, sym)| vals.get(sym.trim_matches('|')).map(|v| format!("{label} = {v}")))
         .collect();
     (!parts.is_empty()).then(|| parts.join(", "))

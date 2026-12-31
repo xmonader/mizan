@@ -33,6 +33,7 @@ verified through the trait's contracts and laws.
 | calls to generic functions | yes | the callee's `requires`/`ensures` at the instantiated types; the result is a fresh value of the call's type |
 | generic records and enums | yes | parametric SMT datatypes |
 | lambdas passed to `map`, `filter`, `fold`, `any`, `all` on a list | yes | see "Lambdas" |
+| chains such as `xs.iter().filter(f).map(g).to_list()` on a list or range | yes | as the loop they run as ([iteration.md](iteration.md#what-a-chain-costs)); nothing is known of the result but its type |
 | `Float64` | yes | `(_ FloatingPoint 11 53)`, see "Floats" |
 | other lambdas, function-typed parameters and values, calls of function values | yes | see "Closures and function values" |
 | trait method calls (static, on `dyn Trait`, on a bounded type parameter) | yes | the trait method's contract, see "Trait method contracts and `dyn`" |

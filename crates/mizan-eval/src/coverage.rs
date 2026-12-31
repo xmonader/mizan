@@ -4,6 +4,7 @@
 //! every `if`, `match`, `select`, `while`, `and`, `or` and `?`. The interpreter counts them by the address of their node,
 //! which stays where it is while the program runs. Tasks and `par_map` workers share the
 //! counters.
+use mizan_check::fuse::is_made;
 use mizan_syntax::ast::*;
 use mizan_syntax::Span;
 use std::collections::HashMap;
@@ -23,6 +24,11 @@ pub struct Coverage {
     by_node: HashMap<usize, u32>,
     counts: Vec<AtomicU64>,
     groups: u32,
+}
+
+/// A block that was written, whose statements stand for their lines.
+fn is_block(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Block(_)) && !is_made(e)
 }
 
 /// The key of the way out of an `if` that has no `else`.
@@ -87,7 +93,7 @@ impl Coverage {
 
     fn function(&mut self, f: &FnDecl, generated: &dyn Fn(Span) -> bool) {
         let Some(body) = &f.body else { return };
-        if !matches!(body.kind, ExprKind::Block(_)) {
+        if !is_block(body) {
             self.point(expr_key(body), body.span, true, None, generated);
         }
         self.walk(body, generated);
@@ -113,7 +119,7 @@ impl Coverage {
 
     /// A way out of a branch whose code is `e`.
     fn way(&mut self, e: &Expr, group: u32, way: u32, generated: &dyn Fn(Span) -> bool) {
-        let line = !matches!(e.kind, ExprKind::Block(_));
+        let line = !is_block(e);
         self.point(expr_key(e), e.span, line, Some((group, way)), generated);
     }
 
@@ -133,7 +139,19 @@ impl Coverage {
             self.walk(body, generated);
             return;
         }
+        // The loop that a chain of iterators became: only the code of its functions was written.
+        let made = is_made(e);
         match &e.kind {
+            ExprKind::Block(stmts) if made => {
+                for s in stmts {
+                    if let StmtKind::Let { value: Some(x), mutable: false, .. } | StmtKind::Assign { value: x, .. } | StmtKind::Expr(x) = &s.kind {
+                        if !is_block(x) && !is_made(x) && !matches!(x.kind, ExprKind::Lambda { .. } | ExprKind::Ident(_)) {
+                            self.point(expr_key(x), x.span, true, None, generated);
+                        }
+                    }
+                }
+            }
+            ExprKind::If { .. } if made => {}
             ExprKind::Block(stmts) => {
                 for s in stmts {
                     self.point(stmt_key(s), s.span, true, None, generated);
@@ -186,7 +204,7 @@ impl Coverage {
                     self.way(&arm.body, group, i as u32, generated);
                 }
             }
-            ExprKind::Lambda { body, .. } if !matches!(body.kind, ExprKind::Block(_)) => self.point(expr_key(body), body.span, true, None, generated),
+            ExprKind::Lambda { body, .. } if !is_block(body) => self.point(expr_key(body), body.span, true, None, generated),
             _ => {}
         }
         each_child(e, &mut |x| self.walk(x, generated));

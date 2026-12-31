@@ -22,6 +22,7 @@ pub mod semver;
 pub mod names;
 pub mod registry;
 pub mod exhaust;
+pub mod fuse;
 pub mod embed;
 pub mod core_ir;
 pub mod types;
@@ -288,6 +289,8 @@ pub struct CheckOutput {
     /// List reads `xs[i]` whose bounds check `mizan prove` discharged and that
     /// `--elide-proved-checks` asked the native backends to omit. Empty otherwise.
     pub elided_bounds: HashSet<NodeId>,
+    /// Nodes made after the check get ids below this one.
+    pub next_id: NodeId,
 }
 
 /// One impl of a trait: `impl[T] Convert[List[T]] for Box[T]`. The names of its parameters are
@@ -884,6 +887,7 @@ pub(crate) fn lower_loops(mods: &mut [Module], loops: &HashMap<NodeId, iterate::
 /// Write the arguments left to default values into the calls of a checked program, after the
 /// written ones, so that the backends and the prover see calls with every argument.
 pub(crate) fn fill_defaults(mods: &mut [Module], out: &mut CheckOutput) {
+    fuse::run(mods, out);
     let mut defaults = std::mem::take(&mut out.defaults);
     let unnamed = std::mem::take(&mut out.unnamed);
     let loops = std::mem::take(&mut out.ann.iter_loops);

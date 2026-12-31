@@ -1,0 +1,23 @@
+// A chain of iterators in one expression is a loop to the prover.
+// expect-proved: 22
+// expect-run: 2 true [3, 4] Some(10)
+module main
+
+import std.iter.{Iter}
+
+@proved fn evens(xs: List[Int]) -> Int = xs.iter().filter(fn(x) => x % 2 == 0).len()
+
+@proved fn has(xs: List[Int], n: Int) -> Bool = xs.iter().any(fn(x) => x == n)
+
+@proved fn halves(xs: List[Int]) -> List[Int] = xs.iter().map(fn(x) => x / 2).to_list()
+
+@proved fn later(xs: List[Int]) -> Option[Int] = xs.iter().skip(1).take(5).take_while(
+  fn(x) => x > 3,
+).find(
+  fn(x) => x > 8,
+)
+
+fn main(sys: System) -> Unit {
+  let xs = [7, 8, 10]
+  sys.out.print_line("${evens(xs)} ${has(xs, n: 8)} ${halves([7, 8])} ${later(xs)}")
+}

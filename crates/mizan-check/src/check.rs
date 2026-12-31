@@ -1616,7 +1616,7 @@ impl<'a> Ck<'a> {
         for (_, targs) in ann.core_calls.values_mut() {
             *targs = targs.iter().map(|t| z(self, t)).collect();
         }
-        let mut out = CheckOutput { ann, defaults: std::mem::take(&mut self.defaults), unnamed: std::mem::take(&mut self.unnamed), ..CheckOutput::default() };
+        let mut out = CheckOutput { ann, defaults: std::mem::take(&mut self.defaults), unnamed: std::mem::take(&mut self.unnamed), next_id: self.default_ids, ..CheckOutput::default() };
         out.order_keys = self.impls.iter().filter(|((t, _), i)| t == "Ord" && i.methods.contains_key("order_key")).map(|((_, k), _)| k.clone()).collect();
         for (n, d) in &self.types {
             match d {
@@ -2365,16 +2365,8 @@ impl<'a> Ck<'a> {
         }
         self.default_ids -= iterate::Ids::COUNT;
         let ids = iterate::Ids(self.default_ids);
-        self.ann.iter_loops.insert(e.id, ids);
-        self.ann.inout_self.insert(ids.call());
-        let next = Res::Method { self_ty: t.clone(), trait_name: Some(tr.name), trait_args: Vec::new(), name: iterate::NEXT.into(), targs: Vec::new() };
-        self.ann.res.insert(ids.call(), next);
-        let given = Ty::Option(Box::new(item.clone()));
-        self.tys.extend(ids.iterator().map(|id| (id, t.clone())));
-        self.tys.push((ids.call(), given.clone()));
-        self.tys.extend(ids.patterns().map(|id| (id, given.clone())));
-        self.tys.extend(ids.units().map(|id| (id, Ty::Unit)));
-        self.tys.push((ids.stop(), Ty::Never));
+        ids.note(e.id, &t, &mut self.ann);
+        self.tys.extend(ids.types(&t, &item));
         Some(item)
     }
 

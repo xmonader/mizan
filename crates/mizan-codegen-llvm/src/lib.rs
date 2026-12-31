@@ -1020,7 +1020,7 @@ impl<'a> Gen<'a> {
     fn declare(&mut self, name: &str, ptr: &str, rep: Rep, arg: usize, indirect: bool) {
         // `old(..)` values are not variables of the program.
         let (Some(sp), Some(at)) = (self.fx.sp, self.fx.at) else { return };
-        if name.contains('$') || name.contains('@') || self.dbg.is_none() {
+        if name.contains('$') || name.contains(':') || name.contains('@') || self.dbg.is_none() {
             return;
         }
         let name = mizan_codegen_c::names::variable(&mut self.fx.used, name, &self.foreign_names);

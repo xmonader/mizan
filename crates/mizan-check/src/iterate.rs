@@ -8,6 +8,7 @@
 //! ```
 //!
 //! Loops over lists, ranges, maps and bytes stay what they are.
+use crate::{Annotations, Res, Ty};
 use mizan_syntax::ast::*;
 use std::collections::HashMap;
 
@@ -47,6 +48,26 @@ impl Ids {
 
     pub(crate) fn stop(self) -> NodeId {
         self.0 + 7
+    }
+}
+
+impl Ids {
+    /// The types of the nodes, for an iterator of type `t` that gives values of type `item`.
+    pub(crate) fn types(self, t: &Ty, item: &Ty) -> Vec<(NodeId, Ty)> {
+        let given = Ty::Option(Box::new(item.clone()));
+        let mut out: Vec<_> = self.iterator().map(|id| (id, t.clone())).into();
+        out.push((self.call(), given.clone()));
+        out.extend(self.patterns().map(|id| (id, given.clone())));
+        out.extend(self.units().map(|id| (id, Ty::Unit)));
+        out.push((self.stop(), Ty::Never));
+        out
+    }
+
+    /// Record the loop `e` and its call of `next`.
+    pub(crate) fn note(self, e: NodeId, t: &Ty, ann: &mut Annotations) {
+        ann.iter_loops.insert(e, self);
+        ann.inout_self.insert(self.call());
+        ann.res.insert(self.call(), Res::Method { self_ty: t.clone(), trait_name: Some(ITER.into()), trait_args: Vec::new(), name: NEXT.into(), targs: Vec::new() });
     }
 }
 

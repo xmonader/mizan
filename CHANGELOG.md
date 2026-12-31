@@ -81,6 +81,9 @@ the README.
 - `for` loops run over types of your own that implement `Iter` of the new `std.iter`, which also has lazy
   `map`, `filter`, `take`, `zip`, `enumerate`, `chain` and others. `file.lines()`, `file.chunks(size)` and
   `sys.stdin.lines()` read input of any size in constant memory ([docs/iteration.md](docs/iteration.md)).
+- A chain of lazy iterators written in one expression (`xs.iter().filter(f).map(g).fold(0, f: h)`) runs as
+  the loop one would write by hand, at the same cost, and the prover accepts it
+  ([docs/iteration.md](docs/iteration.md#what-a-chain-costs)).
 - A method may be named like a keyword (`fn or(self, other: Self)`). `mizan fmt` keeps comments inside
   method chains and import lists in their places. The prover accepts a call that changes two fields of
   one list or map element, and checks its invariant when both are written.

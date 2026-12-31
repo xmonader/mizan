@@ -80,6 +80,48 @@ compiled programs call `f` and `next` directly: `Mapped[Countdown, Int, Int]`. F
 iterator with a bound, `fn total[I: Iter[Item = Int]](it: I)`. Where one type is needed for
 different iterators, `AnyIter.from(it)` is an `AnyIter[Int]`, at the price of a dynamic call for each value.
 
+### What a chain costs
+
+A chain written in one expression, or as what a `for` loop runs over, is compiled into the loop that one
+would write by hand:
+
+```mizan fragment
+xs.iter().filter(fn(x) => x > 1).map(fn(y) => y * 2).fold(0, f: fn(a, b) => a + b)
+// runs as
+{
+  var acc = 0
+  for x in xs {
+    if x > 1 {
+      let y = x * 2
+      acc = acc + y
+    }
+  }
+  acc
+}
+```
+
+Over 30 million integers it takes as many instructions as the loop, in the C and in the LLVM backend; with
+the iterators it took 17 times as many. No list is made on the way. The values, the order of the effects
+and the place that a panic names are those of the iterators. A backtrace and `mizan profile` show the loop, so
+the functions in it count as part of the function around them.
+
+This holds for `map`, `filter`, `take_while`, `flat_map`, `enumerate`, `take` and `skip`, on a list, range,
+map or iterator, and for all methods that end a chain. These keep an iterator, whose `next` is called
+for each value, at about ten times the price of a loop with a small body:
+
+- a chain kept in a variable, passed to a function or returned;
+- what comes before a `zip` or a `chain`, and their other side (what comes after is part of the loop);
+- `enumerate`, `take` and `skip` directly on an iterator of your own, and `take` or `take_while` after
+  `flat_map`;
+- `take(n)` and `skip(n)` whose `n` is more than a name, a field or a number;
+- a chain in a program where its values may be resources.
+
+A function that is not written in the chain, that uses `return` or `?`, or whose values have a refinement
+type is called for each value; the rest is still a loop.
+
+The prover sees the loop too, so `@total` and `@proved` functions may use such a chain
+([verify.md](verify.md)).
+
 ## Large files and streams
 
 `file.lines()` and `file.chunks(size)` of [`std.file`](stdlib.md), and `sys.stdin.lines()` read as they
@@ -143,7 +185,7 @@ for x in v { body }
 }
 ```
 
-So `break`, `continue`, `return` and `?` do what they do in a `loop`. Loops over lists, ranges, maps
+(A chain of iterators is one loop instead: see [What a chain costs](#what-a-chain-costs).) So `break`, `continue`, `return` and `?` do what they do in a `loop`. Loops over lists, ranges, maps
 and `Bytes` are compiled as before and cost nothing extra. `forall` and `exists` take only those.
 
 ## Compared with other languages
@@ -154,5 +196,7 @@ and `Bytes` are compiled as before and cost nothing extra. `forall` and `exists`
 - **Go** iterates over functions, `func(yield func(T) bool)`: easy to write for a tree, but two of them
   cannot be zipped without a coroutine. The convention of a method for each order (`All`, `Keys`)
   is Go's.
+- Rust also makes a loop of a chain, by inlining, and does so for chains kept in variables too. Mizan
+  rewrites the chains it sees whole.
 - **Haskell** has lazy lists: every list is one. Memory use then depends on who else holds the list.
   Here laziness shows in the type.

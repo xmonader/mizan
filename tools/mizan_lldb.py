@@ -19,7 +19,7 @@ ITEMS = 100   # of a list or map
 TEXT = 200    # characters of a string
 DEPTH = 6
 # What the generated C has of its own (see mizan_gdb.py).
-HIDDEN = re.compile(r"(mz_.*|ret|site|x_.*)$")
+HIDDEN = re.compile(r"(mz_.*|ret|site|x_.*|for__it.*|iter__\d.*)$")
 
 
 def field(value, *names):

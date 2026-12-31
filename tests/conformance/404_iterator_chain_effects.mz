@@ -1,0 +1,118 @@
+// Chains of iterators beside resources, `dyn` values, actors and functions that return early; a panic is reported in the function that made it.
+// expect-output: [Point(x: 4, y: 4)] 1
+// expect-output: source
+// expect-output: start
+// expect-output: 3
+// expect-output: start
+// expect-output: 4
+// expect-output: 14
+// expect-output: [1, 20, 3] Ok([1, 2]) Err("bad x")
+// expect-output: [Err("1 does not satisfy `it % 2 == 0` required by Even"), Ok(2), Ok(4)] 1
+// expect-output: Ok(42)
+// expect-output: [7, 14]
+// expect-output: 8
+// expect-output: drop 1
+// expect-panic: division by zero: 6 / 0
+import std.iter.{Iter}
+
+resource record Handle {
+  id: Int
+  out: Out
+  drop {
+    out.print_line("drop ${id}")
+  }
+}
+
+record Point {
+  x: Int
+  y: Int
+}
+
+trait Shape {
+  fn area(self) -> Int
+}
+
+record Square {
+  side: Int
+}
+
+impl Shape for Square {
+  fn area(self) -> Int = self.side * self.side
+}
+
+type Even = Int where it % 2 == 0
+
+actor Bag {
+  var items: List[Int] = [3, 1, 2]
+  var hits: Int = 0
+
+  on grow(n: Int) -> Int {
+    for x in items.iter().map(fn(x) => x + n + hits) {
+      items.push(x)
+      hits += 1
+    }
+    items.iter().fold(0, f: fn(a, b) => a + b)
+  }
+}
+
+fn parse(xs: List[String]) -> Result[List[Int], String] {
+  let ys = xs.iter().map(
+    fn(s) => match Int.parse(s) {
+      Ok(n) => Ok(n)
+      Err(_) => Err("bad ${s}")
+    },
+  )
+  var out: List[Int] = []
+  for y in ys {
+    out.push(y?)
+  }
+  Ok(out)
+}
+
+fn sums[T](xs: List[T], f: fn(T) -> Int) -> Int {
+  var n = 0
+  for x in xs.iter().map(fn(x) => f(x)).filter(fn(k) => k > 0) {
+    n += x
+  }
+  n
+}
+
+fn start(out: Out) -> Int {
+  out.print_line("start")
+  0
+}
+
+fn source(out: Out) -> List[Int] {
+  out.print_line("source")
+  [1, 2]
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let h = Handle(id: 1, out: out)
+  let ps = [Point(x: 1, y: 2), Point(x: 3, y: 4)]
+  out.print_line(
+    "${ps.iter().map(fn(p) => p with { x: p.y }).filter(fn(p) => p.x > 2).to_list()} ${h.id}",
+  )
+  out.print_line("${source(out).iter().fold(start(out), f: fn(a, b) => a + b)}")
+  out.print_line("${ps.iter().map(fn(p) => p.x).fold(start(out), f: fn(a, b) => a + b)}")
+  let shapes = [1, 2, 3].iter().map(fn(n) => Square(side: n) as dyn Shape).to_list()
+  out.print_line("${shapes.iter().map(fn(s) => s.area()).fold(0, f: fn(a, b) => a + b)}")
+  let picked = [1, 2, 3].iter().map(fn(n) {
+    if n == 2 { return 20 }
+    n
+  }).to_list()
+  out.print_line("${picked} ${parse(["1", "2"])} ${parse(["1", "x"])}")
+  let evens = [1, 2, 4].iter().map(fn(n) => Even.check(n)).to_list()
+  out.print_line("${evens} ${sums(["a", ""], f: fn(s) => s.len())}")
+  scope(deadline: none) { s =>
+    let b = s.start(Bag())
+    out.print_line("${b.ask(grow(10))}")
+  }
+  let fs = [1, 2].iter().map(fn(n) => fn(k: Int) => n * k).to_list()
+  out.print_line("${fs.iter().map(fn(f) => f(7)).to_list()}")
+  let acc = [1, 2].iter().fold(fn(k: Int) => k, f: fn(g, n) => fn(k: Int) => g(k) + n)
+  out.print_line("${acc(5)}")
+  let bad = [1, 2, 3].iter().map(fn(n) => 6 / (n - 2)).to_list()
+  out.print_line("${bad}")
+}

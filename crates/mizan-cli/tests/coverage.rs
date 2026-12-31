@@ -166,3 +166,39 @@ test "ways" {
     // An `assert` is a contract.
     assert_eq!(ways(15), "", "{lcov}");
 }
+
+/// A chain of iterators runs as a loop (docs/iteration.md), of which the report shows nothing: the lines
+/// and branches are those of the functions in it.
+#[test]
+fn a_chain_of_iterators_counts_as_written() {
+    let dir = folder("chain");
+    let source = r#"import std.iter.{Iter}
+
+fn pick(xs: List[Int]) -> List[Int] = xs.iter()
+  .filter(fn(x) => x > 1)
+  .map(fn(x) => if x > 50 {
+    7
+  } else {
+    x
+  })
+  .to_list()
+
+fn never(xs: List[Int]) -> Int = xs.iter()
+  .filter(fn(x) => x > 100)
+  .map(fn(x) =>
+    x * 2)
+  .fold(0, f: fn(a, b) => a + b)
+
+test "chains" {
+  assert pick([1, 2, 3]) == [2, 3]
+  assert never([1]) == 0
+}
+"#;
+    std::fs::write(dir.join("c.mz"), source).unwrap();
+    let (ok, out) = mizan(&dir, &["test", "c.mz", "--coverage", "--coverage-out", "cov"]);
+    assert!(ok, "{out}");
+    let lcov = std::fs::read_to_string(dir.join("cov/lcov.info")).unwrap();
+    let of = |kind: &str| lcov.lines().filter_map(|l| l.strip_prefix(kind)).collect::<Vec<_>>().join(" ");
+    assert_eq!(of("DA:"), "3,1 4,3 5,2 6,0 8,2 12,1 13,1 15,0 16,0", "{lcov}");
+    assert_eq!(of("BRDA:").split(' ').count(), 2, "{lcov}");
+}

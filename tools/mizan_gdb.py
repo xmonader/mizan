@@ -130,7 +130,7 @@ def lookup(value):
 
 # What the generated C has of its own: temporaries, the frame of backtraces, the return value, the
 # call site and the unboxed twin of a parameter.
-HIDDEN = re.compile(r"(mz_.*|ret|site|x_.*)$")
+HIDDEN = re.compile(r"(mz_.*|ret|site|x_.*|for__it.*|iter__\d.*)$")
 
 
 def is_mizan(frame):

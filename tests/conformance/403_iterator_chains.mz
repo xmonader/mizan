@@ -1,0 +1,208 @@
+// Chains of iterators written in one expression run as loops: the same values, names, captures and order as with the iterators.
+// expect-output: 28
+// expect-output: [10, 2, 8, 4, 6] 5 3
+// expect-output: 3 Some(1) None
+// expect-output: true false true false
+// expect-output: [1, 4, 2] [] 0 5 0
+// expect-output: [(0, 5), (1, 4)]
+// expect-output: [6, 2, 5]
+// expect-output: [50, 1, 10, 4, 2]
+// expect-output: [1, 4, 9, 16] 135
+// expect-output: ["b", "c"]
+// expect-output: a=1
+// expect-output: c=3
+// expect-output: map 5
+// expect-output: filter 6
+// expect-output: [6]
+// expect-output: [500, 400]
+// expect-output: x 5
+// expect-output: x 4
+// expect-output: m 8
+// expect-output: m 7
+// expect-output: y 5
+// expect-output: y 4
+// expect-output: [6, 2, 5, 3, 4]
+// expect-output: [3, 3, 3, 3, 3]
+// expect-output: v 5 12
+// expect-output: v 4 22
+// expect-output: v 3 32
+// expect-output: [1, 2, 3, 4, 5, 6]
+// expect-output: 18 Some(50) None
+// expect-output: flat 0
+// expect-output: flat 1
+// expect-output: [15, 9, 3] 24
+// expect-output: [5, 4] [0, 4, 6, 6, 4] 1000 2
+// expect-output: Some(5) [2, 5, 3, 4] 4
+// expect-output: [-4, 3, -2, 1] 6
+// expect-output: [2, 4, 6] 5 [(1, "p"), (2, "q")]
+// expect-output: [4, 0, 3, 1, 2]
+// expect-output: ["ANN", "CY"]
+// expect-output: 6 Some(0)
+import std.io.{Out}
+import std.iter.{Iter, AnyIter}
+
+record Countdown {
+  n: Int
+}
+
+impl Iter for Countdown {
+  type Item = Int
+
+  fn next(inout self) -> Option[Int] {
+    if self.n <= 0 { return None }
+    self.n -= 1
+    Some(self.n + 1)
+  }
+}
+
+// An iterator that maps in its own way.
+record Loud {
+  n: Int
+}
+
+impl Iter for Loud {
+  type Item = Int
+
+  fn next(inout self) -> Option[Int] {
+    if self.n <= 0 { return None }
+    self.n -= 1
+    Some(self.n)
+  }
+
+  fn count(self, f: fn(Int) -> Bool) -> Int = 1000
+}
+
+type Small = Int where it < 100
+
+fn double(x: Int) -> Int = x * 2
+
+fn total[T](xs: List[T], f: fn(T) -> Int) -> Int = xs.iter().map(f).filter(fn(n) => n > 1).fold(
+  0,
+  f: fn(a, b) => a + b,
+)
+
+fn wrap[T](xs: List[T]) -> List[(Int, T)] = xs.iter().enumerate().map(fn(p) => (p.0 + 1, p.1)).to_list()
+
+fn first_big(xs: List[Int], limit: Int) -> Option[Int] {
+  for x in xs.iter().map(fn(x) => x * 10).filter(fn(y) => y > limit) {
+    return Some(x)
+  }
+  None
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  let xs = [5, 1, 4, 2, 3]
+  out.print_line(
+    "${xs.iter().filter(fn(x) => x > 1).map(fn(y) => y * 2).fold(0, f: fn(a, b) => a + b)}",
+  )
+  out.print_line(
+    "${xs.iter().map(double).to_list()} ${xs.iter().len()} ${xs.iter().filter(fn(x) => x > 2).len()}",
+  )
+  out.print_line(
+    "${xs.iter().count(fn(x) => x > 2)} ${xs.iter().find(fn(x) => x < 3)} ${xs.iter().find(fn(x) => x > 9)}",
+  )
+  out.print_line(
+    "${xs.iter().any(fn(x) => x == 4)} ${xs.iter().any(fn(x) => x == 9)} ${xs.iter().all(fn(x) => x > 0)} ${xs.iter().all(fn(x) => x > 1)}",
+  )
+  out.print_line(
+    "${xs.iter().skip(1).take(3).to_list()} ${xs.iter().take(0).to_list()} ${xs.iter().take(-1).len()} ${xs.iter().skip(-1).len()} ${xs.iter().skip(9).len()}",
+  )
+  out.print_line("${xs.iter().filter(fn(x) => x != 1).take(2).enumerate().to_list()}")
+  out.print_line("${xs.iter().take_while(fn(x) => x != 2).map(fn(x) => x + 1).to_list()}")
+  out.print_line(
+    "${xs.iter().flat_map(fn(x) => [x, x * 10]).filter(fn(x) => x != 40).skip(1).take(5).to_list()}",
+  )
+  let odd = (1..=5).iter().filter(fn(x) => x % 2 == 1).fold("", f: fn(s, x) => s + "${x}")
+  out.print_line("${(1 ..< 5).iter().map(fn(x) => x * x).to_list()} ${odd}")
+  let m = Map.from([("b", 2), ("a", 1), ("c", 3)])
+  out.print_line("${m.iter().filter(fn(p) => p.1 > 1).map(fn(p) => p.0).to_list()}")
+  for (k, v) in m.iter().filter(fn(p) => p.1 != 2) {
+    out.print_line("${k}=${v}")
+  }
+
+  // The order of the effects: value by value.
+  let seen = xs.iter().map(fn(x) {
+    out.print_line("map ${x}")
+    x + 1
+  }).filter(fn(x) {
+    out.print_line("filter ${x}")
+    x % 2 == 0
+  }).take(
+    1,
+  ).to_list()
+  out.print_line("${seen}")
+
+  // Names that mean another thing inside and outside.
+  let x = 3
+  out.print_line("${xs.iter().filter(fn(y) => y > x).map(fn(x) => x * 100).to_list()}")
+  for x in xs.iter().filter(fn(y) => y > x) {
+    out.print_line("x ${x}")
+  }
+  for x in xs.iter().map(fn(y) => y + x).filter(fn(z) => z > x + 3) {
+    out.print_line("m ${x}")
+  }
+  for y in xs.iter().filter(fn(x) {
+    let y = x + 1
+    y > 4
+  }) {
+    out.print_line("y ${y}")
+  }
+  out.print_line("${xs.iter().map(fn(x) { let f = fn(y: Int) => x + y; f(1) }).to_list()}")
+  out.print_line("${xs.iter().map(fn(_) => x).to_list()}")
+
+  // A closure keeps the value that a variable had.
+  var limit = 2
+  for v in xs.iter().filter(fn(v) => v > limit) {
+    limit += 10
+    out.print_line("v ${v} ${limit}")
+  }
+  var ys = [1, 2, 3]
+  for v in ys.iter().map(fn(v) => v + ys.len()) {
+    ys.push(v)
+  }
+  out.print_line("${ys}")
+  var n = 0
+  for v in xs.iter().map(fn(v) => v * 2) {
+    if v == 2 { continue }
+    if v == 4 { break }
+    n += v
+  }
+  out.print_line("${n} ${first_big(xs, limit: 40)} ${first_big(xs, limit: 400)}")
+  for v in xs.iter().flat_map(fn(v) => (0..<v).to_list()) {
+    if v == 2 { break }
+    out.print_line("flat ${v}")
+  }
+
+  out.print_line(
+    "${Countdown(n: 5).map(fn(x) => x * 3).filter(fn(x) => x % 2 == 1).to_list()} ${Countdown(n: 4).fold(1, f: fn(a, b) => a * b)}",
+  )
+  out.print_line(
+    "${Countdown(n: 5).take(2).to_list()} ${Countdown(n: 5).enumerate().map(fn(p) => p.0 * p.1).to_list()} ${Loud(n: 3).count(fn(x) => x > 0)} ${Loud(n: 3).map(fn(x) => x).count(fn(x) => x > 0)}",
+  )
+  var it = xs.iter()
+  let head = it.next()
+  out.print_line("${head} ${it.map(fn(x) => x + 1).to_list()} ${it.len()}")
+  out.print_line(
+    "${xs.iter().zip(xs.iter().skip(1)).map(fn(p) => p.1 - p.0).to_list()} ${xs.iter().chain(xs.iter().take(1)).map(fn(x) => x).len()}",
+  )
+  var small: List[Small] = []
+  for n in [1, 2, 3] {
+    match Small.check(n) {
+      Ok(s) => small.push(s)
+      Err(_) => out.print_line("no")
+    }
+  }
+  let words = total(["a", "bbb", "cc"], f: fn(s) => s.len())
+  let pairs = wrap(["p", "q"])
+  out.print_line("${small.iter().map(fn(x) => x * 2).to_list()} ${words} ${pairs}")
+  out.print_line("${xs.iter().map(fn(x) => xs.iter().filter(fn(y) => y < x).len()).to_list()}")
+  let names = ["ann", "bob", "cy"]
+  out.print_line(
+    "${names.iter().enumerate().filter(fn(p) => p.0 != 1).map(fn(p) => p.1.to_upper()).to_list()}",
+  )
+  let table = [[1, 2], [3], []]
+  out.print_line(
+    "${table.iter().map(fn(r) => r.iter().fold(0, f: fn(a, b) => a + b)).fold(0, f: fn(a, b) => a + b)} ${table.iter().map(fn(r) => r.len()).find(fn(n) => n == 0)}",
+  )
+}

@@ -1,0 +1,12 @@
+// A function given to an iterator is checked like the body of a loop.
+// expect-fail: M0901
+// expect-stderr: `x * 2` may overflow Int
+module main
+
+import std.iter.{Iter}
+
+@proved fn doubled(xs: List[Int]) -> List[Int] = xs.iter().map(fn(x) => x * 2).to_list()
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${doubled([1])}")
+}

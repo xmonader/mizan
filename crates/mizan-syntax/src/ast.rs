@@ -794,6 +794,12 @@ pub fn each_child<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
     children!(&e.kind, go);
 }
 
+/// Like [`each_child`], with mutable access.
+pub fn each_child_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    let mut go = |x: &mut Expr| f(x);
+    children!(&mut e.kind, go);
+}
+
 /// Like [`visit`], with mutable access; `f` runs on a node before its children.
 pub fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);
