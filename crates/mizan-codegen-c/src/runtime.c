@@ -954,11 +954,35 @@ static int mz_is_optres(V v) {
 }
 
 /* ---------- formatting ---------- */
+/* A number with a fraction and at most 15 digits, such as 12.5 or 0.001, without trying one
+ * precision after the other: it is `m / 10^k` for the smallest `k` for which an integer `m`
+ * gives `f` back (both are exact doubles, so the quotient is what the digits are read as).
+ * Below 2^49 two such decimals are not read as one double, so these are the shortest digits. */
+static int sb_short_float(MzSB *b, double f) {
+    double ten = 1;
+    for (int k = 1; k <= 15; k++) {
+        ten *= 10;
+        double m = nearbyint(f * ten);
+        if (!(fabs(m) < 5e14)) return 0;
+        if (m / ten != f) continue;
+        uint64_t u = (uint64_t)fabs(m);
+        char dig[40];
+        int n = sizeof dig, frac = k;
+        for (; frac > 0; frac--, u /= 10) dig[--n] = (char)('0' + u % 10);
+        dig[--n] = '.';
+        do dig[--n] = (char)('0' + u % 10); while (u /= 10);
+        if (signbit(f)) dig[--n] = '-';
+        sb_put(b, dig + n, sizeof dig - (size_t)n);
+        return 1;
+    }
+    return 0;
+}
 static void sb_float(MzSB *b, double f) {
     if (isnan(f)) { sb_puts(b, "NaN"); return; }
     if (isinf(f)) { sb_puts(b, f < 0 ? "-inf" : "inf"); return; }
     char buf[64];
     if (f == trunc(f) && fabs(f) < 1e15) { snprintf(buf, sizeof buf, "%.1f", f); sb_puts(b, buf); return; }
+    if (sb_short_float(b, f)) return;
     int p;
     for (p = 1; p <= 17; p++) {
         snprintf(buf, sizeof buf, "%.*e", p - 1, f);
