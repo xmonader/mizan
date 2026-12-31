@@ -1055,7 +1055,7 @@ fn cz_block(
 
 // The longest match for `pos` that is longer than `over`, among at most `chain` earlier positions
 // starting at `cand`: `distance * 512 + length`, or 0.
-fn cz_longest(data: Bytes, prev: List[Int], cand: Int, pos: Int, over: Int, chain: Int, nice: Int) -> Int {
+fn cz_longest(data: Bytes, prev: Bytes, cand: Int, pos: Int, over: Int, chain: Int, nice: Int) -> Int {
   let rest = data.len() - pos
   let most = if rest > 258 { 258 } else { rest }
   var best = over
@@ -1077,7 +1077,7 @@ fn cz_longest(data: Bytes, prev: List[Int], cand: Int, pos: Int, over: Int, chai
         wanted = data[pos + best]
       }
     }
-    let older = prev[c.bit_and(32767)]
+    let older = prev.u32_le(c.bit_and(32767) * 4).or(0) - 1
     if older >= c { break }
     c = older
     tries -= 1
@@ -1106,11 +1106,9 @@ fn cz_deflate(data: Bytes, level: CompressLevel, start: Bytes) -> Bytes {
   let len_of = codes.len
   let dist_of = codes.dist
   // `head[h]` is the last position whose next three bytes hash to `h`; `prev` links each
-  // position to the one before it with the same hash, within the 32 KiB window.
-  var head: List[Int] = []
-  for i in 0..<32768 {
-    head.push(-1)
-  }
+  // position to the one before it with the same hash, within the 32 KiB window. Both hold one
+  // more than the position, in four bytes, so that 0 is none.
+  var head = Bytes.zeros(131072)
   var prev = head
   var toks = cz_zeros(16384)
   var ntok = 0
@@ -1131,9 +1129,10 @@ fn cz_deflate(data: Bytes, level: CompressLevel, start: Bytes) -> Bytes {
       let h = data[pos].shift_left(10).bit_xor(data[pos + 1].shift_left(5)).bit_xor(data[pos + 2]).bit_and(
         32767,
       )
-      let cand = head[h]
-      prev[pos.bit_and(32767)] = cand
-      head[h] = pos
+      let last = head.u32_le(h * 4).or(0)
+      prev.set_u32_le(pos.bit_and(32767) * 4, last)
+      head.set_u32_le(h * 4, (pos + 1).bit_and(4294967295))
+      let cand = last - 1
       let held_len = held.bit_and(511)
       if cand >= 0 and held_len < lazy {
         let over = if held_len > 2 { held_len } else { 2 }
@@ -1172,8 +1171,8 @@ fn cz_deflate(data: Bytes, level: CompressLevel, start: Bytes) -> Bytes {
           let h = data[p].shift_left(10).bit_xor(data[p + 1].shift_left(5)).bit_xor(data[p + 2]).bit_and(
             32767,
           )
-          prev[p.bit_and(32767)] = head[h]
-          head[h] = p
+          prev.set_u32_le(p.bit_and(32767) * 4, head.u32_le(h * 4).or(0))
+          head.set_u32_le(h * 4, (p + 1).bit_and(4294967295))
           p += 1
         }
       }
@@ -2777,9 +2776,10 @@ fn zs_pack_sequences(sequences: List[ZsSequence], coders: ZsCoders) -> Bytes {
 
 // Where the four bytes at each place were seen before.
 record ZsMatches {
-  // The last place of each hash, and the one before each of the last 2^17 places; -1 for none.
-  head: List[Int]
-  back: List[Int]
+  // The last place of each hash, and the one before each of the last 2^17 places, in four bytes
+  // each: one more than the place, so that 0 is none.
+  head: Bytes
+  back: Bytes
 }
 
 fn zs_hash(data: Bytes, at: Int) -> Int = data.u32_le(at).or(0).wrapping_mul(2654435761).shift_right(
@@ -2791,8 +2791,8 @@ fn zs_hash(data: Bytes, at: Int) -> Int = data.u32_le(at).or(0).wrapping_mul(265
 fn zs_note(inout m: ZsMatches, data: Bytes, at: Int) {
   if at + 4 > data.len() { return }
   let h = zs_hash(data, at: at)
-  m.back[at % 131072] = m.head[h]
-  m.head[h] = at
+  m.back.set_u32_le(at.bit_and(131071) * 4, m.head.u32_le(h * 4).or(0))
+  m.head.set_u32_le(h * 4, (at + 1).bit_and(4294967295))
 }
 
 // The best match for `pos`: `distance * 262144 + length`, or 0. A short match far back costs
@@ -2800,7 +2800,7 @@ fn zs_note(inout m: ZsMatches, data: Bytes, at: Int) {
 fn zs_match(data: Bytes, pos: Int, to: Int, m: ZsMatches) -> Int {
   var best = 3
   var offset = 0
-  var candidate = m.head[zs_hash(data, at: pos)]
+  var candidate = m.head.u32_le(zs_hash(data, at: pos) * 4).or(0) - 1
   var tries = 24
   while candidate >= 0 and tries > 0 and pos - candidate <= 8388608 {
     let back = pos - candidate
@@ -2826,7 +2826,7 @@ fn zs_match(data: Bytes, pos: Int, to: Int, m: ZsMatches) -> Int {
     }
     // An older place in the ring has been taken by a newer one.
     if back >= 131072 { break }
-    let earlier = m.back[candidate % 131072]
+    let earlier = m.back.u32_le(candidate.bit_and(131071) * 4).or(0) - 1
     if earlier >= candidate { break }
     candidate = earlier
     tries -= 1
@@ -2901,10 +2901,7 @@ fn zs_compress(data: Bytes) -> Bytes {
     value: if size_field == 2 { n - 256 } else { n },
     count: if flag == 3 { 8 } else { size_field },
   )
-  var m = ZsMatches(head: cz_zeros(65536), back: cz_zeros(131072))
-  for i in 0..<65536 {
-    m.head[i] = -1
-  }
+  var m = ZsMatches(head: Bytes.zeros(262144), back: Bytes.zeros(524288))
   let coders = ZsCoders(
     literal: zs_coder(ZS_LL_DEFAULT, log: 6),
     offset: zs_coder(ZS_OF_DEFAULT, log: 5),

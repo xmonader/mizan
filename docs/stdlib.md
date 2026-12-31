@@ -189,6 +189,7 @@ On a `var` (or a field or element of one):
 | `b.append_slice(other, lo, hi)` | as `b.append(other.slice(lo, hi))`, without making the slice |
 | `b.append_back(distance, length)` | `length` more bytes, each a copy of the one `distance` before it: the copy of LZ compression, and with `distance` 1 a fill |
 | `b[i] = v`, `b[i] += 1`, ... | store a byte |
+| `b.set_u32_le(at, v)` | write four bytes over those at `at`, low byte first: a table of 32-bit numbers takes a quarter of the memory of a `List[Int]` |
 | `b.push_u16_le(v)`, `push_u16_be`, `push_u32_le`, `push_u32_be`, `push_i64_le`, `push_i64_be` | append an integer; `u16` and `u32` values must be unsigned and fit, `i64` takes any `Int` |
 
 A value outside its width panics (`byte 256 is out of range 0..=255`,
@@ -781,14 +782,14 @@ values, written in Mizan.
   interface.
 - `Zstd` reads what the `zstd` tool writes, at every level and with `--long`, and checks sizes and
   checksums. Its compressor is simple and has no levels: on text its output is from a little
-  smaller than that of `zstd -1` to a third larger. Natively, on a busy machine, it compresses
-  about 2 MB/s and decompresses about 17 MB/s.
+  smaller than that of `zstd -1` to a third larger.
+- Speed natively (`--release`, 20 MB of source and headers, a busy machine): `Zstd` compresses
+  5 to 10 MB/s and decompresses about 100 MB/s; `Deflate` compresses about 15 MB/s and
+  decompresses about 200 MB/s. That is several to tens of times slower than the C libraries.
+  Repetitive data goes faster.
 - The same input and level give the same bytes. On the inputs tried (text, sources, skewed random
   data) `CompressDefault` output is within 0.1% of the size of `gzip -6` or smaller.
-- Speed on 10 MB of text, natively, on a busy 12-core x86-64 machine: the LLVM backend compressed
-  about 5 MB/s (`CompressDefault`) and decompressed 20 to 35 MB/s; the C backend about 2.5 MB/s
-  (5 for `CompressFast`) and 15 MB/s. The interpreter is far slower: about 0.05 MB/s compressing and
-  0.2 MB/s decompressing.
+- The interpreter is far slower than a native build, under 1 MB/s.
 
 ## std.encoding (*Mizan*, both backends)
 
