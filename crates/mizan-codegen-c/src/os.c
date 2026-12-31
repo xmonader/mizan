@@ -1682,10 +1682,15 @@ static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
     exit(mz_out_end((int)a0.u.i));
 }
 
-#ifndef MZ_WIN /* standard input is not there yet */
-
 /* ----- standard input (`sys.stdin`) ----- */
+#ifdef MZ_WIN
+/* proc.c: a socket that standard input is carried into, which can be waited for; or -1 */
+static int mz_win_stdin(void);
+#define mz_in_fd() mz_win_stdin()
+#else
 #include <termios.h>
+#define mz_in_fd() 0
+#endif
 /* What has been read from descriptor 0 and not taken yet: `p[at..n]`. One for the process.
  * `seen` is how far a newline has been looked for. */
 typedef struct { pthread_mutex_t mu; unsigned char *p; size_t at, seen, n, cap; } MzInput;
@@ -1697,7 +1702,7 @@ static MzInput mz_in = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0, 0, 0};
 /* `line`: 1 for a line, 0 for all that is left, -1 for what there is. */
 static V mz_stdin_take(int line, const char *site) {
     MzPoll wait = {-1, -1};
-    static const int fd0 = 0;
+    int fd0 = -1;
     for (;;) {
         pthread_mutex_lock(&mz_in.mu);
         size_t end = 0;
@@ -1709,8 +1714,10 @@ static V mz_stdin_take(int line, const char *site) {
             else mz_in.seen = mz_in.n;
         }
         if (!have) {
-            struct pollfd f = {0, POLLIN, 0};
-            if (poll(&f, 1, 0) > 0) {
+            fd0 = mz_in_fd();
+            struct pollfd f = {fd0, POLLIN, 0};
+            if (fd0 < 0) err = errno;
+            else if (mz_sys_poll(&f, 1, 0) > 0) {
                 if (mz_in.cap - mz_in.n < 4096) {
                     /* drop what has been taken, then grow if that is not room enough */
                     if (mz_in.at) {
@@ -1724,11 +1731,11 @@ static V mz_stdin_take(int line, const char *site) {
                         mz_in.p = p; mz_in.cap = cap;
                     }
                 }
-                ssize_t k = read(0, mz_in.p + mz_in.n, mz_in.cap - mz_in.n);
+                ssize_t k = mz_sys_read(fd0, mz_in.p + mz_in.n, mz_in.cap - mz_in.n);
                 if (k > 0) { mz_in.n += (size_t)k; got = 1; }
                 /* a closed descriptor is the end of the input, as in the interpreter */
                 else if (k == 0 || errno == EBADF) { end = mz_in.n; have = 1; }
-                else if (errno != EAGAIN && errno != EINTR) err = errno;
+                else if (!mz_would_block(errno) && errno != EINTR) err = errno;
             }
         }
         V out = MZ_UNIT;
@@ -1743,7 +1750,7 @@ static V mz_stdin_take(int line, const char *site) {
         if (got) continue;
         /* about to wait: a prompt that is still buffered has to be seen first */
         mz_out_show();
-        mz_io_pause("standard input", &fd0, 0, POLLIN, &wait, site);
+        mz_io_pause("standard input", &fd0, fd0, POLLIN, &wait, site);
     }
 }
 BI(in_take) {
@@ -1756,6 +1763,7 @@ BI(in_some) {
     if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("read_some", r, site);
     return mz_stdin_take(-1, site);
 }
+#ifndef MZ_WIN
 /* `In.set_raw(on)` and `Out.set_screen(enter, leave)`: the modes of the terminal. Both are undone
  * when the program ends, by a signal too, and while it is stopped. */
 static struct termios mz_cooked, mz_rawed;
@@ -1884,25 +1892,49 @@ BI(out_suspend) {
     if (mz_screen_on) raise(SIGTSTP);
     return MZ_UNIT;
 }
+#else
+/* As under `mizan run` on Windows: the modes of the console are left as they are. */
+BI(in_raw) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("set_raw", r, site);
+    mz_out_show();
+    return mz_bool(0);
+}
+BI(out_screen) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("set_screen", r, site);
+    if (STR(a0)->len > 256 || STR(a1)->len > 256) mz_panic(site, "`set_screen` takes at most 256 bytes of each");
+    mz_out_show();
+    return MZ_UNIT;
+}
+BI(out_resumes) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("resumes", r, site);
+    return mz_int(0);
+}
+BI(out_suspend) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("suspend", r, site);
+    mz_out_show();
+    return MZ_UNIT;
+}
+#endif
 /* `In.ready(within)`: whether a read would not wait. */
 BI(in_ready) {
     UNUSED;
     if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("ready", r, site);
     MzPoll wait = {mz_after_ms(a0.u.i > 0 ? a0.u.i : 0), -1};
-    static const int fd0 = 0;
     for (;;) {
         pthread_mutex_lock(&mz_in.mu);
-        int have = mz_in.n > mz_in.at;
+        int have = mz_in.n > mz_in.at, fd0 = mz_in_fd();
         pthread_mutex_unlock(&mz_in.mu);
-        struct pollfd f = {0, POLLIN, 0};
-        if (have || poll(&f, 1, 0) > 0) return mz_bool(1);
+        struct pollfd f = {fd0, POLLIN, 0};
+        /* a failure is there to be read */
+        if (have || fd0 < 0 || mz_sys_poll(&f, 1, 0) > 0) return mz_bool(1);
         mz_out_show();
-        if (!mz_io_pause("standard input", &fd0, 0, POLLIN, &wait, site)) return mz_bool(0);
+        if (!mz_io_pause("standard input", &fd0, fd0, POLLIN, &wait, site)) return mz_bool(0);
     }
 }
-
-#else /* MZ_WIN */
-#endif
 
 /* ----- `sys` ----- */
 static V mz_sys_stdin(void) { return mz_cap(CAP_IN); }

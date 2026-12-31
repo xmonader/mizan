@@ -126,7 +126,7 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
   [stdlib.md](stdlib.md), "File systems".
 - TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
 - Native builds are complete on Linux and macOS. On Windows the C backend compiles a
-  program that uses neither standard input nor Unix sockets; either is refused with `M1004` when the program is built. The differential test
+  program that uses no Unix sockets; those are refused with `M1004` when the program is built. The differential test
   skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
 - The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
   x86-64 or AAPCS64 convention): the bridge passes the 16-byte runtime value in two registers,
@@ -174,8 +174,6 @@ junctions count as symbolic links. The errors of the system are told as under `m
 | What | Refused | Why |
 | --- | --- | --- |
 | Unix sockets (`listen_unix`, `connect_unix`, `under`) | `M1004` | not written over Winsock |
-| `sys.process` | `M1004` | `posix_spawn`, process groups and Unix signals |
-| `sys.stdin` | `M1004` | read with `poll`, so that a task that waits for input lets others run |
 | `--lib` with TLS | `M1004` | on every system |
 | `--backend llvm` | refused | the bridge needs the System V x86-64 or AAPCS64 calling convention |
 | FFI in the interpreter | refused at the call | no `dlopen`, and the trampolines follow System V |
@@ -185,10 +183,8 @@ as UTF-8.
 
 ### What is left of the Windows port of native builds
 
-The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in order:
-
-1. Standard input (`os.c`).
-2. `crypto.c` and `std.c` are plain C and should not change.
+Unix sockets (`net.c`). As under `mizan run` there, `set_raw` answers `false`, `set_screen`
+writes nothing and the console's size is not known.
 
 Separately, the interpreter's `iowait.rs` has no `poll` outside Unix and retries every millisecond;
 `WSAPoll` would replace that.

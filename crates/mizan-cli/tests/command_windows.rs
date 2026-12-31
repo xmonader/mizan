@@ -1,7 +1,8 @@
-//! `Command` in the interpreter and in a native program on Windows (docs/process.md). The programs of
+//! `Command` and `sys.stdin` in the interpreter and in a native program on Windows. The programs of
 //! `tests/stdlib/550_command.mz` run `sh`; here the program started is `mizan` itself.
 #![cfg(windows)]
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 #[path = "support/tmp.rs"]
 mod tmp;
@@ -43,5 +44,36 @@ fn main(sys: System) -> Unit {{
     let want = "Exited(code: 0) true\nno_such_program_here: No such file or directory (os error 2)\n./x.bat: batch files run through cmd.exe, which this program does not use\n0\n";
     for o in [interpreted, native] {
         assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+#[test]
+fn reads_standard_input() {
+    let dir = tmp::dir("stdin-windows");
+    let src = r#"module s
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${sys.stdin.ready(10.seconds)} ${sys.stdin.set_raw(true)}")
+  sys.out.print_line("${sys.stdin.read_line()}")
+  sys.out.print_line("${sys.stdin.read_text()}")
+  sys.out.print_line("${sys.stdin.read_line()}")
+}
+"#;
+    std::fs::write(dir.join("s.mz"), src).unwrap();
+    let mizan = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_mizan"));
+        c.args(args).current_dir(&dir);
+        c
+    };
+    let built = mizan(&["build", "s.mz", "-o", "s.exe"]).output().expect("build");
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut native = Command::new(dir.join("s.exe"));
+    native.current_dir(&dir);
+    for mut c in [mizan(&["run", "s.mz"]), native] {
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
+        child.stdin.take().unwrap().write_all("first é\nsecond\nthird".as_bytes()).unwrap();
+        let o = child.wait_with_output().expect("wait");
+        let want = "true false\nOk(Some(\"first é\"))\nOk(\"second\\nthird\")\nOk(None)\n";
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want);
     }
 }

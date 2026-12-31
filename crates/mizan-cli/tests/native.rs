@@ -152,9 +152,9 @@ fn strip_warnings(stderr: &str) -> String {
     out
 }
 
-/// On Windows the C backend has tasks, networking and OS capabilities but no
-/// standard input or Unix sockets (docs/platforms.md): a program without those builds and behaves as under `mizan run`, one that needs them is refused
-/// with one diagnostic when it is built.
+/// On Windows the C backend has tasks, networking and OS capabilities but no Unix sockets
+/// (docs/platforms.md): a program without them builds and behaves as under `mizan run`, one that
+/// needs them is refused with one diagnostic when it is built.
 #[test]
 fn windows_native_builds() {
     if !cfg!(windows) || Command::new("cc").arg("--version").output().is_err() {

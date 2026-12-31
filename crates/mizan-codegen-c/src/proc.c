@@ -486,7 +486,9 @@ static int mz_child_start(V spec, int from, MzProc *p, const char **custom) {
 #else
 /* A program's standard handles are pipes, which `WSAPoll` cannot wait for, and this program's
  * ends are sockets like every stream: a thread carries the bytes between the two. */
-typedef struct { HANDLE pipe; int sock, input; } MzPump;
+/* `own`: this program's standard input, which may be a file or `NUL`, where nothing read is the
+ * end; in a pipe it is a write of nothing. */
+typedef struct { HANDLE pipe; int sock, input, own; } MzPump;
 static DWORD WINAPI mz_pump(LPVOID arg) {
     MzPump *m = arg;
     char *buf = malloc(65536);
@@ -499,7 +501,7 @@ static DWORD WINAPI mz_pump(LPVOID arg) {
                 if (!WriteFile(m->pipe, buf + done, (DWORD)got - done, &n, NULL)) break;
             if (done < (DWORD)got) break;
         } else {
-            if (!ReadFile(m->pipe, buf, 65536, &k, NULL)) break;
+            if (!ReadFile(m->pipe, buf, 65536, &k, NULL) || (!k && m->own)) break;
             for (ssize_t sent; done < k; done += (DWORD)sent)
                 if ((sent = mz_sys_send(m->sock, buf + done, k - done, 0)) <= 0) break;
             if (done < k) break;
@@ -511,12 +513,62 @@ static DWORD WINAPI mz_pump(LPVOID arg) {
     free(m);
     return 0;
 }
+/* The empty input or the output that goes nowhere, and one of this program's own streams. */
+static HANDLE mz_win_nul(void) {
+    HANDLE h = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+static HANDLE mz_win_own(DWORD which) {
+    HANDLE h = GetStdHandle(which), copy = NULL;
+    if (h && h != INVALID_HANDLE_VALUE && DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) return copy;
+    return mz_win_nul();
+}
+/* Standard input of this program as a socket, for `sys.stdin` (os.c): the thread that reads it
+ * is started at the first use, so a program that reads none leaves it to the programs it starts.
+ * Text of a console is read as UTF-16, which holds every character. -1 with `errno` on failure. */
+static DWORD WINAPI mz_console_pump(LPVOID arg) {
+    MzPump *m = arg;
+    wchar_t w[4097];
+    char buf[4097 * 3];
+    DWORD k, held = 0;
+    while (ReadConsoleW(m->pipe, w + held, 4096, &k, NULL) && k) {
+        k += held;
+        if (w[0] == 26) break; /* Ctrl-Z at the start of a line ends the input */
+        held = w[k - 1] >= 0xD800 && w[k - 1] < 0xDC00; /* half a character */
+        int n = WideCharToMultiByte(CP_UTF8, 0, w, (int)(k - held), buf, sizeof buf, NULL, NULL), sent = 0;
+        for (int s; sent < n && (s = (int)mz_sys_send(m->sock, buf + sent, (size_t)(n - sent), 0)) > 0;) sent += s;
+        if (sent < n) break;
+        if (held) w[0] = w[k - 1];
+    }
+    CloseHandle(m->pipe);
+    mz_sys_close(m->sock);
+    free(m);
+    return 0;
+}
+static int mz_win_stdin(void) {
+    static int in = -1;
+    if (in >= 0) return in;
+    int fd[2];
+    if (mz_sys_socketpair(fd)) return -1;
+    MzPump *m = mz_galloc(sizeof *m);
+    *m = (MzPump){mz_win_own(STD_INPUT_HANDLE), fd[0], 0, 1};
+    DWORD mode;
+    HANDLE t = CreateThread(NULL, 1 << 17, GetConsoleMode(m->pipe, &mode) ? mz_console_pump : mz_pump, m, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!t) {
+        errno = MZ_W32 + (int)GetLastError();
+        CloseHandle(m->pipe); mz_sys_close(fd[0]); mz_sys_close(fd[1]); free(m);
+        return -1;
+    }
+    CloseHandle(t);
+    mz_nonblocking(fd[1], 1);
+    return in = fd[1];
+}
 /* A pipe for the program, `*theirs`, carried to or from `sock`, which the thread then owns. */
 static int mz_carry(int input, int sock, HANDLE *theirs) {
     HANDLE r, w;
     if (!CreatePipe(&r, &w, NULL, 0)) { DWORD e = GetLastError(); mz_sys_close(sock); return MZ_W32 + (int)e; }
     MzPump *m = mz_galloc(sizeof *m);
-    *m = (MzPump){input ? w : r, sock, input};
+    *m = (MzPump){input ? w : r, sock, input, 0};
     *theirs = input ? r : w;
     HANDLE t = CreateThread(NULL, 1 << 16, mz_pump, m, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!t) { DWORD e = GetLastError(); CloseHandle(r); CloseHandle(w); mz_sys_close(sock); free(m); return MZ_W32 + (int)e; }
@@ -533,17 +585,6 @@ static int mz_carried(int input, HANDLE *theirs, int *ours) {
     mz_nonblocking(*ours, 1);
     return 0;
 }
-/* The empty input or the output that goes nowhere, and one of this program's own streams. */
-static HANDLE mz_win_nul(void) {
-    HANDLE h = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    return h == INVALID_HANDLE_VALUE ? NULL : h;
-}
-static HANDLE mz_win_own(DWORD which) {
-    HANDLE h = GetStdHandle(which), copy = NULL;
-    if (h && h != INVALID_HANDLE_VALUE && DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) return copy;
-    return mz_win_nul();
-}
-
 static int mz_is_batch(const char *p) {
     size_t n = strlen(p);
     while (n && (p[n - 1] == ' ' || p[n - 1] == '.')) n--; /* Windows drops these */
