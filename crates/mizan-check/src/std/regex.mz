@@ -171,6 +171,10 @@ fn rx_escape(inout p: RxP) -> Result[RxNode, RegexError] {
   if c == 100 or c == 68 { return Ok(RxSet(ranges: rx_digit(), negated: c == 68)) }
   if c == 119 or c == 87 { return Ok(RxSet(ranges: rx_word(), negated: c == 87)) }
   if c == 115 or c == 83 { return Ok(RxSet(ranges: rx_space(), negated: c == 83)) }
+  if c == 112 or c == 80 {
+    let ranges = rx_property(inout p)?
+    return Ok(RxSet(ranges: ranges, negated: c == 80))
+  }
   if c == 98 or c == 66 { return Ok(RxWordEdge(negated: c == 66)) }
   if c == 110 { return Ok(RxLit(c: 10)) }
   if c == 116 { return Ok(RxLit(c: 9)) }
@@ -179,6 +183,82 @@ fn rx_escape(inout p: RxP) -> Result[RxNode, RegexError] {
     return Err(RegexError(message: "unsupported escape `\\" + c.to_char() + "`", offset: p.pos - 2))
   }
   Ok(RxLit(c: c))
+}
+
+// The sorted ranges that hold the same characters as `ranges`, none touching another.
+fn rx_merged(ranges: List[(Int, Int)]) -> List[(Int, Int)] {
+  var out: List[(Int, Int)] = []
+  for r in ranges.sorted() {
+    if not out.is_empty() and r.0 <= out[out.len() - 1].1 + 1 {
+      let last = out[out.len() - 1]
+      if r.1 > last.1 { out[out.len() - 1] = (last.0, r.1) }
+    } else {
+      out.push(r)
+    }
+  }
+  out
+}
+
+fn rx_unpack(packed: String) -> List[(Int, Int)] {
+  var out: List[(Int, Int)] = []
+  var value = 0
+  var gap = -1
+  var end = 0
+  for d in Bytes.from_text(packed) {
+    if d < 93 {
+      value = value * 32 + d - 48
+      continue
+    }
+    value = value * 32 + d - 93
+    if gap < 0 {
+      gap = value
+    } else {
+      out.push((end + gap, end + gap + value))
+      end += gap + value + 1
+      gap = -1
+    }
+    value = 0
+  }
+  out
+}
+
+// The characters of the class after `\p`: one letter, or a name in braces.
+fn rx_property(inout p: RxP) -> Result[List[(Int, Int)], RegexError] {
+  let at = p.pos - 2
+  var codes: List[Int] = []
+  if rx_peek(p) == 123 {
+    p.pos += 1
+    while rx_peek(p) != 125 and rx_peek(p) != -1 {
+      codes.push(rx_peek(p))
+      p.pos += 1
+    }
+    if rx_peek(p) != 125 { return Err(rx_err(p, message: "missing `}` after `\\p{`")) }
+    p.pos += 1
+  } else if rx_peek(p) != -1 {
+    codes.push(rx_peek(p))
+    p.pos += 1
+  }
+  let name = String.from_codes(codes)
+  // A letter of a general category stands for all that begin with it.
+  let parts = match name {
+    "L" => ["Lu", "Ll", "Lt", "Lm", "Lo"]
+    "M" => ["Mn", "Mc", "Me"]
+    "N" => ["Nd", "Nl", "No"]
+    "P" => ["Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po"]
+    "S" => ["Sm", "Sc", "Sk", "So"]
+    "Z" => ["Zs", "Zl", "Zp"]
+    "C" => ["Cc", "Cf", "Cs", "Co"]
+    _ => [name]
+  }
+  var out: List[(Int, Int)] = []
+  for part in parts {
+    let table = rx_table(part)
+    if table == "" {
+      return Err(RegexError(message: "unknown Unicode class `${name}`", offset: at))
+    }
+    out.append(rx_unpack(table))
+  }
+  Ok(rx_merged(out))
 }
 
 fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
@@ -195,7 +275,7 @@ fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
     let c = rx_peek(p)
     if c == 93 and not first {
       p.pos += 1
-      return Ok(RxSet(ranges: ranges, negated: negated))
+      return Ok(RxSet(ranges: rx_merged(ranges), negated: negated))
     }
     first = false
     p.pos += 1
@@ -367,11 +447,22 @@ fn rx_literals(node: RxNode, inout l: RxLiterals) {
   }
 }
 
+// The ranges of a long list are sorted and apart from each other (`rx_merged`); the short
+// ones of `\d`, `\w` and `\s` may be joined unsorted.
 fn rx_class_has(ranges: List[(Int, Int)], c: Int) -> Bool {
-  for r in ranges {
-    if c >= r.0 and c <= r.1 { return true }
+  if ranges.len() <= 16 {
+    for r in ranges {
+      if c >= r.0 and c <= r.1 { return true }
+    }
+    return false
   }
-  false
+  var lo = 0
+  var hi = ranges.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if ranges[mid].1 < c { lo = mid + 1 } else { hi = mid }
+  }
+  lo < ranges.len() and ranges[lo].0 <= c
 }
 
 // The characters of `\w`: what `\b` tells apart from the rest.
@@ -1356,5 +1447,216 @@ impl Regex {
     }
     out.push(rx_piece(q.text, lo: last, hi: q.text.len()))
     out
+  }
+}
+
+// ---------------------------------------------------------------- tables (generated)
+// The ranges of a general category or a script, packed; empty for no such name.
+fn rx_table(name: String) -> String {
+  match name {
+    "Adlam" => "3J8]2hafa^"
+    "Ahom" => "25H]w_kas"
+    "Anatolian_Hieroglyphs" => "2A0]Bc"
+    "Arabic" => "1@]a^b^j^_^|^fhv^3h^1^2m1l7m1^b2g^y1LBm?j_4l1]l3ma^4c3K`{2`bee1^b1GH]`^w^^^]_]^f^`^]^]c]a]^]^]^_^^^]_]^]^]^]^]^^^]_`^c^`^`^]^f^mb_^a^m1q^"
+    "Armenian" => "19n1b_1n__1M<`a"
+    "Avestan" => "22H]1r`c"
+    "Balinese" => "6H]2i^1n"
+    "Bamum" => "19E]2t1@8eAu"
+    "Bassa_Vah" => "2JFmz_b"
+    "Batak" => "6N]1pe`"
+    "Bengali" => "2<]`^d_^_r^c^]``_e_^_`e]a^^a_u"
+    "Beria_Erfe" => "2KE]u_u"
+    "Bhaiksuki" => "270]e^1i^jgy"
+    "Bopomofo" => "Gg^;@v1g3m|"
+    "Brahmi" => "240]2ja1`f]"
+    "Braille" => ":0]7|"
+    "Buginese" => "6@]x_^"
+    "Buhid" => "5J]p"
+    "Canadian_Aboriginal" => "50]C|Am2b20=wl"
+    "Carian" => "20E]1m"
+    "Caucasian_Albanian" => "219m1ph]"
+    "Cc" => "]|2|1]"
+    "Cf" => "5j]1:obs]6]]1n]<]^2m]3Ih]1Oyawa1na^f1GDl]7v_46^]l]8K_l123]`56ldH;Dc]{2|"
+    "Chakma" => "248]1q^n"
+    "Cham" => "1:@]1sfj_f_`"
+    "Cherokee" => "4M]2r_b15Ko2l"
+    "Chorasmian" => "23Mmx"
+    "Co" => "1H0]67|L1H]1OOz_1OOz"
+    "Common" => "]2]wbw1k^k^at]|]>^1cba_p3q]f]c]^]Cz]c]k]`]1]]4y]@a]4^^16v]<r`9_]1?l_2d^6h^^]16j]j]d`^b^__]Hbh_2s^g`g^kn1^1{1b^__b^w^m1f_aDvsgrL|8]Cp_4f@]2z<oq^]^ulda`2x^`]2w^4pl1]1bf]1m1||2m1l]2u5d6>]1|F8]1^3c_5bf7q]5]]<h]k^D>o^6mfs1_^o^`4p]^|wbwgg]1j^2]c^cga8__a1i`e2mi1p1i7aw1>=a`3Jy7y`=pcslm2|3p1y7rg1c_1z`me^dza1y6rpipi2sfu4d2q^2c^^_]_^_`^h^]^c^2]^`_d^c^x^`^a^]`c^:p_9`_1n53n2`2i1yF_1ha3`ik_k^k^1ag5j1uv^^j1haed^kb4wNu`m`i`6vcha]lha1tefc1dez_ha^ke1d:tej_i`g`1u^]al_hafd4o^3cH10c]{2|"
+    "Coptic" => "O_j:4m3pbc"
+    "Cs" => "1F0]1O|"
+    "Cuneiform" => "280]Lv3c3k^ah6`"
+    "Cypriot" => "220]b_]^1h^^`]_]"
+    "Cypro_Minoan" => "2;Lm3_"
+    "Cyrillic" => "10]4a_5e5Jmg5]]2i]43d|N2]2|ELk^1H@]1z1^]"
+    "Deseret" => "210]2l"
+    "Devanagari" => "28]2mak_v17K]|L@]f"
+    "Dives_Akuru" => "268]c_]_d^^^z^^_hff"
+    "Dogra" => "260]1x"
+    "Duployan" => "3?0]3gbi`edf_`"
+    "Egyptian_Hieroglyphs" => "2<0]12rg3Lw"
+    "Elbasan" => "218]1d"
+    "Elymaic" => "23O]s"
+    "Ethiopic" => "4@]2e^`_c^]^`_1e^`_1]^`_c^]^`_k^1u^`_2__|`v6?csfc^c^c^c^c^c^c^cO9_b_b_bfc^c2?5nc^`^^^k"
+    "Garay" => "23:]1b`ye^"
+    "Georgian" => "45]1b^]b]_1g^`2Lm1g__42]1b^]b]"
+    "Glagolitic" => ";0]2|3<M]c^m_c^^^a"
+    "Gothic" => "20Imw"
+    "Grantha" => "24H]`^d_^_r^c^^^a_e_^___]c]bc_c`a"
+    "Greek" => "Km`^__`^]a]^]^_^]^p^1{kl69ca1oaaa2q]:]r_b_1b_b_d^]^]^]^{_1q^k^j_b^o__^e9d]12A{]E>w2kn]1D2|2b"
+    "Gujarati" => "2D^_^e^_^r^c^^^a_f^_^__]l`_hdc"
+    "Gunjala_Gondi" => "27;]b^^^1a^^^bdf"
+    "Gurmukhi" => "2@^_^ba^_r^c^^^^^^_]^aa^__`]d`^]dm"
+    "Gurung_Khema" => "2H8]1v"
+    "Han" => ";D]v^2ui6r1l]^]vek`Na6=|2]D?|F8];j_3fM8e^ic140f19F|1]48z_5Dj_79mlCj2=_@z1?_4Jgb89f"
+    "Hangul" => "48]7|7Ak^8^2z3n{2^{MG^yD`:M`isa1m9Ma{`b_b_b__"
+    "Hanifi_Rohingya" => "238]1def"
+    "Hanunoo" => "5I]q"
+    "Hatran" => "227]o^^ba"
+    "Hebrew" => "1<n1sewab1M9ev^a^]^^^^^f"
+    "Hiragana" => "<2^2rc_2OK^8{o]z_@5j]"
+    "Imperial_Aramaic" => "222]r^e"
+    "Inherited" => "H]3l8r^>agw]G]`4:x1j_h?a_^i^ca]c]`^6c1|@i^6_1]3Iv`3h^1C;blmjNl]7_]42w]1>Na1j_sA]_nd_c{`H;Jo7l"
+    "Inscriptional_Pahlavi" => "22K]obd"
+    "Inscriptional_Parthian" => "22J]r_d"
+    "Javanese" => "1:<]2j_fa^"
+    "Kaithi" => "244]2_g]"
+    "Kannada" => "34]i^_^s^f^a_e^_^`d^b_^`_f^_"
+    "Katakana" => "<5^2v__7ml6m1k^2t1C0kf^1i1<2o`^c^^^]8|_1o]k`"
+    "Kawi" => "27H]m^1e`y"
+    "Kayah_Li" => "1:8]1j^]"
+    "Kharoshthi" => "22@]`^^bd^_^y__afde"
+    "Khitan_Small_Script" => "2KOa]6Hx>r1f]"
+    "Khmer" => "5L]2z_fcf?c|"
+    "Khojki" => "24@]n^1k"
+    "Khudawadi" => "24Em1wbf"
+    "Kirat_Rai" => "2K:]1v"
+    "Lao" => "3D^^^]^a^t^]^s_a^]^c^f_`"
+    "Latin" => "2^vcv1l]l]bs^{^>]1da6@x1bc1mb`bi^2b2^7|;n]j]mi4j^c]x]n1e2Ft|NE_3b`2nqkIm1g^e^`CLsc10wvcv21bb^1f^e1EJb{cb"
+    "Lepcha" => "70]1t`k`_"
+    "Limbu" => "68]{^haha]`h"
+    "Linear_A" => "21@]9sfrgd"
+    "Linear_B" => "200]h^v^o^^^k_j1_3w"
+    "Lisu" => "196m1lNEm]"
+    "Ll" => "3^v1w]1ft^d^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^^^]^]^]^]^]^]^]^^^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]_]^]^__]^]_]`^a]_]`__]_]^]^]_]^^^]_]`]^]_^__c]_]_]^]^]^]^]^]^]^]^^^]^]^]^]^]^]^]^]^^_]^]`]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^c_]_^^]a]^]^]^]^2a_v6^]^]`]`_o]x1_^^`_^]^]^]^]^]^]^]^]^]^]^]^a^]_]_^1p1l^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]f]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]_]^]^]^]^]^]^^^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]1m1e2Jd1g__Gub24_e^]3r1h1|i^1^3c]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^e^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^eebgdedebgdedej_dededea^^c]`_^^e`_^edg_^^8o]`^`]x]a]a]_^e`a]1r]2Eh1l^]`^^]^]^]a]^^^bb]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^^d]^]a]i1b^]b]N8p]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]p]^]^]^]^]^]^]^]^]^]^]^]^]^]4d]^]^]^]^]^]^_^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^d^]^]_]^]^]^]^]a]^]_]^_^]^]^]^]^]^]^]^]^]^]b]b]^]^]^]^]^]^]^]a]^]_]^]^]^]^]^]^]^]w]`]Ir1gbed2lCJ]cia11fv16j1d4e1`4xg^k^c^^1H`1o3zr2Iw|E<]|1xuI:cvwc^nwvw`^]^c^gwvwvwvwvwvwvwvwvwxyu^bwu^bwu^bwu^bwu^b^]1Iqf^pcb2?t1^"
+    "Lm" => "Emnahkad]^]4b]b]>{]7c]5a^8j^a]|]f]`]5]]5d]16q]3|]Ar]1Fw]3h]C`]>mb5k1{j]1_1aEn]j]mi2N|^7n]5|]>r]1hab]3^^2z_KHs]17_b8k]3o]y^3ve2m]t]3e``^>r]s]4f]3i]r^3d`f]E0c]1j^1O]b^1f^e1<p]1]]:r]3Hp]C;c`?y_1e^Aci2]^^]k^?Oy`^c^^<1n1z6fcMj]@p]Bh]"
+    "Lo" => "5g]l]8]]a`6m^Iwwa`1j|^f1`^^3_^]u^g__]m]^zz2uh]u1]rr1gudgbt^cm1e1x1r`]o]dfmkad_^_r^c^]```]m]j^^_k^g]eba^_r^c^^^^^^|`^]p_me^_^r^c^^^a`]o]l^t]hd_^_r^c^^^a`]{^^_l]n]^b`_^``^^]^^`^`_`hs]1qd^_^s^l`]w_^^_^{]ad^_^s^f^a`]{_^^l^ne^_^1e_]m]b_e_ubbn`t^e^]_c1w1l^^ib1x^^]^a^t^]^f^^f]_at`1]]1|d^1`xa3p1gq]mba``]`^d_aii]3n:e^`_c^]^`_1e^`_1]^`_c^]^`_k^1u^`_2_1bl3nCh_m^vb2gcddnjoknki^_l1p1e]2`1_^1qda_1^^]b2bg{1nz_ah1hav1ssf1q5m1knd1szj^g1hw1`1f_gz3n`^b^^`]11w`2Ot1tusfc^c^c^c^c^c^c^cAd]1r]a2re]^2va]b1g^2zn|1ml@]6=|2]D@q^13s2`1de8halg^2_]1n2b5f]3d]`c^_^`^sz1pk1n1{b`]^^hxgsvyd1k1ja_ega^1et_^dql^b`]`1n^]`^_a_]^]u^`gd]kb_b_bfc^c4n1_z:M`isa1m88a;j_3f2`]^f^i^a^]^^^^^3h1^;go1|_1r1eh3qa^4c3ff^1i_{`b_b_b__1`h^v^o^^^k_j1_3w<by`1m1l|jp^dc1bgz_1`ad4]2j3_1de1p2y1pi9sfrgd4ub_]^1h^^`]_sgsf{2^o^^grgvcv1c1tc^2]]l`^_^y1gy`y1`d^xx1rgrgojn3k2e5t1`1c`^]9m1fc^m_^^1uyg]er1gn1kqxsi1q1v^_]j1i1]uw1`z]_]e1_`]i1lk`r]^]1`n^up^1|c^]^`^k^fd1k1cd_^_r^c^^^a`]o]ia{f^]_]^1b^]v]^]1i1qo`q_{1lq^^]5u1k1f`1a1lq]1x1gj]2dw1bc5v1h6pd_]_d^^^tl]^]2{d_1cm]^]y]g1dd]r]h1jp]o2e6d1]|e^1an]1nz3mc^^^1br]vb^^^|k]t1e^^8aol]^i^1^3y]2lLv7c6`2Bi3]l11lnbv3LwbBc6Evz1G_Aud{n2knzo1l1pqbo=p1d<r2gb]5l76r1f|3^3o8@j9_l]z__]k`e<h28a3gbi`edf8Cm]?r1i1^]:^zo1h?aw7bz_]6l{^_^^^c_af]7^c^`^^^k^6a19x`^w^^^]_]^f^`^]^]c]a]^]^]^_^^^]_]^]^]^]^]^^^]_`^c^`^`^]^f^mb_^a^m4:a19F|1]48z_5Dj_79mlCj2=_@z1?_4Jgb89f"
+    "Lt" => ">b]_]_]1c]7<rdededi]l]1l]"
+    "Lu" => "2^v3bs^c1^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]_]^]^]^]^]^]^]^]_]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^^^]^]`^^]^^^__`^^^_`^^^^]^]^^^]_]^^^_^]^^`]d]_]_]_]^]^]^]^]^]^]^]_]^]^]^]^]^]^]^]^]_]_]^_^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]d^^^_]^`^]^]^]^]9^]^]`]e]c]^_^]^^^m^e1`]__`]^]^]^]^]^]^]^]^]^]^]^]b]_]^^_1o1m]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]f]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^^^]^]^]^]^]^]_]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]_1b2Jf1b^]b]Fo2r24p]c1g__:]]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]f]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]fdebgdedebh]^]^]^]ed2e`i`i`iah`8c]a]`____]`ac]^]^]^`_`g^b]1z]2Cy1l1m]^__]^]^]^`^]_]e_^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]e]^]a]N:j]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]p]^]^]^]^]^]^]^]^]^]^]^]^]^]4d]^]^]^]^]^]^]`]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]^]g]^]^^^]^]^]^]a]^]_]^]`]^]^]^]^]^]^]^]^]^]^a^a^]^]^]^]^]^]^]^`^]^^^]^]^]^]^]^]^]^]u]EIhv16b1d4e1`4yg^k^c^^1Gg1o4zr2Iw|E<]|2]uI:dvwvwvw]^^_]_^_`^dwvw^^`_d^cx^^`^a^]`cxvwvwvwvwvwv{u1^u1^u1^u1^u1^]49r1^"
+    "Lycian" => "20D]y"
+    "Lydian" => "229]vb]"
+    "Mahajani" => "24:m1c"
+    "Makasar" => "27G]u"
+    "Malayalam" => "38]i^_^1o^_^bal_v"
+    "Mandaic" => "22]x_]"
+    "Manichaean" => "22F]1cah"
+    "Marchen" => "273m|_r^j"
+    "Masaram_Gondi" => "278]c^^^1h`]^^^eef"
+    "Mc" => "28`]1t]__e`^^1o^1w_c^_^g]1h]1w_2_]1w_e]^^1r^1w]^]c^_^g]3c^^^`_^_g]1f_1z`1z^1w]^a_^^^f^y]k^1w_b_^_g]1g^2h_cdo^:g^1|]5h^a]c]_^v^g__cr^_b_]g_1Cu]{]4^]dd^^:w`__a^^b7]^1w]^]f]^^eb4n]1m]b]^a^^1z]{]a^_]1y]__^]`^1mde^5h]r]4Is^MOp^_]2u^1ol4k^1l]1m^a^__3k^_^u]1j]^]3j]_^b]7j^^^^^^]I0p]^]3|]1j_a^3p]u^1x]1m_f^j]2z_`^^]5g_|^1w^^`_^__f]g^2q_d]_]^`^^^]3b_e^`]3g_c]^`_]7j_c`_]3n_e^^]3j]^^c]3d]^^a]8b_f]7tb^^a]_]^]4k_e`a]2q]z^1{]6f]`]^]6d]k]3g]d]_]6raa^^]:{^i]1m^e^^]@?e_3Aa1s3e^H;p^cb"
+    "Me" => "14e^5Aq]1@{`^_11<h_"
+    "Medefaidrin" => "2KB]2w"
+    "Meetei_Mayek" => "1:G]s6f1j_f"
+    "Mende_Kikakui" => "3J0]6a_l"
+    "Meroitic_Cursive" => "22=]tap_1j"
+    "Meroitic_Hieroglyphs" => "22<]|"
+    "Miao" => "2KH]2ga1udm"
+    "Mn" => "H]3l8pa8f1i^]^^^^^]2eg1mqm]3bc_b_^^`1`]{w2xg1wef]u`^e^_^a1h_1xe1gt^|1t]^]ada]`cg^z]1w]a`e]q^w]_^1v]a^a^__`]{^`]h^1v]aa^^a]q^sb^]1w]_]^`e]d^h^{]1z]i]1o]`]1t]^_b_^`d^h^z]1w]_]c]b^q^y^1v^a`e]q^z]2e]d_^]2w]_cid3_]_ehc2f^x]^]^]1tj^a^^bg^1`f]3c`^b^^_^v^a_m`j]_^c]l]E|_Mo_z^{^{^2]^^ce]_gf]1j_^]3r^1_]3s_a^f]c_6x^_]1w]^c^]^]_dcf_]1mj^{_hq`1m]^a^]b]1eei^1]`_^^_1u]^^`]^_1wd_^4u_^i^ca]c]`^6c1|Fmia]`h2O{_4j]3]|Ag`3h^M>q]af1]^2m^8m]`]a]v^b]4t^wnj]1cdvg1k_1m]_`_^1d]2`b_^_^i]e]1l]1p]^__^b^^]1g^e]7k]_]a]CIm]G^lmlNj]7_]4ra1Dc_^^b`1e_a]5b^Az`2^a9z^2jb2cg1n`3x]1sk1f]_^g_1n`_^d]1z_1aa^d1{]i^1qeg`_]2|__]^^c]_]4z]`dr^1v^`]1bc`a2cbj]^]^]k^2rd__^]t]2qb^]a^^^7k`c^^^x^2rd_]^^3g]^]_b^]3b]^]_`^a8`e^^8]^^]a]4m`_^a]1]f1eb_`e]fb__1ki^^6c]^_^]6fc^b^]2or_c^^^^3wb`]^^^c^]2e^`]^]:x^h^1qab]^]t]57b]ck;6eh`_2>]a1xc10u]1|`2n]C5u^4C^1j_sA]_nd_c{`4q_1Mx1sa1ne]k]sa^k1:mc^m_c^^^a3a]5]c;t]1z`?y`7{^7p]_]d^b]>wc3jcH5Mr7l"
+    "Modi" => "25@]2ahf"
+    "Mongolian" => "60]^_]^pc2ud1g1O=ri"
+    "Mro" => "2JB]{^fa^"
+    "Multani" => "24D]c^]^`^k^g"
+    "Myanmar" => "40]4|16:]{3^|K2mp"
+    "Nabataean" => "224]{ee"
+    "Nag_Mundari" => "3I6m1f"
+    "Nandinagari" => "26=]d_1j_g"
+    "Nd" => "1mf1Acf4cf6cf<yf3sf3sf3sf3sf3sf3sf3sf3sf3sf3]f3sf2cf8sf2cf1Jcf1cf9if4]f5cfcf5sf2sf4cfcf12>cfEcf1cf6cfsf2sf<sfDHsf1<cf24cfcfHyf4]f1yf4mf8sf:sf3sf;sf3cfcp2if=cf3cfDsf2sf7sf2cf1sf;cf@>sf29cf2sf4cf@sfGKsf2Fq1n2:]f=cf?sf7tfJrf4Dsf"
+    "New_Tai_Lue" => "6<]1havcg`^"
+    "Newa" => "250]2x^a"
+    "Nko" => "1N]1w__"
+    "Nl" => "5Gk_2Cl1__`3C{]vek_MEhfFBm1q>i]e]4ca81g3kBLb_"
+    "No" => "5o^b]__29rb;ub3u_4bc6vcne=nf11rp13pf?]]1Dr]`bcf6cl1f]Fs1x2krCsz1;f]14q`4gf{d^k1]f1dkM;mbF6n1i2^`n^:rw1a`19qdvc1de2hasb5]^_l_1j2]e1q^{_2ha3edud1fc:gb;]{4{f1g`3mc4cp;xp1:b^=keKdoJpqBLccH{sI1fpip3iu5:keM^1w^_^`2i1i^kN_i"
+    "Nushu" => "2KO^]@<k<h"
+    "Nyiakeng_Puachue_Hmong" => "3H8]1i`j_fa^"
+    "Ogham" => "5D]y"
+    "Ol_Chiki" => "72m1l"
+    "Ol_Onal" => "3I>m1ga]"
+    "Old_Hungarian" => "234]1oj1odb"
+    "Old_Italic" => "20H]1`f_"
+    "Old_North_Arabian" => "22D]|"
+    "Old_Permic" => "20Jm1g"
+    "Old_Persian" => "20M]1`aj"
+    "Old_Sogdian" => "23H]1d"
+    "Old_South_Arabian" => "22C]|"
+    "Old_Turkic" => "230]2e"
+    "Old_Uyghur" => "23Kmv"
+    "Oriya" => "2H^_^d_^_r^c^^^a_e_^__d_a^^a_n"
+    "Osage" => "215m1`a1`"
+    "Osmanya" => "214]z_f"
+    "Pahawh_Hmong" => "2JH]2bgf^c^qbo"
+    "Palmyrene" => "223]|"
+    "Pau_Cin_Hau" => "26F]1u"
+    "Pc" => "2|]7N|^p]1G>{^u_7l]"
+    "Pd" => "1j]1:y]1p]3B^]10b]20fb3@^]_]|^a]y]={]p]3l]1C<m^1b]g]5f]3C]]9{]"
+    "Pe" => "1f]1p]|]3Ez]^]1J{]2=f]1t]l]Cw]^]{]11{]^]^]^]^]^]^]2m]1]]^]^]^]^]<q]^]^]^]^]^]^]^]^]^]^]2]]^]1^]11b]^]^]^]1i]^]^]^]=i]^]^]^]^]`]^]^]^]_^1C8{]6v]z]^]^]^]^]^]^]^]`]n]^]^]5g]1p]|]_]_]"
+    "Pf" => "5x]7Jz]`]y]3>e]^]a]_]l]`]"
+    "Phags_Pa" => "1:2]1t"
+    "Phoenician" => "228]x`]"
+    "Pi" => "5h]7Ki]_^_]v]3>e]^]a]_]l]`]"
+    "Po" => "1^_^__]^]^^g^`^x]2a]b]k^d]E{]e]>ob1f]1s]_]_]1i^q^^^j]^_2g`3c]1hj7f_1sk|]8b^g]4i]3u]3v]<c]i];l]2w]g^5ek^]3m]2gaa^3lb5h]CaeHb]3y_2d^4z_^_1bb^`9v^6u^4]c^b5]^gcy_3y`1xa1{^2]dh]J_^edee_`__`g^]^f34w`^^3m]4l^a__]_e^^^]_^ga^f_`^]^i__=i_1v]5z]M0_^8j_3`]g]3pb;y`2s^1e_^]1n^1l]3^im^3y`3{^m^7v]DAac_]s]q^_``_^`d_c]^^4r_^__]^]^^g^`^x]1a]_^<w_Dy]1m]<{]Gd]6d]|]8me1c]3mc2_c2v`Ip]4aa1i`5zc3j^^`3{`1m^2l`a]j]^_2ub3h]9g^^^3oag^^]3e]7ws3f_yi2i]4__7y]8e_4x]2yd2p_^a2zf6t]2|a1g^Db^2gi5l]13ma2Ky^>Cx^4b]2^ae]Ae_9d`:d]C5y]7?da2Kp]J{^"
+    "Ps" => "1e]1o]|]3E{]^]1J{]2;{]`]1c]1t]l]Cw]^]{]11{]^]^]^]^]^]^]2m]1]]^]^]^]^]<q]^]^]^]^]^]^]^]^]^]^]2]]^]1^]11b]^]^]^]v]o]^]^]^]=i]^]^]^]^]`]^]^]^]_]1C9^]6t]z]^]^]^]^]^]^]^]`]n]^]^]5g]1o]|]`]_]"
+    "Psalter_Pahlavi" => "22L]nd`ic"
+    "Rejang" => "1:9m1`h]"
+    "Runic" => "5E]2g`g"
+    "Samaritan" => "20]1j_k"
+    "Saurashtra" => "1:4]2beh"
+    "Sc" => "1a]3z`17f]3x]?o^?o^d]7r]8d]Bb]2<x]26a1^11Ks]E>`]3i]4w]6x^`^7Os`1@H{]2=m]"
+    "Sharada" => "24<]2|2<]d"
+    "Shavian" => "212m1l"
+    "Siddham" => "25<]1r_1b"
+    "Sidetic" => "22:]v"
+    "SignWriting" => "3F0]Dhla^k"
+    "Sinhala" => "3<^_^n`t^e^]_c`]ab^]^dcf__20Oip"
+    "Sk" => "2{]^]2d]c]a]`]@f`ijbc^]^m3r]k^18_]5Iq]^_h_j_j_j^44y^MC`sf^3d^Nm]k^D2cmKx]^]5_]1M0ta"
+    "Sm" => "1h]m_1z]^]1j]a]1b]|]G{]@l_6Ax]j]1d_j_4h]1dac]2aab^a]_]_]d]|^_]^]|8h1]^2w]{u1eb>r]f]1sd3l]:ma_{gl8]4_s1{a|_8^1mq_b1CNy]Iu]^_5a]m_1z]^]4`]c`3=^^1@;]]1Nm]v]|]v]|]v]|]v]|]v]5Ii^2>{e"
+    "So" => "5c]_]a]^]Nn]8g^3|^6k]g]p^7t]@`];r]4_b^]4a]6l]1f]<d_l]^__bq]^]^]4bd^b^^b`6b^GmfFp]Fo]4z1^;^ffe1<`^^`^^g]^^cb^]^]^]a]h^k]^^^]1w^fa_`^^^^^c^{_^^]^{8idap_c_2m^zv1dc2dsg2n2js5s^e^1re3k^7t1i1h2]7|@]1lr^c1c_4f7bb;b^1kv^2ui6rwla]j^i]r^c^:m^af1]1bf]m{hze]l|g1cl9|6>]1|EDm1sK^`g^^]Az_D:fl;jl2]^1sd1j_?a]`]a^j^9ve1vm__^i`]1l1i1Cw^Bl]10ed23c]24rdamBJg`b]D:s]3K`7lg_`=pcsll3]3p1y7rg1c_1xb_s^dza1yr2^`]5w2s15f?|1t`1od^j^^1Fe]2Jy]4^]Fn1ha3`ik_k^k^1at5]1uyj1haed^kb4w7wbFu`m`i`6vcha]lha1tefc1dez_ha^1{:tej_i`g`1u^]al_hafd4o^2xg]"
+    "Sogdian" => "23Im1f"
+    "Sora_Sompeng" => "246mudf"
+    "Soyombo" => "26Bm2o"
+    "Sundanese" => "6L]1|8]d"
+    "Sunuwar" => "26N]1^kf"
+    "Syloti_Nagri" => "1:0]1i"
+    "Syriac" => "1H]j^1x__8mg"
+    "Tagalog" => "5H]rf]"
+    "Tagbanwa" => "5K]i^_^^"
+    "Tai_Le" => "6:mz_a"
+    "Tai_Tham" => "6A]1{^y_gcfcj"
+    "Tai_Viet" => "1:D]2_ua"
+    "Tai_Yo" => "3IF]{^re^"
+    "Takri" => "25D]1vcf"
+    "Tamil" => "2L_^^b`_^``^^]^^`^`_`haa`_^`_]c]kq24Nb1nj]"
+    "Tangsa" => "2JCm2k^f"
+    "Tangut" => "2KO]]|6G|@]{3^3o"
+    "Telugu" => "30]i^_^s^l_e^_^`d^^_^^_`_fde"
+    "Thaana" => "1L]1n"
+    "Thai" => "3@^1vbx"
+    "Tibetan" => "3H]2d^1`a1c^1`^k^ca^"
+    "Tifinagh" => ";9m1td^k]"
+    "Tirhuta" => "254]2def"
+    "Todhri" => "21>]1p"
+    "Tolong_Siki" => "27=m1haf"
+    "Toto" => "3HDm{"
+    "Tulu_Tigalari" => "24L]f^]_]^1b^f^]_]^`^f^^e^"
+    "Ugaritic" => "20L]z^]"
+    "Vai" => "198]9h"
+    "Vithkuqi" => "21;mg^k^c^^^g^k^c^^"
+    "Wancho" => "3HF]1vb]"
+    "Warang_Citi" => "265]2oi]"
+    "Yezidi" => "23D]1f^__^"
+    "Yi" => "180]14i`1s"
+    "Zanabazar_Square" => "26@]2d"
+    "Zl" => "81e]"
+    "Zp" => "81f]"
+    "Zs" => "1]]3|]5>|]2;|g1a]1l]3M]]"
+    _ => ""
   }
 }

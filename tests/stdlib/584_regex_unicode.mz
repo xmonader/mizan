@@ -1,0 +1,28 @@
+// `\p{..}` of std.regex: general categories and scripts.
+//
+// expect-output: Héllo|Ωμέγα|ǅab
+// expect-output: 12|٣
+// expect-output: Ω μέγα
+// expect-output: Héllo | 12 ǅab ٣
+// expect-output: unknown Unicode class `Nope` at 0
+
+import std.regex.{Regex}
+
+fn re(pattern: String) -> Regex = Regex.compile(pattern).or(
+  Regex(pattern: pattern, prog: [], groups: 0),
+)
+
+fn main(sys: System) -> Unit {
+  let text = "Héllo Ωμέγα 12 ǅab ٣"
+  sys.out.print_line(re(r"\p{L}+").find_all(text).map(fn(m) => m.text).join("|"))
+  sys.out.print_line(re(r"\p{Nd}+").find_all(text).map(fn(m) => m.text).join("|"))
+  let parts = re(r"(\p{Lu})([\p{Ll}\p{M}]+) 1").captures(text).or([])
+  sys.out.print_line(
+    "${parts.get(1).map(fn(g) => g.or("")).or("")} ${parts.get(2).map(fn(g) => g.or("")).or("")}",
+  )
+  sys.out.print_line(re(r"\P{Greek}+").find_all(text).map(fn(m) => m.text).join("|"))
+  match Regex.compile(r"\p{Nope}") {
+    Ok(_) => sys.out.print_line("compiled")
+    Err(e) => sys.out.print_line("${e.message} at ${e.offset}")
+  }
+}
