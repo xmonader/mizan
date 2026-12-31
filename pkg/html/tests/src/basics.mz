@@ -1,7 +1,8 @@
-// Writing and selecting.
+// Writing, selecting and what the sanitiser keeps.
 module basics
 
 import html.parser.{parse, parse_fragment}
+import html.sanitize.{Policy, sanitize, sanitize_with}
 import html.dom.{HtmlDocument}
 
 fn found(doc: HtmlDocument, selector: String) -> String = match doc.select(selector) {
@@ -64,6 +65,51 @@ pub fn run(out: Out) -> Unit {
       want: want,
     )
   }
+  let kept = [
+    ("<p title=a onclick=x>a<script>b()</script>c", "<p title=\"a\">ac</p>"),
+    (
+      "<a href='https://e/?q=1&r=2' target=_blank>x</a>",
+      "<a href=\"https://e/?q=1&amp;r=2\" rel=\"noopener noreferrer nofollow\">x</a>",
+    ),
+    (
+      "<a href='mailto:a@b' rel=me>x</a>",
+      "<a href=\"mailto:a@b\" rel=\"noopener noreferrer nofollow\">x</a>",
+    ),
+    ("<a href=/a:b>x</a>", "<a href=\"/a:b\" rel=\"noopener noreferrer nofollow\">x</a>"),
+    ("<a href=ftp://e>x</a>", "<a>x</a>"),
+    ("<center><font size=7>big</font></center>", "big"),
+    ("<ul><li>a<li>b</ul>", "<ul><li>a</li><li>b</li></ul>"),
+    ("<table><tr><td>a</table>", "<table><tbody><tr><td>a</td></tr></tbody></table>"),
+    ("a < b & c > d", "a &lt; b &amp; c &gt; d"),
+    ("<pre>\n\nx</pre>", "<pre>\n\nx</pre>"),
+    ("<b>1<i>2</b>3</i>", "<b>1<i>2</i></b><i>3</i>"),
+    ("<p>x<br></br>", "<p>x<br><br></p>"),
+  ]
+  for (text, want) in kept {
+    check(out, failed: inout failed, what: text, got: sanitize(text), want: want)
+  }
+  var strict = Policy.default()
+  strict.elements = Map.from([("p", [])])
+  strict.schemes = []
+  strict.attributes = ["onclick", "style"]
+  check(
+    out,
+    failed: inout failed,
+    what: "a policy of its own",
+    got: sanitize_with("<p onclick=a style=b><a href=https://e>x</a></p><b>y</b>", policy: strict),
+    want: "<p>x</p>y",
+  )
+  // What a policy may not allow.
+  var loose = Policy.default()
+  loose.elements["script"] = []
+  loose.elements["svg"] = []
+  check(
+    out,
+    failed: inout failed,
+    what: "never",
+    got: sanitize_with("<script>a</script><svg>b</svg>c", policy: loose),
+    want: "c",
+  )
   let row = parse_fragment("<td>a<td>b", context: "tr")
   check(
     out,
@@ -72,5 +118,5 @@ pub fn run(out: Out) -> Unit {
     got: row.inner_html(row.root_element().or(0)),
     want: "<td>a</td><td>b</td>",
   )
-  out.print_line("writing and selecting: ${failed} failed")
+  out.print_line("writing, selecting, keeping: ${failed} failed")
 }

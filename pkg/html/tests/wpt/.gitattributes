@@ -1,0 +1,2 @@
+# The tests are bytes: no line endings are changed on checkout.
+*.dat -text

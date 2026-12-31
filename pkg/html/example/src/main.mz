@@ -1,7 +1,8 @@
-// The links of a page: `mizan pkg lock . && mizan run .`.
+// The links of a page, and a comment made safe: `mizan pkg lock . && mizan run .`.
 module main
 
 import html.parser.{parse}
+import html.sanitize.{sanitize}
 
 const PAGE: String = "<!doctype html><title>Links</title><ul><li><a href=https://example.org>one</a><li><a href=/two>two"
 
@@ -13,4 +14,5 @@ fn main(sys: System) -> Unit {
     }
     Err(e) => sys.out.print_line(e.message)
   }
+  sys.out.print_line(sanitize("<p onclick=steal()>Hello <b>you<script>steal()</script></p>"))
 }

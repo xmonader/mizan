@@ -5,7 +5,7 @@ the README.
 
 ## Unreleased
 
-- `pkg/html`: an HTML5 parser, CSS selectors and writing.
+- `pkg/html`: an HTML5 parser, CSS selectors, writing and an allow-list sanitiser.
 - A type that lacks a trait gives one error, with the reason down to the innermost type: "`List[T]`
   implements `Show` only when `T` does, and `Opaque` does not".
 - A static function can be called on a type with its arguments: `List[Int].decode(text)`,

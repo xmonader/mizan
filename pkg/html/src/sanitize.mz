@@ -1,0 +1,281 @@
+// Making HTML from strangers safe to put in a page: only what an allow list names comes out.
+//
+// The text is parsed as a browser would parse it as the content of a `div`, and written anew
+// from the tree: nothing of the input is copied as it stood. Text and attribute values are
+// escaped, so every `<` in the result starts a tag that the list allows. Comments, the doctype,
+// `svg`, `math` and everything in them are dropped. The result is parsed once more, and must
+// come out the same, so that a browser reads it as it was checked.
+//
+// The result is for the content of an element such as `div`, `article` or `td`; not for an
+// attribute, a `script` or `style`, or inside `svg`.
+module sanitize
+
+import parser.{parse_fragment}
+import dom.{HtmlDocument, HtmlKind, Namespace}
+import serialize.{escape_text, escape_attribute, VOID_ELEMENTS}
+import tokenizer.{ascii_lower}
+
+pub record Policy {
+  // The elements that are kept, each with the attributes it may have. An element that is not
+  // here is removed and its content kept.
+  pub elements: Map[String, List[String]]
+  // Attributes that every element may have.
+  pub attributes: List[String]
+  // What an address may start with, besides being relative.
+  pub schemes: List[String]
+  // The `rel` of every link; "" leaves links as they are.
+  pub link_rel: String
+}
+
+// These are never written, whatever the policy says; with all they hold.
+const DROPPED: Set[String] = Set.from(
+  [
+    "script",
+    "style",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "noscript",
+    "noembed",
+    "noframes",
+    "template",
+    "svg",
+    "math",
+    "plaintext",
+    "xmp",
+    "textarea",
+    "title",
+    "head",
+  ],
+)
+
+// Nor these, though their content is kept.
+const NEVER: Set[String] = Set.from(
+  ["html", "body", "base", "meta", "link", "portal", "selectedcontent"],
+)
+
+// Attributes that hold an address.
+const ADDRESSES: Set[String] = Set.from(
+  [
+    "href",
+    "src",
+    "cite",
+    "action",
+    "formaction",
+    "poster",
+    "background",
+    "data",
+    "longdesc",
+    "usemap",
+  ],
+)
+
+// Attributes that are never written: they run code, style the page or hold many addresses.
+const FORBIDDEN: Set[String] = Set.from(
+  ["style", "srcdoc", "srcset", "ping", "is", "autofocus", "nonce"],
+)
+
+fn default_elements() -> Map[String, List[String]] {
+  var out: Map[String, List[String]] = Map.empty()
+  for name in [
+    "abbr",
+    "b",
+    "br",
+    "caption",
+    "cite",
+    "code",
+    "dd",
+    "dfn",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "figcaption",
+    "figure",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "kbd",
+    "mark",
+    "p",
+    "pre",
+    "s",
+    "samp",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "table",
+    "tbody",
+    "tfoot",
+    "thead",
+    "tr",
+    "u",
+    "ul",
+    "var",
+    "wbr",
+  ] {
+    out[name] = []
+  }
+  out["a"] = ["href"]
+  out["blockquote"] = ["cite"]
+  out["q"] = ["cite"]
+  out["col"] = ["span"]
+  out["colgroup"] = ["span"]
+  out["del"] = ["cite", "datetime"]
+  out["ins"] = ["cite", "datetime"]
+  out["img"] = ["src", "alt", "width", "height"]
+  out["li"] = ["value"]
+  out["ol"] = ["start", "reversed", "type"]
+  out["td"] = ["colspan", "rowspan"]
+  out["th"] = ["colspan", "rowspan", "scope"]
+  out
+}
+
+impl Policy {
+  // Text markup, lists, tables, links and images.
+  pub fn default() -> Policy = Policy(
+    elements: default_elements(),
+    attributes: ["title", "lang", "dir"],
+    schemes: ["http", "https", "mailto"],
+    link_rel: "noopener noreferrer nofollow",
+  )
+
+  // Whether the address is relative or has one of the schemes. Browsers skip spaces and
+  // control characters in a scheme, so they are skipped here too.
+  pub fn allows_address(self, address: String) -> Bool {
+    let plain = String.from_codes(
+      address.codes().filter(fn(c) => c > 32 and not (c >= 127 and c <= 159)),
+    )
+    var scheme: List[Int] = []
+    for c in plain.codes() {
+      if c == 47 or c == 63 or c == 35 { return true }
+      if c == 58 {
+        let name = ascii_lower(String.from_codes(scheme))
+        return self.schemes.any(fn(s) => s == name)
+      }
+      scheme.push(c)
+    }
+    true
+  }
+
+  // Whether the attribute may be written on the element.
+  fn keeps(self, element: String, name: String, value: String) -> Bool {
+    let allowed = self.attributes.contains(name) or self.elements.get(element).or([]).contains(name)
+    if not allowed or name.starts_with("on") or FORBIDDEN.contains(name) { return false }
+    // A name that could end the tag or start another.
+    if name.codes().any(
+      fn(c) => c <= 32 or c == 34 or c == 39 or c == 47 or c == 60 or c == 61 or c == 62,
+    ) {
+      return false
+    }
+    not ADDRESSES.contains(name) or self.allows_address(value)
+  }
+}
+
+enum Step {
+  Visit(id: Int)
+  End(tag: String)
+}
+
+fn push_children(doc: HtmlDocument, id: Int, inout todo: List[Step]) {
+  let children = doc.children(id)
+  var i = children.len() - 1
+  while i >= 0 {
+    todo.push(Visit(id: children[i]))
+    i -= 1
+  }
+}
+
+// One reading and writing of the text.
+fn pass(text: String, policy: Policy) -> String {
+  let doc = parse_fragment(text, context: "div")
+  var out: List[String] = []
+  var todo: List[Step] = []
+  match doc.root_element() {
+    Some(root) => push_children(doc, id: root, todo: inout todo)
+    None => ()
+  }
+  // Whether the next text is the first thing in a `pre`, where a line feed would be lost.
+  var at_start = false
+  while true {
+    let step = match todo.pop() {
+      Some(s) => s
+      None => break
+    }
+    let id = match step {
+      End(tag: t) => {
+        out.push("</${t}>")
+        at_start = false
+        continue
+      }
+      Visit(id: i) => i
+    }
+    let node = doc.nodes[id]
+    match node.kind {
+      HtmlTextNode => {
+        if at_start and node.data.starts_with("\n") { out.push("\n") }
+        at_start = false
+        out.push(escape_text(node.data))
+      }
+      HtmlElementNode => {
+        let html = match node.namespace {
+          HtmlSpace => true
+          _ => false
+        }
+        if not html or DROPPED.contains(node.name) { continue }
+        if NEVER.contains(node.name) or not policy.elements.contains_key(node.name) {
+          push_children(doc, id: id, todo: inout todo)
+          continue
+        }
+        out.push("<${node.name}")
+        let link = node.name == "a" and policy.link_rel != ""
+        var linked = false
+        for a in node.attributes {
+          if a.prefix != "" or link and a.name == "rel" or not policy.keeps(
+            node.name,
+            name: a.name,
+            value: a.value,
+          ) {
+            continue
+          }
+          out.push(" ${a.name}=\"${escape_attribute(a.value)}\"")
+          if a.name == "href" { linked = true }
+        }
+        if link and linked { out.push(" rel=\"${escape_attribute(policy.link_rel)}\"") }
+        out.push(">")
+        if VOID_ELEMENTS.contains(node.name) { continue }
+        at_start = node.name == "pre" or node.name == "listing"
+        todo.push(End(tag: node.name))
+        push_children(doc, id: id, todo: inout todo)
+      }
+      _ => ()
+    }
+  }
+  out.join("")
+}
+
+// `text` with only what the policy allows.
+pub fn sanitize_with(text: String, policy: Policy) -> String {
+  var out = pass(text, policy: policy)
+  for round in 0..<4 {
+    let again = pass(out, policy: policy)
+    if again == out { return out }
+    out = again
+  }
+  // Markup that reads differently every time is given up: only its text is kept.
+  let doc = parse_fragment(out, context: "div")
+  escape_text(doc.text(0))
+}
+
+// `text` with only what `Policy.default()` allows.
+pub fn sanitize(text: String) -> String = sanitize_with(text, policy: Policy.default())

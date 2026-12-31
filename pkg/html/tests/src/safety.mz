@@ -1,0 +1,314 @@
+// The sanitiser against the known ways in, and against text made to break it; the parser and
+// the selectors against damaged input.
+module safety
+
+import html.parser.{parse, parse_with, parse_fragment}
+import html.sanitize.{Policy, sanitize, sanitize_with}
+import html.tree.{HtmlOptions}
+import html.dom.{HtmlDocument, HtmlKind, Namespace}
+
+const ATTACKS: List[String] = [
+  "<script>alert(1)</script>",
+  "<SCRIPT SRC=http://e/x.js></SCRIPT>",
+  "<scr<script>ipt>alert(1)</script>",
+  "<img src=x onerror=alert(1)>",
+  "<img/src=x/onerror=alert(1)>",
+  "<IMG SRC=\"javascript:alert('XSS');\">",
+  "<IMG SRC=JaVaScRiPt:alert('XSS')>",
+  "<img src=&#x6A;&#x61;vascript:alert(1)>",
+  "<img src=\"jav\tascript:alert(1)\">",
+  "<img src=\"jav&#x0A;ascript:alert(1)\">",
+  "<img src=\"jav&#x0D;ascript:alert(1)\">",
+  "<img src=\" &#14; javascript:alert(1)\">",
+  "<a href=\"javascript&colon;alert(1)\">x</a>",
+  "<a href=\"&Tab;javascript:alert(1)\">x</a>",
+  "<a href=\"data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==\">x</a>",
+  "<a href=\"vbscript:msgbox(1)\">x</a>",
+  "<body onload=alert(1)>",
+  "<svg onload=alert(1)>",
+  "<svg><script>alert(1)</script></svg>",
+  "<svg><a xlink:href=\"javascript:alert(1)\"><text>x</text></a></svg>",
+  "<math href=\"javascript:alert(1)\">x</math>",
+  "<iframe src=javascript:alert(1)></iframe>",
+  "<iframe srcdoc=\"<script>alert(1)</script>\"></iframe>",
+  "<object data=javascript:alert(1)>",
+  "<embed src=javascript:alert(1)>",
+  "<form><button formaction=javascript:alert(1)>x</button></form>",
+  "<input autofocus onfocus=alert(1)>",
+  "<details open ontoggle=alert(1)>x</details>",
+  "<meta http-equiv=refresh content=\"0;url=javascript:alert(1)\">",
+  "<base href=\"javascript://\">",
+  "<link rel=stylesheet href=javascript:alert(1)>",
+  "<style>*{background:url(javascript:alert(1))}</style>",
+  "<div style=\"background:url(javascript:alert(1))\">x</div>",
+  "<xss style=\"xss:expression(alert(1))\">",
+  "<!--[if gte IE 4]><script>alert(1)</script><![endif]-->",
+  "<![CDATA[<img src=x onerror=alert(1)>]]>",
+  "<?xml-stylesheet href=javascript:alert(1)?>",
+  "<template><img src=x onerror=alert(1)></template>",
+  "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">",
+  "<noembed><img title=\"</noembed><img src=x onerror=alert(1)>\">",
+  "<textarea></textarea><img src=x onerror=alert(1)>",
+  "<title></title><img src=x onerror=alert(1)>",
+  "<listing>&lt;img src=x onerror=alert(1)&gt;</listing>",
+  "<svg></p><style><g title=\"</style><img src onerror=alert(1)>\">",
+  "<svg><p><style><img src=x onerror=alert(1)></style></p></svg>",
+  "<math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;/mglyph&gt;&lt;img src=1 onerror=alert(1)&gt;\">",
+  "<math><mi><table><mglyph><style><img src=x onerror=alert(1)>",
+  "<form><math><mtext></form><form><mglyph><style></math><img src onerror=alert(1)>",
+  "<math><mtext><option><FAKEFAKE><option></option><mglyph><svg><mtext><style><a title=\"</style><img src onerror=alert(1)>\">",
+  "<svg><foreignobject><math><desc><style></desc></math></foreignobject></svg><img src=x onerror=alert(1)>",
+  "<math><annotation-xml encoding=\"text/html\"><style><img src=x onerror=alert(1)></style></annotation-xml></math>",
+  "<table><caption><svg><title><table><caption></caption></table></title><style><img src=x onerror=alert(1)></style></svg>",
+  "<!--><img src=x onerror=alert(1)>-->",
+  "<!--!><img src=x onerror=alert(1)>-->",
+  "<!---!><img src=x onerror=alert(1)>-->",
+  "<p title='\"><img src=x onerror=alert(1)>'>q</p>",
+  "<p title=\"&quot;&gt;&lt;img src=x onerror=alert(1)&gt;\">q</p>",
+  "<p title=``onmouseover=alert(1)>q</p>",
+  "<a href=x\u{0}onclick=alert(1)>x</a>",
+  "<img src=x\u{0} onerror=alert(1)>",
+  "<p \"><img src=x onerror=alert(1)>\">x",
+  "<p =\"onclick=alert(1)>x",
+  "<p/onclick=alert(1)>x",
+  "<a href=\"//e\" rel=\"opener\" target=_blank>x</a>",
+  "<a is=x-evil href=y>x</a>",
+  "<p><table><p></p></table></p>",
+  "<a><table><a></table><a></a></a>",
+  "<b><p></b></p><select><option><template><img src=x onerror=alert(1)></template></select>",
+  "<plaintext><img src=x onerror=alert(1)>",
+  "<xmp><img src=x onerror=alert(1)></xmp>",
+]
+
+// Pieces that damaged input is made of.
+const PIECES: List[String] = [
+  "<",
+  ">",
+  "/",
+  "=",
+  "\"",
+  "'",
+  "`",
+  " ",
+  "\n",
+  "&",
+  ";",
+  "#",
+  "x",
+  "!",
+  "-",
+  "--",
+  "?",
+  "[",
+  "]",
+  "\u{0}",
+  "é",
+  "<!--",
+  "-->",
+  "<![CDATA[",
+  "]]>",
+  "<!DOCTYPE ",
+  "&lt;",
+  "&quot",
+  "&#x3c;",
+  "javascript:",
+  " href=",
+  " src=",
+  " title=",
+  " onerror=",
+  " style=",
+  " encoding=text/html",
+  " color=x",
+  "script",
+  "style",
+  "img",
+  "a",
+  "p",
+  "div",
+  "table",
+  "tr",
+  "td",
+  "tbody",
+  "caption",
+  "colgroup",
+  "col",
+  "form",
+  "select",
+  "option",
+  "optgroup",
+  "template",
+  "noscript",
+  "textarea",
+  "title",
+  "svg",
+  "math",
+  "mtext",
+  "mi",
+  "mglyph",
+  "annotation-xml",
+  "foreignobject",
+  "desc",
+  "b",
+  "i",
+  "nobr",
+  "li",
+  "ul",
+  "pre",
+  "plaintext",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
+  "frameset",
+  "body",
+  "html",
+  "head",
+  "br",
+  "button",
+  "input",
+  "h1",
+  "font",
+  "object",
+  "marquee",
+  "ruby",
+  "rt",
+  "hr",
+  "selectedcontent",
+]
+
+// What is wrong with what the sanitiser let through, or "".
+fn unsafe_part(out: String, policy: Policy) -> String {
+  // Every `<` in it has to start a tag of the list.
+  let parts = out.split("<")
+  for i in 1..<parts.len() {
+    var part = parts[i]
+    if part.starts_with("/") { part = part.slice(1, part.len()) }
+    var name: List[Int] = []
+    for c in part.codes() {
+      if c == 32 or c == 62 { break }
+      name.push(c)
+    }
+    if not policy.elements.contains_key(String.from_codes(name)) {
+      return "a tag that is not allowed: <${String.from_codes(name)}"
+    }
+  }
+  // And read as part of a page, wherever it is put, it gives only what the list allows.
+  for context in [
+    "div",
+    "body",
+    "p",
+    "td",
+    "li",
+    "a",
+    "table",
+    "h1",
+    "form",
+    "button",
+    "select",
+    "span",
+  ] {
+    let found = beyond(parse_fragment(out, context: context), policy: policy)
+    if found != "" { return "in ${context}: ${found}" }
+  }
+  ""
+}
+
+fn beyond(doc: HtmlDocument, policy: Policy) -> String {
+  for id in doc.descendants(0) {
+    let node = doc.nodes[id]
+    match node.kind {
+      HtmlElementNode => {
+        if doc.parent(id) == Some(0) { continue }
+        match node.namespace {
+          HtmlSpace => ()
+          _ => return "foreign ${node.name}"
+        }
+        // `tbody`, `colgroup` and `p` are made by the parser itself.
+        if not policy.elements.contains_key(node.name) and not ["tbody", "colgroup"].contains(
+          node.name,
+        ) {
+          return "element ${node.name}"
+        }
+        for a in node.attributes {
+          if a.name.starts_with("on") or a.name == "style" { return "attribute ${a.name}" }
+          if (a.name == "href" or a.name == "src") and not policy.allows_address(a.value) {
+            return "address ${a.value}"
+          }
+        }
+      }
+      HtmlCommentNode => return "a comment"
+      _ => ()
+    }
+  }
+  ""
+}
+
+// A number below `n`.
+fn draw(inout state: Int, n: Int) -> Int {
+  state = (state * 1103515245 + 12345) % 2147483648
+  state / 65536 % n
+}
+
+fn made_up(inout state: Int) -> String {
+  var parts: List[String] = []
+  let length = 1 + draw(inout state, n: 40)
+  for i in 0..<length {
+    // Mostly tags, so that the trees are deep and odd.
+    let pick = PIECES[draw(inout state, n: PIECES.len())]
+    let kind = draw(inout state, n: 8)
+    if kind < 3 and pick.len() > 0 {
+      parts.push("<" + pick + ">")
+    } else if kind == 3 {
+      parts.push("</" + pick + ">")
+    } else if kind == 4 {
+      parts.push(ATTACKS[draw(inout state, n: ATTACKS.len())])
+    } else {
+      parts.push(pick)
+    }
+  }
+  parts.join("")
+}
+
+pub fn run(out: Out, rounds: Int) -> Unit {
+  let policy = Policy.default()
+  var bad = 0
+  var unstable = 0
+  for attack in ATTACKS {
+    let clean = sanitize(attack)
+    let found = unsafe_part(clean, policy: policy)
+    if found != "" {
+      bad += 1
+      out.print_line("LET THROUGH by ${attack}: ${clean} (${found})")
+    }
+    if sanitize(clean) != clean {
+      unstable += 1
+      out.print_line("CHANGES: ${attack}: ${clean} then ${sanitize(clean)}")
+    }
+  }
+  out.print_line("attacks: ${ATTACKS.len()}, let through ${bad}, unstable ${unstable}")
+  var state = 1
+  var broken = 0
+  var changed = 0
+  for round in 0..<rounds {
+    let text = made_up(inout state)
+    let clean = sanitize(text)
+    let found = unsafe_part(clean, policy: policy)
+    if found != "" {
+      broken += 1
+      if broken <= 5 { out.print_line("LET THROUGH by ${text}: ${clean} (${found})") }
+    }
+    if sanitize(clean) != clean {
+      changed += 1
+      if changed <= 5 { out.print_line("CHANGES: ${text}: ${clean} then ${sanitize(clean)}") }
+    }
+    // The parser answers every input, with any limit, and what it writes it can read.
+    let options = HtmlOptions(scripting: round % 2 == 0, max_depth: 3 + draw(inout state, n: 20))
+    let doc = parse_with(text, options: options)
+    let _ = parse(doc.to_html()).to_html()
+    let _ = doc.select("div p, table > tr, :not(a):nth-child(2n+1), svg ~ *")
+    let selector = text.slice(0, text.len().min(30))
+    let _ = doc.select(selector)
+  }
+  out.print_line("made up: ${rounds}, let through ${broken}, unstable ${changed}")
+  if bad + unstable + broken + changed > 0 { out.print_line("FAIL sanitiser") }
+}

@@ -1,15 +1,17 @@
 # html
 
 HTML as browsers read it: a parser that follows the standard's tree construction, CSS selectors,
-and writing.
+writing, and a sanitiser for HTML from strangers.
 
 ```mizan fragment
 import html.parser.{parse}
+import html.sanitize.{sanitize}
 
 let doc = parse(page)                         // any text gives a tree
 for a in doc.select("article a[href^='https:']")? {
   out.print_line("${doc.attribute(a, name: "href").or("")} ${doc.text(a)}")
 }
+out.print_line(sanitize(comment))             // safe to put in a `div`
 ```
 
 ## The tree
@@ -31,7 +33,27 @@ the page runs scripts (which decides what `noscript` holds) and how deep element
 lists with `,`, `:root`, `:empty`, `:not()`, `:first-`, `:last-`, `:only-` and `:nth-` `child` and
 `of-type`. Matching takes one walk of the tree, however the selector is built.
 
+## The sanitiser
+
+`sanitize(text)` keeps what `Policy.default()` lists: text markup, lists, tables, links and
+images. `sanitize_with(text, policy:)` takes a list of your own.
+
+- Only listed elements and attributes are written; other elements go, their text stays.
+- `script`, `style`, `iframe`, `object`, `template`, `textarea`, `svg`, `math` and their like go
+  with all they hold, and no policy brings them back. Nor does any bring back `on...`, `style`,
+  `srcdoc` or `srcset`.
+- Addresses are relative or of a listed scheme (`http`, `https`, `mailto`), judged as a browser
+  reads them: after character references, ignoring spaces and control characters.
+- Links get `rel="noopener noreferrer nofollow"`.
+- The result is parsed again and must come out unchanged, so what was checked is what a
+  browser reads.
+
+It is for the content of an element such as `div` or `td`, not for an attribute, a `script`, a
+`style` or inside `svg`. It removes what runs code; it does not judge links and images that lead
+somewhere unwelcome.
+
 ## Tests
 
 `cd tests && mizan run .` runs the tree construction tests of web-platform-tests (all pass; the
-ones about running scripts are left out).
+ones about running scripts are left out), attacks on the sanitiser, and made-up input
+(`MIZAN_HTML_FUZZ=100000` for more).

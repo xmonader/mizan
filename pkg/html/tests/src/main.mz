@@ -1,11 +1,13 @@
 // The tests of pkg/html: `mizan pkg lock pkg/html/tests && cd pkg/html/tests && mizan run .`.
 //
-// MIZAN_HTML_SHOW=<n> prints the first n cases of the tree construction tests that fail.
+// MIZAN_HTML_SHOW=<n> prints the first n cases of the tree construction tests that fail;
+// MIZAN_HTML_FUZZ=<n> tries n made-up inputs instead of 200.
 module main
 
 import wpt.{cases, result}
 import std.path.{Path}
 import basics.{run as run_basics}
+import safety.{run as run_safety}
 
 fn main(sys: System) -> Unit {
   let show = Int.parse(sys.env.get("MIZAN_HTML_SHOW").or("0")).or(0)
@@ -45,4 +47,5 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("tree construction: ${passed} pass, ${failed} fail")
   if failed > 0 or passed < 3000 { sys.out.print_line("FAIL tree construction") }
   run_basics(sys.out)
+  run_safety(sys.out, rounds: Int.parse(sys.env.get("MIZAN_HTML_FUZZ").or("200")).or(200))
 }
