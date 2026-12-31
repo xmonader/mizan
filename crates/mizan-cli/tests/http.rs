@@ -987,8 +987,10 @@ fn binary_bodies_from_python_and_curl_clients() {
         }
         if curl {
             let data = pattern(BIG);
+            let heads = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("curl-heads-{}-{b:?}", std::process::id()));
             let mut c = Command::new("curl")
-                .args(["-sS", "--noproxy", "*", "--max-time", "60", "-D", "/dev/stderr", "--data-binary", "@-"])
+                .args(["-sS", "--noproxy", "*", "--max-time", "60", "--data-binary", "@-", "-D"])
+                .arg(&heads)
                 .arg(format!("http://127.0.0.1:{port}/"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -1003,7 +1005,8 @@ fn binary_bodies_from_python_and_curl_clients() {
             assert!(o.status.success(), "{b:?} {}", String::from_utf8_lossy(&o.stderr));
             assert!(o.stdout == data, "{b:?}: curl got {} bytes back", o.stdout.len());
             // curl asks before it sends a large body.
-            let head = String::from_utf8_lossy(&o.stderr);
+            let head = std::fs::read_to_string(&heads).unwrap();
+            let _ = std::fs::remove_file(&heads);
             assert!(head.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n"), "{b:?} {head}");
         }
         assert_eq!(finish(child).trim(), "served", "{b:?}");
