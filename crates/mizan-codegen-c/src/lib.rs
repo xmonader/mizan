@@ -66,7 +66,7 @@ pub const BUILTINS: &[&str] = &[
     "env_get", "env_vars", "process_run", "process_exit", "signals_watch", "signals_requested", "signals_wait", "signals_raise", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
-    "fs_create_dir", "fs_remove_dir", "fs_remove_dir_all", "fs_modified", "fs_permissions", "fs_set_permissions",
+    "fs_create_dir", "fs_remove_dir", "fs_remove_dir_all", "fs_modified", "fs_permissions", "fs_set_permissions", "fs_real_path",
     // open files (file.c)
     "fs_handle_open", "fs_sync_dir", "fs_crash", "file_read_at", "file_write_at", "file_len", "file_set_len", "file_sync",
     "file_try_lock", "file_lock_wait", "file_unlock", "file_close",

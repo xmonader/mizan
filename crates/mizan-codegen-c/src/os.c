@@ -38,6 +38,7 @@ static char *mz_os_err(int e) {
 #endif
 #define MZ_NOT_UTF8 "stream did not contain valid UTF-8"
 #define MZ_NUL_PATH "file name contained an unexpected NUL byte"
+#define MZ_NO_REAL_PATH "an in-memory file system has no real path"
 /* `io_fs`: the FsError of the OS error `e`. */
 static V mz_fs_errno(const MzS *path, int e) {
     if (e == ENOENT) return mz_fs_err(OSD_NOTFOUND, path, NULL);
@@ -845,7 +846,8 @@ static V mz_list_dir_at(const char *p, const MzS *shown) {
 
 /* ----- the operations ----- */
 enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE, FS_APPEND, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME,
-       FS_CREATE_DIR, FS_REMOVE_DIR, FS_REMOVE_DIR_ALL, FS_MODIFIED, FS_PERMISSIONS, FS_SET_PERMISSIONS };
+       FS_CREATE_DIR, FS_REMOVE_DIR, FS_REMOVE_DIR_ALL, FS_MODIFIED, FS_PERMISSIONS, FS_SET_PERMISSIONS,
+       FS_REAL_PATH };
 
 /* Remove the entry `name` of the directory `dir` and all below it, without following any
  * symbolic link: every step is relative to a descriptor opened with O_NOFOLLOW. */
@@ -882,6 +884,54 @@ static int mz_fake_below(MzStore *s, const MzS *k, int drop) {
         mz_ino_release(x->ino); x->ino = NULL; x->dir = 0; x->mode = 0;
     }
     return 0;
+}
+
+/* The canonical form of the deepest part of `p` that exists, followed by the rest. */
+static V mz_real_path_at(const char *p, const MzS *shown) {
+    size_t n = strlen(p), i = 0, cn, len = 0;
+    const char *c;
+    char *probe = mz_galloc(n + 2), *rest = mz_galloc(n + 2);
+    if (n && p[0] == '/') probe[len++] = '/';
+    while (mz_comp(p, n, &i, &c, &cn)) {
+        if (len && probe[len - 1] != '/') probe[len++] = '/';
+        memcpy(probe + len, c, cn);
+        len += cn;
+    }
+    if (!len && n) probe[len++] = '.';
+    probe[len] = 0;
+    size_t tail = 0; /* the missing names, as "/a/b" in `rest` */
+    struct stat st;
+    V out;
+    int e = 0;
+    while (lstat(probe, &st)) {
+        size_t a = len;
+        while (a && probe[a - 1] != '/') a--;
+        size_t name = len - a;
+        if (!name || (name == 2 && !memcmp(probe + a, "..", 2))) { e = ENOENT; break; }
+        memmove(rest + name + 1, rest, tail);
+        rest[0] = '/';
+        memcpy(rest + 1, probe + a, name);
+        tail += name + 1;
+        len = a > 1 ? a - 1 : a;
+        if (!len) probe[len++] = '.';
+        probe[len] = 0;
+    }
+    char *real = e ? NULL : realpath(probe, NULL);
+    if (!e && !real) e = errno;
+    if (e) out = mz_fs_errno(shown, e);
+    else {
+        MzSB full; sb_init(&full);
+        sb_puts(&full, real);
+        /* the root ends in a slash already */
+        if (tail && full.p[full.n - 1] == '/') sb_put(&full, rest + 1, tail - 1);
+        else sb_put(&full, rest, tail);
+        out = mz_utf8_valid((const unsigned char *)full.p, (int64_t)full.n)
+            ? mz_ok(mz_str(full.p, (int64_t)full.n))
+            : mz_fs_err(OSD_OTHER, shown, "the real path is not valid UTF-8");
+        free(full.p);
+    }
+    free(real); free(probe); free(rest);
+    return out;
 }
 
 /* `Fs.fake()`: the operation `op` on the key `k`; `to` is rename's target key. */
@@ -964,6 +1014,9 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
             e->dir = 0; e->mode = 0;
             out = mz_ok(MZ_UNIT);
         }
+        break;
+    case FS_REAL_PATH:
+        out = mz_fs_err(OSD_OTHER, p, MZ_NO_REAL_PATH);
         break;
     case FS_MODIFIED:
     case FS_PERMISSIONS:
@@ -1070,6 +1123,7 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
         out = mz_ok(mz_instant((int64_t)at.tv_sec * 1000 + at.tv_nsec / 1000000));
         goto done;
     }
+    case FS_REAL_PATH: out = mz_real_path_at(t.p, &p); goto done;
     case FS_PERMISSIONS:
         if (stat(t.p, &st)) { e = errno; break; }
         out = mz_ok(mz_int(st.st_mode & 07777));
@@ -1101,6 +1155,7 @@ BI(fs_remove_dir) { return mz_fs_op(FS_REMOVE_DIR, r, a0, a1, site); }
 BI(fs_remove_dir_all) { return mz_fs_op(FS_REMOVE_DIR_ALL, r, a0, a1, site); }
 BI(fs_modified) { return mz_fs_op(FS_MODIFIED, r, a0, a1, site); }
 BI(fs_permissions) { return mz_fs_op(FS_PERMISSIONS, r, a0, a1, site); }
+BI(fs_real_path) { return mz_fs_op(FS_REAL_PATH, r, a0, a1, site); }
 BI(fs_set_permissions) { return mz_fs_op(FS_SET_PERMISSIONS, r, a0, a1, site); }
 
 /* `read_text` on a `FsRead`: the unnarrowed one, or a narrowed or fake one. */

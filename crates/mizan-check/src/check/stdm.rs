@@ -358,6 +358,7 @@ impl<'a> Ck<'a> {
                     "metadata" => pure(vec![path()], fserr(Ty::named("FileInfo")), "fs_metadata"),
                     "modified" => pure(vec![path()], fserr(Ty::named("Instant")), "fs_modified"),
                     "permissions" => pure(vec![path()], fserr(Int), "fs_permissions"),
+                    "real_path" => pure(vec![path()], fserr(Str), "fs_real_path"),
                     "set_permissions" if write => pure(vec![path(), Int], fserr(Unit), "fs_set_permissions"),
                     "under" => pure(vec![path()], me, "fs_under"),
                     "write_text" | "append_text" if write => pure(vec![path(), Str], fserr(Unit), &format!("fs_{name}")),

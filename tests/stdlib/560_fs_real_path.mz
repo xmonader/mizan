@@ -1,0 +1,39 @@
+// `real_path` gives the absolute path without links, for a file that exists or not, and keeps
+// the confinement of `under`.
+// only: unix
+// expect-output: absolute: true
+// expect-output: link followed: true
+// expect-output: missing kept: true
+// expect-output: Err(FsEscapes(path: "out"))
+// expect-output: Err(FsEscapes(path: "out/x"))
+// expect-output: Err(FsEscapes(path: "dangling"))
+// expect-output: Err(FsEscapes(path: "../x"))
+// expect-output: Err(FsOther(path: "a", message: "an in-memory file system has no real path"))
+import std.fs.{Fs, Path}
+import std.process.{Process}
+
+fn p(s: String) -> Path = Path.from(s)
+
+fn main(sys: System) -> Unit {
+  let fs = sys.fs
+  let dir = "../../target/test_fs_real_path_${sys.rng.int_in(0, 1000000000000)}"
+  let _a = fs.create_dir_all(p(dir + "/box/sub"))
+  let _b = fs.write_text(p(dir + "/box/sub/f"), "x")
+  let _c = sys.process.run("ln", ["-s", "sub/f", dir + "/box/inside"])
+  let _d = sys.process.run("ln", ["-s", "..", dir + "/box/out"])
+  let _e = sys.process.run("ln", ["-s", "/nonexistent/nowhere", dir + "/box/dangling"])
+  let box = fs.under(p(dir + "/box"))
+  let root = box.real_path(p(".")).or("?")
+  sys.out.print_line(
+    "absolute: ${root.starts_with("/") and root.ends_with("/box") and not root.contains("..")}",
+  )
+  sys.out.print_line("link followed: ${box.real_path(p("inside")).or("?") == root + "/sub/f"}")
+  sys.out.print_line(
+    "missing kept: ${box.read_only().real_path(p("sub/new/file")).or("?") == root + "/sub/new/file"}",
+  )
+  for name in ["out", "out/x", "dangling", "../x"] {
+    sys.out.print_line("${box.real_path(p(name))}")
+  }
+  sys.out.print_line("${Fs.fake().real_path(p("a"))}")
+  let _z = fs.remove_dir_all(p(dir))
+}

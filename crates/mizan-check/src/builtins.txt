@@ -549,6 +549,7 @@ list_dir(path: Path) -> Result[List[String], FsError] | The names in a directory
 metadata(path: Path) -> Result[FileInfo, FsError] | Size and kind.
 modified(path: Path) -> Result[Instant, FsError] | When the contents last changed.
 permissions(path: Path) -> Result[Int, FsError] | The Unix mode.
+real_path(path: Path) -> Result[String, FsError] | The absolute path without symbolic links, for code outside Mizan; the file need not exist. Not for `Fs.fake()`.
 under(root: Path) -> Fs | The same capability, confined to a directory.
 read_only() -> FsRead | The same files, without the right to change them.
 write_text(path: Path, text: String) -> Result[Unit, FsError] | Replaces the contents of a file, creating it.
@@ -585,6 +586,7 @@ list_dir(path: Path) -> Result[List[String], FsError] | The names in a directory
 metadata(path: Path) -> Result[FileInfo, FsError] | Size and kind.
 modified(path: Path) -> Result[Instant, FsError] | When the contents last changed.
 permissions(path: Path) -> Result[Int, FsError] | The Unix mode.
+real_path(path: Path) -> Result[String, FsError] | The absolute path without symbolic links, for code outside Mizan; the file need not exist. Not for `Fs.fake()`.
 under(root: Path) -> FsRead | The same capability, confined to a directory.
 
 == Clock

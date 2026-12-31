@@ -97,6 +97,23 @@ fn file_info<'a>(size: u64, is_dir: bool, is_link: bool) -> Value<'a> {
     rec("FileInfo", vec![("size", Value::Int(size as i64)), ("is_dir", Value::Bool(is_dir)), ("is_link", Value::Bool(is_link))])
 }
 
+/// The canonical form of the deepest part of `path` that exists, followed by the rest.
+fn real_path(path: &FsPath) -> std::io::Result<PathBuf> {
+    let mut probe: PathBuf = path.components().collect();
+    let mut rest = Vec::new();
+    while std::fs::symlink_metadata(&probe).is_err() {
+        let Some(name) = probe.file_name() else { return Err(std::io::ErrorKind::NotFound.into()) };
+        rest.push(name.to_owned());
+        probe.pop();
+        if probe.as_os_str().is_empty() {
+            probe.push(".");
+        }
+    }
+    let mut real = std::fs::canonicalize(&probe)?;
+    real.extend(rest.iter().rev());
+    Ok(real)
+}
+
 fn fs_err<'a>(kind: &'a str, path: &str, msg: Option<String>) -> Value<'a> {
     let mut f = vec![("path", string(path))];
     if let Some(m) = msg {
@@ -763,6 +780,13 @@ impl<'a> Interp<'a> {
                     }
                     Err(e) => io_fs(&p, &e),
                 },
+                "fs_real_path" => match real_path(&pb) {
+                    Ok(path) => match path.to_str() {
+                        Some(s) => ok(string(s)),
+                        None => fs_err("FsOther", &p, Some("the real path is not valid UTF-8".into())),
+                    },
+                    Err(e) => io_fs(&p, &e),
+                },
                 "fs_permissions" => match std::fs::metadata(&pb) {
                     Ok(md) => {
                         #[cfg(unix)]
@@ -904,6 +928,7 @@ impl<'a> Interp<'a> {
                             unit()
                         }
                     }
+                    "fs_real_path" => fs_err("FsOther", &p, Some("an in-memory file system has no real path".into())),
                     "fs_modified" | "fs_permissions" | "fs_set_permissions" => {
                         let new = if let Value::Int(n) = a1 { *n } else { 0 };
                         let time = m == "fs_modified";
