@@ -409,6 +409,7 @@ impl<'a> Interp<'a> {
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
         let r = match recv {
             Value::Bytes(b) if m.starts_with("crypto_") => self.crypto_method(m, b, args, span),
+            Value::Bytes(b) if m == "bytes_match_length" => self.match_length(b, args, span),
             Value::Bytes(b) => self.bytes_method(m, b, &a0, &a1, span),
             Value::Str(s) => self.std_str(m, s, &a0, &a1, span),
             Value::Int(n) => self.std_int(m, *n, &a0, span),
@@ -440,6 +441,17 @@ impl<'a> Interp<'a> {
             Ok(None) => None,
             Err(e) => Some(Err(e)),
         }
+    }
+
+    fn match_length(&mut self, b: &[u8], args: &[Value<'a>], span: Span) -> Opt<'a> {
+        let arg = |k: usize| args.get(k).map_or(0, int);
+        let (i, j, limit) = (arg(0), arg(1), arg(2));
+        let n = b.len() as i64;
+        if i < 0 || i > n || j < 0 || j > n || limit < 0 {
+            return self.panic(span, format!("match_length({i}, {j}, {limit}) is out of range for length {n}"));
+        }
+        let same = b[i as usize..].iter().zip(&b[j as usize..]).take(limit as usize).take_while(|(x, y)| x == y).count();
+        Ok(Some(Value::Int(same as i64)))
     }
 
     fn std_str(&mut self, m: &str, s: &Text, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {

@@ -174,6 +174,7 @@ code that the wasm target builds from.
 | `slice(lo, hi)` | a copy of bytes `lo..<hi`; panics `slice lo..<hi is out of range for length n` |
 | `take(n)`, `skip(n)`, `concat(other)` | as on `List` (`n` is clamped to the length) |
 | `index_of(sub) -> Option[Int]` | first occurrence (`Some(0)` for an empty `sub`), in linear time |
+| `match_length(a, b, limit) -> Int` | how many bytes from position `a` on equal those from `b` on, at most `limit`; natively eight at a time |
 | `starts_with(p)`, `ends_with(p)` | prefix and suffix tests |
 | `to_list() -> List[Int]`, `for x in b` | the bytes as `Int`s |
 | `to_text() -> Result[String, String]` | strict UTF-8; `Err("invalid UTF-8 at byte offset n")`, `n` the start of the first bad sequence |
@@ -185,6 +186,8 @@ On a `var` (or a field or element of one):
 | Function | Description |
 | --- | --- |
 | `b.push(x)`, `b.append(other)` | amortized O(1) per byte while the storage is not shared |
+| `b.append_slice(other, lo, hi)` | as `b.append(other.slice(lo, hi))`, without making the slice |
+| `b.append_back(distance, length)` | `length` more bytes, each a copy of the one `distance` before it: the copy of LZ compression, and with `distance` 1 a fill |
 | `b[i] = v`, `b[i] += 1`, ... | store a byte |
 | `b.push_u16_le(v)`, `push_u16_be`, `push_u32_le`, `push_u32_be`, `push_i64_le`, `push_i64_be` | append an integer; `u16` and `u32` values must be unsigned and fit, `i64` takes any `Int` |
 

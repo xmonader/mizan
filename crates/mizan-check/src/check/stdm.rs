@@ -73,6 +73,9 @@ impl<'a> Ck<'a> {
                     "u16_le" | "u16_be" | "u32_le" | "u32_be" | "i64_le" | "i64_be" => pure(vec![Int], Ty::option(Int), &res),
                     "push" | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_i64_le" | "push_i64_be" => change(vec![Int]),
                     "append" => change(vec![bytes()]),
+                    "append_slice" => change(vec![bytes(), Int, Int]),
+                    "append_back" => change(vec![Int, Int]),
+                    "match_length" => pure(vec![Int, Int, Int], Int, &res),
                     _ => None,
                 }
             }

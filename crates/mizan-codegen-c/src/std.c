@@ -756,6 +756,43 @@ BI(bytes_get) {
     int64_t i = mz_toi(a0);
     return i < 0 || i >= B->len ? mz_none() : mz_some(mz_int(B->p[i]));
 }
+/* The `width` bytes at `at` as a number (`u16_le`, ..., `i64_be`), or `None` outside. */
+MZ_INLINE V mz_bytes_word(V r, int64_t at, int width, int big) {
+    const MzBytes *b = BYT(r);
+    if (at < 0 || at > b->len - width) return mz_none();
+    uint64_t x = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(&x, b->p + at, (size_t)width);
+    if (big) x = __builtin_bswap64(x) >> (64 - 8 * width);
+#else
+    for (int i = 0; i < width; i++) x |= (uint64_t)b->p[at + i] << (8 * (big ? width - 1 - i : i));
+#endif
+    return mz_some(mz_int((int64_t)x));
+}
+BI(bytes_u16_le) { UNUSED; BYTES_RECV("u16_le"); return mz_bytes_word(r, mz_toi(a0), 2, 0); }
+BI(bytes_u16_be) { UNUSED; BYTES_RECV("u16_be"); return mz_bytes_word(r, mz_toi(a0), 2, 1); }
+BI(bytes_u32_le) { UNUSED; BYTES_RECV("u32_le"); return mz_bytes_word(r, mz_toi(a0), 4, 0); }
+BI(bytes_u32_be) { UNUSED; BYTES_RECV("u32_be"); return mz_bytes_word(r, mz_toi(a0), 4, 1); }
+BI(bytes_i64_le) { UNUSED; BYTES_RECV("i64_le"); return mz_bytes_word(r, mz_toi(a0), 8, 0); }
+BI(bytes_i64_be) { UNUSED; BYTES_RECV("i64_be"); return mz_bytes_word(r, mz_toi(a0), 8, 1); }
+static V mz_b_bytes_match_length(V r, V a0, V a1, V a2, const char *site) {
+    if (r.t != T_BYTES) mz_nomethod("match_length", r, site);
+    const MzBytes *b = BYT(r);
+    int64_t i = mz_toi(a0), j = mz_toi(a1), limit = mz_toi(a2);
+    if (i < 0 || i > b->len || j < 0 || j > b->len || limit < 0) mz_panicf(site, "match_length(%lld, %lld, %lld) is out of range for length %lld", (long long)i, (long long)j, (long long)limit, (long long)b->len);
+    int64_t far = i > j ? i : j, max = b->len - far < limit ? b->len - far : limit, n = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (max - n >= 8) {
+        uint64_t x, y;
+        memcpy(&x, b->p + i + n, 8);
+        memcpy(&y, b->p + j + n, 8);
+        if (x != y) return mz_int(n + (__builtin_ctzll(x ^ y) >> 3));
+        n += 8;
+    }
+#endif
+    while (n < max && b->p[i + n] == b->p[j + n]) n++;
+    return mz_int(n);
+}
 static V mz_bytes_part(const MzBytes *b, int64_t lo, int64_t hi) { return mz_bytes_from(b->p ? b->p + lo : NULL, hi - lo); }
 BI(bytes_slice) {
     UNUSED; BYTES_RECV("slice");
@@ -828,6 +865,30 @@ static V mz_bm_bytes_push(V *p, V a0, V a1, const char *site) {
     if (p->t != T_BYTES) mz_panic(site, "internal error: bad mutating method `push`");
     unsigned char x = mz_to_byte(a0, site);
     *mz_bytes_grow(p, 1) = x;
+    return MZ_UNIT;
+}
+static V mz_bm_bytes_append_slice(V *p, V a0, V a1, V a2, const char *site) {
+    if (p->t != T_BYTES || a0.t != T_BYTES) mz_panic(site, "internal error: bad mutating method `append_slice`");
+    int64_t lo = mz_toi(a1), hi = mz_toi(a2), len = BYT(a0)->len;
+    if (lo < 0 || hi < lo || hi > len) mz_panicf(site, "slice %lld..<%lld is out of range for length %lld", (long long)lo, (long long)hi, (long long)len);
+    /* `a0` holds its own reference, so appending a part of itself copies before it writes. */
+    unsigned char *to = mz_bytes_grow(p, hi - lo);
+    if (hi > lo) memcpy(to, BYT(a0)->p + lo, (size_t)(hi - lo));
+    mz_drop(a0);
+    return MZ_UNIT;
+}
+static V mz_bm_bytes_append_back(V *p, V a0, V a1, const char *site) {
+    if (p->t != T_BYTES) mz_panic(site, "internal error: bad mutating method `append_back`");
+    int64_t distance = mz_toi(a0), length = mz_toi(a1), len = BYT(*p)->len;
+    if (distance < 1 || distance > len || length < 0) mz_panicf(site, "append_back(%lld, %lld) is out of range for length %lld", (long long)distance, (long long)length, (long long)len);
+    if (length > INT64_MAX / 2 - len) mz_panic(site, "out of memory");
+    unsigned char *to = mz_bytes_grow(p, length);
+    if (!length) return MZ_UNIT;
+    const unsigned char *from = to - distance;
+    if (distance >= length) memcpy(to, from, (size_t)length);
+    else if (distance == 1) memset(to, *from, (size_t)length);
+    else
+        for (int64_t i = 0; i < length; i++) to[i] = from[i];
     return MZ_UNIT;
 }
 static V mz_bm_bytes_append(V *p, V a0, V a1, const char *site) {

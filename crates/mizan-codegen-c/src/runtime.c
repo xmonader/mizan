@@ -2340,6 +2340,15 @@ BI(is_ok) { UNUSED; return mz_bool(mz_good(r, "is_ok", site)); }
 BI(is_none) { UNUSED; return mz_bool(!mz_good(r, "is_none", site)); }
 BI(is_err) { UNUSED; return mz_bool(!mz_good(r, "is_err", site)); }
 BI(or) { UNUSED; return mz_good(r, "or", site) ? mz_dup(mz_inner(r)) : mz_dup(a0); }
+/* `or` at its place: the built-in variants are told apart without a call. */
+MZ_INLINE V mz_or(V r, V a0, const char *site) {
+    if (MZ_KIND(r) == T_VAR) {
+        const MzDesc *d = mz_vd(r);
+        if (d == &MZ_D_SOME || d == &MZ_D_OK) return mz_dup(mz_vf(r, 0));
+        if (d == &MZ_D_NONE) return mz_dup(a0);
+    }
+    return mz_b_or(r, a0, MZ_UNIT, site);
+}
 BI(ok) { UNUSED; return mz_good(r, "ok", site) ? mz_some(mz_dup(mz_inner(r))) : mz_none(); }
 BI(ok_or) { UNUSED; return mz_good(r, "ok_or", site) ? mz_ok(mz_dup(mz_inner(r))) : mz_err(mz_dup(a0)); }
 BI(and_then) {

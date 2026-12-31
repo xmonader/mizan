@@ -123,6 +123,14 @@ impl<'a> Interp<'a> {
                 }
                 mk(b[lo as usize..hi as usize].to_vec())
             }
+            "u16_le" | "u16_be" | "u32_le" | "u32_be" | "i64_le" | "i64_be" => {
+                let width = if m.starts_with("u16") { 2 } else if m.starts_with("u32") { 4 } else { 8 };
+                let found = usize::try_from(int(a0)).ok().and_then(|at| b.get(at..at.checked_add(width)?));
+                opt(found.map(|part| {
+                    let add = |x: u64, b: &u8| x << 8 | u64::from(*b);
+                    (if m.ends_with("be") { part.iter().fold(0, add) } else { part.iter().rev().fold(0, add) }) as i64
+                }))
+            }
             "take" => mk(b[..clamp(int(a0))].to_vec()),
             "skip" => mk(b[clamp(int(a0))..].to_vec()),
             "concat" => mk([&b[..], raw(a0)].concat()),
@@ -141,7 +149,9 @@ impl<'a> Interp<'a> {
 
     /// `push` and `append`.
     pub(super) fn bytes_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<Value<'a>> {
-        let a0 = args.into_iter().next().unwrap_or(Value::Unit);
+        let mut args = args.into_iter();
+        let mut next = || args.next().unwrap_or(Value::Unit);
+        let (a0, a1, a2) = (next(), next(), next());
         let res = match self.at_mut(place) {
             Ok(Value::Bytes(b)) => match m.strip_prefix("bytes_").unwrap_or(m) {
                 "push" => to_byte(int(&a0)).map(|x| Rc::make_mut(b).push(x)),
@@ -149,6 +159,17 @@ impl<'a> Interp<'a> {
                     Rc::make_mut(b).extend_from_slice(raw(&a0));
                     Ok(())
                 }
+                "append_slice" => {
+                    let (other, lo, hi) = (raw(&a0), int(&a1), int(&a2));
+                    match usize::try_from(lo).ok().zip(usize::try_from(hi).ok()).and_then(|(lo, hi)| other.get(lo..hi)) {
+                        Some(part) => {
+                            Rc::make_mut(b).extend_from_slice(part);
+                            Ok(())
+                        }
+                        None => Err(format!("slice {lo}..<{hi} is out of range for length {}", other.len())),
+                    }
+                }
+                "append_back" => append_back(Rc::make_mut(b), int(&a0), int(&a1)),
                 m => Err(format!("internal error: bad mutating method `{m}`")),
             },
             Ok(_) => Err(format!("internal error: bad mutating method `{m}`")),
@@ -159,4 +180,20 @@ impl<'a> Interp<'a> {
             Err(msg) => self.panic(span, msg),
         }
     }
+}
+
+/// `length` more bytes, each the one `distance` before it.
+fn append_back(b: &mut Vec<u8>, distance: i64, length: i64) -> Result<(), String> {
+    let len = b.len();
+    let (Some(d), Ok(mut left)) = (usize::try_from(distance).ok().filter(|d| (1..=len).contains(d)), usize::try_from(length)) else {
+        return Err(format!("append_back({distance}, {length}) is out of range for length {len}"));
+    };
+    b.try_reserve(left).map_err(|_| "out of memory".to_string())?;
+    while left > 0 {
+        let step = left.min(d);
+        let from = b.len() - d;
+        b.extend_from_within(from..from + step);
+        left -= step;
+    }
+    Ok(())
 }
