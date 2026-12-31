@@ -40,6 +40,14 @@ static V mz_utf8_lossy(const unsigned char *s, int64_t n) {
     return sb_done(&b);
 }
 BI(bytes_to_text_lossy) { UNUSED; if (r.t != T_BYTES) mz_nomethod("to_text_lossy", r, site); return mz_utf8_lossy(BYT(r)->p, BYT(r)->len); }
+BI(bytes_slice_text) {
+    UNUSED; BYTES_RECV("slice_text");
+    int64_t lo = mz_toi(a0), hi = mz_toi(a1);
+    if (lo < 0 || hi < lo || hi > B->len) mz_panicf(site, "slice %lld..<%lld is out of range for length %lld", (long long)lo, (long long)hi, (long long)B->len);
+    const unsigned char *p = hi > lo ? B->p + lo : (const unsigned char *)"";
+    if (mz_utf8_prefix(p, hi - lo) == hi - lo) return mz_str((const char *)p, hi - lo);
+    return mz_utf8_lossy(p, hi - lo);
+}
 
 /* The NetError variants and the Datagram record, set by the generated program's init. */
 enum { NE_DENIED, NE_REFUSED, NE_TIMEOUT, NE_BADADDR, NE_TOOLARGE, NE_CLOSED, NE_OTHER, NE_DATAGRAM, NE_N };

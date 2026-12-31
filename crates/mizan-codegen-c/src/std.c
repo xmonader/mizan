@@ -916,6 +916,15 @@ static V mz_bm_bytes_append_slice(V *p, V a0, V a1, V a2, const char *site) {
     mz_drop(a0);
     return MZ_UNIT;
 }
+static V mz_bm_bytes_append_text(V *p, V a0, V a1, const char *site) {
+    (void)a1;
+    if (p->t != T_BYTES || a0.t != T_STR) mz_panic(site, "internal error: bad mutating method `append_text`");
+    int64_t n = STR(a0)->len;
+    unsigned char *to = mz_bytes_grow(p, n);
+    if (n) memcpy(to, STR(a0)->s, (size_t)n);
+    mz_drop(a0);
+    return MZ_UNIT;
+}
 static V mz_bm_bytes_append_back(V *p, V a0, V a1, const char *site) {
     if (p->t != T_BYTES) mz_panic(site, "internal error: bad mutating method `append_back`");
     int64_t distance = mz_toi(a0), length = mz_toi(a1), len = BYT(*p)->len;

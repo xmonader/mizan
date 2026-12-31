@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `Bytes.slice_text` and `Bytes.append_text`.
 - The deadline of a scope ends every wait inside it at once: `sleep`, `select`, channels, `join`,
   `ask`, child processes, file locks, watchers. So does a task that fails, for its siblings and the
   body of the scope. A fake clock counts deadlines in its own time.

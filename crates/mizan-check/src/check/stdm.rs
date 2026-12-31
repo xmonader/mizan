@@ -75,8 +75,10 @@ impl<'a> Ck<'a> {
                     "append" => change(vec![bytes()]),
                     "append_slice" => change(vec![bytes(), Int, Int]),
                     "append_back" => change(vec![Int, Int]),
+                    "append_text" => change(vec![Str]),
                     "set_u32_le" => change(vec![Int, Int]),
                     "match_length" => pure(vec![Int, Int, Int], Int, &res),
+                    "slice_text" => pure(vec![Int, Int], Str, &res),
                     _ => None,
                 }
             }

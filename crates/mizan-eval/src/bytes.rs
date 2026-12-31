@@ -147,6 +147,13 @@ impl<'a> Interp<'a> {
                 Err(e) => err(string(format!("invalid UTF-8 at byte offset {}", e.valid_up_to()))),
             },
             "to_text_lossy" => string(String::from_utf8_lossy(b)),
+            "slice_text" => {
+                let (lo, hi) = (int(a0), int(a1));
+                if lo < 0 || hi < lo || hi > n {
+                    return self.panic(span, format!("slice {lo}..<{hi} is out of range for length {n}"));
+                }
+                string(String::from_utf8_lossy(&b[lo as usize..hi as usize]))
+            }
             _ => return Ok(None),
         }))
     }
@@ -186,6 +193,10 @@ impl<'a> Interp<'a> {
                     }
                 }
                 "append_back" => append_back(Rc::make_mut(b), int(&a0), int(&a1)),
+                "append_text" => {
+                    Rc::make_mut(b).extend_from_slice(str_of(&a0).as_bytes());
+                    Ok(())
+                }
                 m => Err(format!("internal error: bad mutating method `{m}`")),
             },
             Ok(_) => Err(format!("internal error: bad mutating method `{m}`")),

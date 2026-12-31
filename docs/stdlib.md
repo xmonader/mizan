@@ -180,6 +180,7 @@ code that the wasm target builds from.
 | `to_list() -> List[Int]`, `for x in b` | the bytes as `Int`s |
 | `to_text() -> Result[String, String]` | strict UTF-8; `Err("invalid UTF-8 at byte offset n")`, `n` the start of the first bad sequence |
 | `to_text_lossy() -> String` | each invalid sequence becomes U+FFFD |
+| `slice_text(lo, hi) -> String` | the text of bytes `lo..<hi`, U+FFFD for what is not UTF-8; without making the slice |
 | `u16_le(i)`, `u16_be(i)`, `u32_le(i)`, `u32_be(i)`, `i64_le(i)`, `i64_be(i)` `-> Option[Int]` | the integer at bytes `i..` in little or big endian; `None` unless all of it lies inside `b` |
 
 On a `var` (or a field or element of one):
@@ -188,6 +189,7 @@ On a `var` (or a field or element of one):
 | --- | --- |
 | `b.push(x)`, `b.append(other)` | amortized O(1) per byte while the storage is not shared |
 | `b.append_slice(other, lo, hi)` | as `b.append(other.slice(lo, hi))`, without making the slice |
+| `b.append_text(s)` | adds the UTF-8 bytes of a `String`, as `b.append(Bytes.from_text(s))` |
 | `b.append_back(distance, length)` | `length` more bytes, each a copy of the one `distance` before it: the copy of LZ compression, and with `distance` 1 a fill |
 | `b[i] = v`, `b[i] += 1`, ... | store a byte |
 | `b.set_u32_le(at, v)` | write four bytes over those at `at`, low byte first: a table of 32-bit numbers takes a quarter of the memory of a `List[Int]` |

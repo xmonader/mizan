@@ -7,6 +7,7 @@
 // expect-output: abcdefgh12345678abcdefghhhhhhhhhhhhhhhhabcdyz
 // expect-output: 45 46
 // expect-output: 4278190081 1 255 0
+// expect-output: xé€ é€ �� [] 6 1
 fn main(sys: System) -> Unit {
   let out = sys.out
   var b = Bytes.from_text("abcdefgh12345678abcdefgh")
@@ -36,4 +37,11 @@ fn main(sys: System) -> Unit {
   let before = word
   word.set_u32_le(1, 4278190081)
   out.print_line("${word.u32_le(1).or(0)} ${word[1]} ${word[4]} ${before.u32_le(1).or(1)}")
+  var text = Bytes.from_text("x")
+  let short = text
+  text.append_text("é€")
+  text.append_text("")
+  out.print_line(
+    "${text.slice_text(0, text.len())} ${text.slice_text(1, 6)} ${text.slice_text(2, 4)} [${text.slice_text(3, 3)}] ${text.len()} ${short.len()}",
+  )
 }

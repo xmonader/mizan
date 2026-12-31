@@ -59,7 +59,7 @@ pub const BUILTINS: &[&str] = &[
     // Bytes (std.c)
     "bytes_len", "bytes_is_empty", "bytes_get", "bytes_slice", "bytes_take", "bytes_skip", "bytes_concat",
     "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text", "bytes_to_text_lossy",
-    "bytes_u16_le", "bytes_u16_be", "bytes_u32_le", "bytes_u32_be", "bytes_i64_le", "bytes_i64_be", "bytes_match_length",
+    "bytes_u16_le", "bytes_u16_be", "bytes_u32_le", "bytes_u32_be", "bytes_i64_le", "bytes_i64_be", "bytes_match_length", "bytes_slice_text",
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
@@ -190,7 +190,7 @@ pub const STATIC_BUILTINS: &[&str] = &["parse_float", "float_from_bits", "parse_
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_from_latin1", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
     "list_reverse", "list_append", "map_update", "set_insert", "set_remove",
-    "bytes_push", "bytes_append", "bytes_append_slice", "bytes_append_back", "bytes_set_u32_le",
+    "bytes_push", "bytes_append", "bytes_append_slice", "bytes_append_back", "bytes_set_u32_le", "bytes_append_text",
     "crypto_sha1", "crypto_sha256", "crypto_sha512"];
 
 /// The bytes that the static built-in `m` makes of a literal, when it can do so without failing.
