@@ -1,0 +1,42 @@
+// A prompt that completes a few words and reads on while a parenthesis is open.
+// `mizan run pkg/readline/example`, after `mizan pkg lock pkg/readline/example`.
+module main
+
+import std.path.{Path}
+import readline.reader.{Reader, Read}
+
+fn balanced(text: String) -> Bool {
+  var open = 0
+  for c in text.codes() {
+    if c == 40 { open += 1 }
+    if c == 41 { open -= 1 }
+  }
+  open <= 0
+}
+
+fn words(before: String) -> List[String] = ["help", "history", "hello", "quit"]
+
+fn main(sys: System) -> Unit {
+  var reader = Reader.new()
+  reader.completes_when(balanced)
+  reader.completes_with(words)
+  match sys.env.get("READLINE_HISTORY") {
+    Some(path) => match reader.keep_history(sys.fs, path: Path.from(path)) {
+      Ok(_) => {}
+      Err(e) => sys.err.print_line(e.message())
+    }
+    None => {}
+  }
+  while true {
+    match reader.read(sys.stdin, out: sys.out, prompt: "> ") {
+      Ok(Line(text: "quit")) => break
+      Ok(Line(text: text)) => sys.out.print_line("read ${[text]}")
+      Ok(Interrupted) => sys.out.print_line("interrupted")
+      Ok(EndOfInput) => break
+      Err(e) => {
+        sys.err.print_line(e.message)
+        break
+      }
+    }
+  }
+}

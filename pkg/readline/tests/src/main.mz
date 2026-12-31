@@ -1,0 +1,196 @@
+// The tests of pkg/readline: `mizan pkg lock pkg/readline/tests && mizan run pkg/readline/tests`.
+module main
+
+import std.path.{Path}
+import readline.keys.{Key, decode, cleaned}
+import readline.editor.{Editor, Act}
+import readline.screen.{Screen}
+import readline.reader.{Reader, Read, to_history_line, from_history_line}
+
+record Checks {
+  out: Out
+  passed: Int
+  failed: Int
+}
+
+impl Checks {
+  fn that(inout self, ok: Bool, what: String) -> Unit {
+    if ok {
+      self.passed += 1
+    } else {
+      self.failed += 1
+      self.out.print_line("FAIL: " + what)
+    }
+  }
+
+  fn eq[T: Eq](inout self, got: T, want: T, what: String) -> Unit {
+    self.that(got == want, what: "${what}: got ${got}, want ${want}")
+  }
+}
+
+fn esc(rest: String) -> String = 27.to_char() + rest
+
+fn keys_of(text: String) -> List[Key] = decode(Bytes.from_text(text)).keys
+
+// Type `text` at the editor, and give what the last key led to.
+fn type_in(inout editor: Editor, text: String) -> Act {
+  var last: Act = Redraw
+  for key in keys_of(text) {
+    last = editor.key(key)
+  }
+  last
+}
+
+fn decoding(inout t: Checks) -> Unit {
+  t.eq(keys_of("aé"), want: [Text(text: "a"), Text(text: "é")], what: "characters")
+  t.eq(
+    keys_of(esc("[A") + esc("[B") + esc("OC") + esc("[D")),
+    want: [Up, Down, Right, Left],
+    what: "arrows",
+  )
+  t.eq(
+    keys_of(esc("[1;5C") + esc("[1;3D") + esc("[3~") + esc("[H") + esc("[4~")),
+    want: [WordRight, WordLeft, Delete, Home, End],
+    what: "sequences",
+  )
+  t.eq(
+    keys_of("\r\n\t" + esc("\r") + esc("b")),
+    want: [Enter, Tab, Newline, WordLeft],
+    what: "enter",
+  )
+  t.eq(
+    keys_of(esc("[200~x\r\ny\t" + esc("[2J") + "z") + esc("[201~") + "w"),
+    want: [Paste(text: "x\ny  [2Jz"), Text(text: "w")],
+    what: "paste",
+  )
+  t.eq(cleaned("a\u{9b}31m\u{7}b"), want: "a31mb", what: "cleaned")
+  // A key cut in two waits for the rest.
+  for cut in ["a" + esc(""), "a" + esc("["), "a" + esc("[1;"), "a" + esc("[200~abc")] {
+    let d = decode(Bytes.from_text(cut))
+    t.eq((d.keys, d.used), want: ([Text(text: "a")], 1), what: "cut")
+  }
+  let half = Bytes.from_text("é").take(1)
+  t.eq(decode(half).used, want: 0, what: "half a character")
+}
+
+fn editing(inout t: Checks) -> Unit {
+  var e = Editor.new()
+  let _ = type_in(inout e, text: "hello world")
+  let _ = type_in(inout e, text: esc("[D") + esc("[D") + "\u{8}X")
+  t.eq(e.text(), want: "hello woXld", what: "backspace and insert")
+  t.eq(e.before(), want: "hello woX", what: "cursor")
+  let _ = type_in(inout e, text: "\u{1}>\u{5}<")
+  t.eq(e.text(), want: ">hello woXld<", what: "home and end")
+  let _ = type_in(inout e, text: "\u{17}")
+  t.eq(e.text(), want: ">hello ", what: "kill word")
+  let _ = type_in(inout e, text: "\u{19}\u{19}")
+  t.eq(e.text(), want: ">hello woXld<woXld<", what: "yank")
+  let _ = type_in(inout e, text: esc("b") + "\u{b}")
+  t.eq(e.text(), want: ">hello ", what: "kill to end")
+  let _ = type_in(inout e, text: "\u{15}")
+  t.eq(e.text(), want: "", what: "kill to start")
+  t.eq(type_in(inout e, text: "\u{4}"), want: Stop, what: "end of input")
+  t.eq(type_in(inout e, text: "ab\u{3}"), want: Cancel, what: "interrupt")
+
+  // What a reader sees as one character is deleted as one.
+  e.begin()
+  let _ = type_in(inout e, text: "e\u{301}👍🏽🇫🇷")
+  let _ = type_in(inout e, text: "\u{8}")
+  t.eq(e.text(), want: "e\u{301}👍🏽", what: "a flag")
+  let _ = type_in(inout e, text: "\u{8}\u{8}")
+  t.eq(e.text(), want: "", what: "an accent")
+}
+
+fn history(inout t: Checks) -> Unit {
+  var e = Editor.new()
+  t.that(e.remember("one"), what: "remember")
+  t.that(not e.remember("one"), what: "not twice")
+  t.that(not e.remember("  "), what: "not blank")
+  t.that(e.remember("two\nlines"), what: "remember lines")
+  e.begin()
+  let _ = type_in(inout e, text: "draft" + esc("[A"))
+  t.eq(e.text(), want: "two\nlines", what: "up")
+  // Up moves within the input before it goes further back.
+  let _ = type_in(inout e, text: esc("[A"))
+  t.eq(e.before(), want: "two", what: "up a line")
+  let _ = type_in(inout e, text: esc("[A"))
+  t.eq(e.text(), want: "one", what: "older")
+  let _ = type_in(inout e, text: esc("[A") + esc("[B") + esc("[B"))
+  t.eq(e.text(), want: "draft", what: "back to the draft")
+  for entry in ["a\\b", "a\nb", "\\n", "x\\\ny"] {
+    t.eq(from_history_line(to_history_line(entry)), want: entry, what: "history line")
+  }
+  t.eq(from_history_line(esc("[2Jx")), want: "[2Jx", what: "no controls from a file")
+}
+
+fn open_bracket(text: String) -> Bool = not text.ends_with("(")
+
+fn some_words(before: String) -> List[String] = ["help", "hello", "quit"]
+
+fn completion(inout t: Checks) -> Unit {
+  var e = Editor.new()
+  e.completes_with(some_words)
+  e.completes_when(open_bracket)
+  let _ = type_in(inout e, text: "say q\t")
+  t.eq(e.text(), want: "say quit", what: "the only one")
+  e.begin()
+  let _ = type_in(inout e, text: "h\t")
+  t.eq(e.text(), want: "hel", what: "the shared start")
+  t.eq(type_in(inout e, text: "\t"), want: Choices(names: ["help", "hello"]), what: "the choices")
+  e.begin()
+  t.eq(type_in(inout e, text: "f(\r"), want: Redraw, what: "not complete")
+  t.eq(type_in(inout e, text: "x\r"), want: Submit(text: "f(\nx"), what: "complete")
+}
+
+fn drawing(inout t: Checks) -> Unit {
+  let screen = Screen.new()
+  let one = screen.frame("> ", before: "ab", after: "c", width: 80, previous: 0)
+  t.eq(one.text, want: "\r" + esc("[J") + "> abc\r" + esc("[4C"), what: "one row")
+  t.eq(one.row, want: 0, what: "row")
+  // Six columns: two wide characters do not fit after three narrow ones and the prompt.
+  let wide = screen.frame("> ", before: "abc漢字", after: "", width: 6, previous: 2)
+  t.eq(wide.text, want: esc("[2A") + "\r" + esc("[J") + "> abc\r\n漢字\r" + esc("[4C"), what: "wrap")
+  t.eq(wide.row, want: 1, what: "wrapped row")
+  let full = screen.frame("> ", before: "abcd", after: "", width: 6, previous: 0)
+  t.eq(full.text, want: "\r" + esc("[J") + "> abcd\r\n\r", what: "a full row")
+  t.eq(full.row, want: 1, what: "the cursor goes on")
+  let lines = screen.frame("> ", before: "a\n", after: "b\nc", width: 20, previous: 0)
+  t.eq(
+    lines.text,
+    want: "\r" + esc("[J") + "> a\r\n.. b\r\n.. c" + esc("[1A") + "\r" + esc("[3C"),
+    what: "lines",
+  )
+}
+
+fn files(inout t: Checks) -> Unit {
+  let fs = Fs.fake()
+  let path = Path.from("history")
+  let _ = fs.write_text(path, "one\ntwo\\nlines\n")
+  var reader = Reader.new()
+  t.that(reader.keep_history(fs, path: path).is_ok(), what: "load")
+  var missing = Reader.new()
+  t.that(missing.keep_history(fs, path: Path.from("none")).is_ok(), what: "no file yet")
+  var long: List[String] = []
+  for i in 0..<1500 {
+    long.push("entry ${i}\n")
+  }
+  let _ = fs.write_text(path, long.join(""))
+  var trimmed = Reader.new()
+  let _ = trimmed.keep_history(fs, path: path)
+  match fs.read_text(path) {
+    Ok(text) => t.eq(text.lines().len(), want: 1000, what: "the oldest are dropped")
+    Err(_) => t.that(false, what: "read")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  decoding(inout t)
+  editing(inout t)
+  history(inout t)
+  completion(inout t)
+  drawing(inout t)
+  files(inout t)
+  sys.out.print_line("readline: ${t.passed} passed, ${t.failed} failed")
+  assert t.failed == 0
+}

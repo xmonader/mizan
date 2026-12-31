@@ -600,6 +600,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [sqlite](pkg/sqlite) | SQLite through the system's `libsqlite3`, with the `sql.db.Database` trait, prepared statements, transactions and a connection pool |
 | [sql](pkg/sql) | The part of database access that does not depend on the database: values, rows, errors, the `Database` trait, transactions and migrations |
 | [tar](pkg/tar) | Tar archives in memory: reading ustar, pax and GNU long names, writing, `.tar.gz` through `std.compress`, and safe extraction |
+| [readline](pkg/readline) | Line editing with history, completion and multi-line input |
 | [terminal](pkg/terminal) | Colours, tables, progress bars and spinners, and the cleaning of untrusted text |
 | [testing](pkg/testing) | What `mizan test` does not do: properties over generated values with shrinking, named table cases, readable differences, snapshot files, test directories and state-machine tests |
 | [web](pkg/web) | What `std.http`'s server and router leave to a service: middleware, cookies and sessions, CSRF, forms, typed parameters, static files and JSON errors |

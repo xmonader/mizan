@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `pkg/readline` edits lines on a terminal, with history, completion and multi-line input.
 - `sys.stdin` has `read_some` and `set_raw` (raw mode of a terminal), and `sys.out` has `width`.
 - `std.watch` tells when files change: inotify on Linux, looking at intervals elsewhere.
 - `mizan run --watch` and `mizan test --watch` run again when a source file changes.

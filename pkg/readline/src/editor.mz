@@ -1,0 +1,319 @@
+// The line being typed and what each key does to it, without any terminal.
+module editor
+
+import std.unicode.{Unicode}
+import keys.{Key}
+
+// What a key leads to.
+pub enum Act {
+  // Show the line again.
+  Redraw
+  // Enter on a complete input.
+  Submit(text: String)
+  // Ctrl-C: the input is dropped.
+  Cancel
+  // Ctrl-D on an empty line.
+  Stop
+  // Tab with several ways to go on.
+  Choices(names: List[String])
+  // Ctrl-L.
+  ClearScreen
+}
+
+// The text left and right of the cursor, as the characters a reader sees (grapheme clusters).
+pub record Editor {
+  left: List[String]
+  right: List[String]
+  history: List[String]
+  // Which entry of `history` is shown; `history.len()` for the line being typed.
+  at: Int
+  draft: String
+  killed: String
+  // Whether `text` is all there is to read: if not, Enter starts a new line.
+  complete: fn(String) -> Bool
+  // For the text before the cursor, the ways its last word may go on, each the whole word.
+  suggest: fn(String) -> List[String]
+}
+
+fn always(text: String) -> Bool = true
+
+fn nothing(text: String) -> List[String] = []
+
+fn joined(parts: List[String]) -> String = parts.join("")
+
+fn is_space(cluster: String) -> Bool = cluster == " " or cluster == "\n" or cluster == "\r\n"
+
+// The longest start that all of `words` share.
+fn shared(words: List[String]) -> String {
+  if words.is_empty() { return "" }
+  var common = words[0].codes()
+  for word in words {
+    let codes = word.codes()
+    var n = 0
+    while n < common.len() and n < codes.len() and common[n] == codes[n] {
+      n += 1
+    }
+    common = common.take(n)
+  }
+  String.from_codes(common)
+}
+
+impl Editor {
+  pub fn new() -> Editor = Editor(
+    left: [],
+    right: [],
+    history: [],
+    at: 0,
+    draft: "",
+    killed: "",
+    complete: always,
+    suggest: nothing,
+  )
+
+  // The whole input.
+  pub fn text(self) -> String = joined(self.left) + joined(self.right)
+
+  // What is after the cursor.
+  pub fn after(self) -> String = joined(self.right)
+
+  // Enter submits only an input for which `complete` is true; else it starts a new line.
+  pub fn completes_when(inout self, complete: fn(String) -> Bool) -> Unit {
+    self.complete = complete
+  }
+
+  // Tab asks `suggest` for the ways the last word of the text before the cursor may go on, each
+  // the whole word.
+  pub fn completes_with(inout self, suggest: fn(String) -> List[String]) -> Unit {
+    self.suggest = suggest
+  }
+
+  // Whether `text` is all there is to read.
+  pub fn is_complete(self, text: String) -> Bool {
+    let complete = self.complete
+    complete(text)
+  }
+
+  // What is before the cursor.
+  pub fn before(self) -> String = joined(self.left)
+
+  // An empty line, for the next input.
+  pub fn begin(inout self) -> Unit {
+    self.left = []
+    self.right = []
+    self.at = self.history.len()
+    self.draft = ""
+  }
+
+  // Keeps `entry` for Up, unless it is blank or the last one again.
+  pub fn remember(inout self, entry: String) -> Bool {
+    if entry.trim() == "" or self.history.last() == Some(entry) { return false }
+    self.history.push(entry)
+    true
+  }
+
+  fn show(inout self, text: String) -> Unit {
+    self.left = Unicode.graphemes(text)
+    self.right = []
+  }
+
+  pub fn insert(inout self, text: String) -> Unit {
+    // Only the last character can join what is typed: an accent, or the second half of a flag.
+    var tail = text
+    match self.left.pop() {
+      Some(cluster) => { tail = cluster + text }
+      None => {}
+    }
+    for cluster in Unicode.graphemes(tail) {
+      self.left.push(cluster)
+    }
+  }
+
+  fn go_left(inout self) -> Unit {
+    match self.left.pop() {
+      Some(cluster) => self.right.insert(0, cluster)
+      None => {}
+    }
+  }
+
+  fn go_right(inout self) -> Unit {
+    if not self.right.is_empty() {
+      let cluster = self.right.remove(0)
+      self.left.push(cluster)
+    }
+  }
+
+  // Where the word before the cursor starts, in `left`.
+  fn word_start(self) -> Int {
+    var i = self.left.len()
+    while i > 0 and is_space(self.left[i - 1]) {
+      i -= 1
+    }
+    while i > 0 and not is_space(self.left[i - 1]) {
+      i -= 1
+    }
+    i
+  }
+
+  // How much of `right` the word after the cursor takes.
+  fn word_end(self) -> Int {
+    var i = 0
+    while i < self.right.len() and is_space(self.right[i]) {
+      i += 1
+    }
+    while i < self.right.len() and not is_space(self.right[i]) {
+      i += 1
+    }
+    i
+  }
+
+  // Where the current line starts in `left`, and where it ends in `right`.
+  fn line_start(self) -> Int {
+    var i = self.left.len()
+    while i > 0 and not self.left[i - 1].ends_with("\n") {
+      i -= 1
+    }
+    i
+  }
+
+  fn line_end(self) -> Int {
+    var i = 0
+    while i < self.right.len() and not self.right[i].ends_with("\n") {
+      i += 1
+    }
+    i
+  }
+
+  fn move_to_start(inout self) -> Unit {
+    let keep = self.line_start()
+    self.right = self.left.skip(keep).concat(self.right)
+    self.left = self.left.take(keep)
+  }
+
+  fn move_to_end(inout self) -> Unit {
+    let take = self.line_end()
+    self.left = self.left.concat(self.right.take(take))
+    self.right = self.right.skip(take)
+  }
+
+  // Up and Down move between the lines of the input, and past the first and last line through
+  // the history.
+  fn up(inout self) -> Unit {
+    let start = self.line_start()
+    if start > 0 {
+      let column = self.left.len() - start
+      self.move_to_start()
+      self.go_left()
+      self.move_to_start()
+      for i in 0..<column.min(self.line_end()) {
+        self.go_right()
+      }
+    } else if self.at > 0 {
+      if self.at == self.history.len() { self.draft = self.text() }
+      self.at -= 1
+      self.show(self.history[self.at])
+    }
+  }
+
+  fn down(inout self) -> Unit {
+    let column = self.left.len() - self.line_start()
+    let end = self.line_end()
+    if end < self.right.len() {
+      self.move_to_end()
+      self.go_right()
+      for i in 0..<column.min(self.line_end()) {
+        self.go_right()
+      }
+    } else if self.at < self.history.len() {
+      self.at += 1
+      self.show(if self.at == self.history.len() { self.draft } else { self.history[self.at] })
+    }
+  }
+
+  fn tab(inout self) -> Act {
+    let before = self.before()
+    let word = joined(self.left.skip(self.left.len() - self.word_length()))
+    let suggest = self.suggest
+    let found = suggest(before).filter(fn(name) => name.starts_with(word))
+    let common = shared(found)
+    if common.len() > word.len() {
+      self.insert(common.slice(word.len(), common.len()))
+      Redraw
+    } else if found.len() > 1 {
+      Choices(names: found)
+    } else {
+      Redraw
+    }
+  }
+
+  // The clusters of the word the cursor is at the end of: none after a space.
+  fn word_length(self) -> Int {
+    var i = self.left.len()
+    while i > 0 and not is_space(self.left[i - 1]) {
+      i -= 1
+    }
+    self.left.len() - i
+  }
+
+  pub fn key(inout self, key: Key) -> Act {
+    match key {
+      Text(text: text) => self.insert(text)
+      Paste(text: text) => self.insert(text)
+      Newline => self.insert("\n")
+      Enter => {
+        let text = self.text()
+        let complete = self.complete
+        if complete(text) { return Submit(text: text) }
+        self.insert("\n")
+      }
+      Backspace => { let _ = self.left.pop() }
+      Delete => { if not self.right.is_empty() { let _ = self.right.remove(0) } }
+      Left => self.go_left()
+      Right => self.go_right()
+      Up => self.up()
+      Down => self.down()
+      Home => self.move_to_start()
+      End => self.move_to_end()
+      WordLeft => {
+        let keep = self.word_start()
+        self.right = self.left.skip(keep).concat(self.right)
+        self.left = self.left.take(keep)
+      }
+      WordRight => {
+        let take = self.word_end()
+        self.left = self.left.concat(self.right.take(take))
+        self.right = self.right.skip(take)
+      }
+      KillToEnd => {
+        // At the end of a line, the line end itself.
+        let take = self.line_end().max(1).min(self.right.len())
+        self.killed = joined(self.right.take(take))
+        self.right = self.right.skip(take)
+      }
+      KillToStart => {
+        let keep = self.line_start()
+        self.killed = joined(self.left.skip(keep))
+        self.left = self.left.take(keep)
+      }
+      KillWordLeft => {
+        let keep = self.word_start()
+        self.killed = joined(self.left.skip(keep))
+        self.left = self.left.take(keep)
+      }
+      KillWordRight => {
+        let take = self.word_end()
+        self.killed = joined(self.right.take(take))
+        self.right = self.right.skip(take)
+      }
+      Yank => self.insert(self.killed)
+      Tab => return self.tab()
+      Interrupt => return Cancel
+      Eof => {
+        if self.left.is_empty() and self.right.is_empty() { return Stop }
+        if not self.right.is_empty() { let _ = self.right.remove(0) }
+      }
+      Clear => return ClearScreen
+      Ignored => {}
+    }
+    Redraw
+  }
+}

@@ -1,0 +1,78 @@
+// What to write to show the input, on a terminal with VT100 control sequences.
+module screen
+
+import std.unicode.{Unicode}
+import terminal.text.{Columns, strip}
+
+// The text to write, and on which of its rows the cursor is left.
+pub record Frame {
+  pub text: String
+  pub row: Int
+}
+
+pub record Screen {
+  columns: Columns
+}
+
+// Rows and the column reached while laying out.
+record Place {
+  out: List[String]
+  row: Int
+  column: Int
+}
+
+pub fn escape(rest: String) -> String = 27.to_char() + "[" + rest
+
+fn put(inout place: Place, columns: Columns, text: String, width: Int) {
+  for cluster in Unicode.graphemes(text) {
+    if cluster.ends_with("\n") {
+      place.out.push("\r\n.. ")
+      place.row += 1
+      place.column = 3
+    } else {
+      // A cluster of one column or two: an emoji made of several code points is drawn wide.
+      let wide = columns.of(cluster).min(2)
+      if place.column + wide > width {
+        place.out.push("\r\n")
+        place.row += 1
+        place.column = 0
+      }
+      place.out.push(cluster)
+      place.column += wide
+    }
+  }
+}
+
+impl Screen {
+  pub fn new() -> Screen = Screen(columns: Columns.new())
+
+  // `prompt`, then the text before and after the cursor, over a frame that left the cursor on
+  // row `previous`. `width` is that of the terminal, 4 at least.
+  pub fn frame(self, prompt: String, before: String, after: String, width: Int, previous: Int) -> Frame {
+    let wide = width.max(4)
+    var place = Place(out: [], row: 0, column: 0)
+    if previous > 0 { place.out.push(escape("${previous}A")) }
+    place.out.push("\r" + escape("J") + prompt)
+    let shown = self.columns.of(strip(prompt))
+    place.row = shown / wide
+    place.column = shown % wide
+    put(inout place, columns: self.columns, text: before, width: wide)
+    if place.column >= wide {
+      place.out.push("\r\n")
+      place.row += 1
+      place.column = 0
+    }
+    let row = place.row
+    let column = place.column
+    put(inout place, columns: self.columns, text: after, width: wide)
+    // A full row leaves the cursor on it; go on to the next so that the rows count.
+    if place.column >= wide {
+      place.out.push("\r\n")
+      place.row += 1
+    }
+    if place.row > row { place.out.push(escape("${place.row - row}A")) }
+    place.out.push("\r")
+    if column > 0 { place.out.push(escape("${column}C")) }
+    Frame(text: place.out.join(""), row: row)
+  }
+}

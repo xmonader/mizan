@@ -1,0 +1,7 @@
+[package]
+name = "readline_tests"
+version = "0.1.0"
+
+[dependencies]
+readline = { path = "..", allow = ["Fs", "In", "Out"] }
+terminal = { path = "../../terminal" }

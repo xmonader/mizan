@@ -1,0 +1,228 @@
+// Reading input with editing on a terminal, and plainly from anything else.
+//
+// ```mizan fragment
+// var reader = Reader.new()
+// let loaded = reader.keep_history(sys.fs, path: Path.from(".myapp_history"))
+// while true {
+//   match reader.read(sys.stdin, out: sys.out, prompt: "> ")? {
+//     Line(text: text) => run(text)
+//     Interrupted => continue
+//     EndOfInput => break
+//   }
+// }
+// ```
+module reader
+
+import std.fs.{FsError}
+import std.io.{IoError}
+import std.path.{Path}
+import editor.{Editor, Act}
+import keys.{Key, decode}
+import screen.{Screen, escape}
+
+pub enum Read {
+  // What was entered, without the line end; several lines when `complete` asked for more.
+  Line(text: String)
+  // Ctrl-C.
+  Interrupted
+  // Ctrl-D, or the end of the input.
+  EndOfInput
+}
+
+pub record Reader {
+  editor: Editor
+  screen: Screen
+  // Where entries are added, if `keep_history` was called.
+  file: Option[(Fs, Path)]
+  // Bytes and keys that arrived after the last input ended.
+  bytes: Bytes
+  keys: List[Key]
+}
+
+// How many entries the history file holds before the oldest are dropped.
+fn history_limit() -> Int = 1000
+
+// One line of the history file holds one entry: `\` and line ends are escaped.
+pub fn to_history_line(entry: String) -> String = entry.replace("\\", "\\\\").replace("\n", "\\n")
+
+pub fn from_history_line(line: String) -> String {
+  var out: List[Int] = []
+  var escaped = false
+  for c in line.codes() {
+    if escaped {
+      out.push(if c == 110 { 10 } else { c })
+      escaped = false
+    } else if c == 92 {
+      escaped = true
+    } else if c >= 32 and (c < 127 or c >= 160) {
+      out.push(c)
+    }
+  }
+  String.from_codes(out)
+}
+
+impl Reader {
+  pub fn new() -> Reader = Reader(
+    editor: Editor.new(),
+    screen: Screen.new(),
+    file: None,
+    bytes: Bytes.empty(),
+    keys: [],
+  )
+
+  // See `Editor.completes_when`.
+  pub fn completes_when(inout self, complete: fn(String) -> Bool) -> Unit {
+    self.editor.completes_when(complete)
+  }
+
+  // See `Editor.completes_with`.
+  pub fn completes_with(inout self, suggest: fn(String) -> List[String]) -> Unit {
+    self.editor.completes_with(suggest)
+  }
+
+  // Takes the entries of the file at `path`, and adds each new one to it. A file that does not
+  // exist is made at the first entry, readable only by its owner: input may hold secrets.
+  pub fn keep_history(inout self, fs: Fs, path: Path) -> Result[Unit, FsError] {
+    self.file = Some((fs, path))
+    if not fs.exists(path) { return Ok(()) }
+    let lines = fs.read_text(path)?.lines()
+    let kept = lines.skip((lines.len() - history_limit()).max(0))
+    for line in kept {
+      let _ = self.editor.remember(from_history_line(line))
+    }
+    if kept.len() < lines.len() { fs.write_text(path, kept.map(fn(l) => l + "\n").join(""))? }
+    Ok(())
+  }
+
+  fn remember(inout self, entry: String) -> Unit {
+    if not self.editor.remember(entry) { return }
+    match self.file {
+      // A history that cannot be written does not stop the program.
+      Some((fs, path)) => {
+        if not fs.exists(path) {
+          let _ = fs.write_text(path, "")
+          let _ = fs.set_permissions(path, 0o600)
+        }
+        let _ = fs.append_text(path, to_history_line(entry) + "\n")
+      }
+      None => {}
+    }
+  }
+
+  // Without a terminal: whole lines, until the input is complete.
+  fn plain(inout self, input: In, out: Out, prompt: String) -> Result[Read, IoError] {
+    if out.is_terminal() {
+      out.print(prompt)
+      let _ = out.flush()
+    }
+    var text = ""
+    var first = true
+    while true {
+      match input.read_line()? {
+        Some(line) => {
+          text = if first { line } else { text + "\n" + line }
+          first = false
+          if self.editor.is_complete(text) { break }
+        }
+        None => {
+          if first { return Ok(EndOfInput) }
+          break
+        }
+      }
+    }
+    Ok(Line(text: text))
+  }
+
+  fn keys_from(inout self, input: In) -> Result[Bool, IoError] {
+    let more = input.read_some()?
+    if more.is_empty() { return Ok(false) }
+    self.bytes.append(more)
+    let decoded = decode(self.bytes)
+    self.bytes = self.bytes.skip(decoded.used)
+    self.keys = decoded.keys
+    Ok(true)
+  }
+
+  fn edit(inout self, input: In, out: Out, prompt: String) -> Result[Read, IoError] {
+    self.editor.begin()
+    var row = 0
+    var redraw = true
+    while true {
+      if redraw {
+        let frame = self.screen.frame(
+          prompt,
+          before: self.editor.before(),
+          after: self.editor.after(),
+          width: out.width().or(80),
+          previous: row,
+        )
+        out.print(frame.text)
+        let _ = out.flush()
+        row = frame.row
+      }
+      if self.keys.is_empty() {
+        if not self.keys_from(input)? { return Ok(EndOfInput) }
+        redraw = false
+        if self.keys.is_empty() { continue }
+      }
+      redraw = true
+      // Several keys that arrived together are shown once.
+      while not self.keys.is_empty() {
+        let key = self.keys.remove(0)
+        match self.editor.key(key) {
+          Redraw => {}
+          ClearScreen => {
+            out.print(escape("2J") + escape("H"))
+            row = 0
+          }
+          Choices(names: names) => {
+            self.finish(out, prompt: prompt, row: row)
+            out.print(names.join("  ") + "\r\n")
+            row = 0
+          }
+          Submit(text: text) => {
+            self.finish(out, prompt: prompt, row: row)
+            self.remember(text)
+            return Ok(Line(text: text))
+          }
+          Cancel => {
+            self.finish(out, prompt: prompt, row: row)
+            return Ok(Interrupted)
+          }
+          Stop => {
+            self.finish(out, prompt: prompt, row: row)
+            return Ok(EndOfInput)
+          }
+        }
+      }
+    }
+    Ok(EndOfInput)
+  }
+
+  // Show the whole input with the cursor at its end, and leave the line.
+  fn finish(self, out: Out, prompt: String, row: Int) -> Unit {
+    let frame = self.screen.frame(
+      prompt,
+      before: self.editor.text(),
+      after: "",
+      width: out.width().or(80),
+      previous: row,
+    )
+    out.print(frame.text + "\r\n")
+    let _ = out.flush()
+  }
+
+  // The next input. On a terminal that can do it, with editing, history and completion.
+  pub fn read(inout self, input: In, out: Out, prompt: String) -> Result[Read, IoError] {
+    if not out.is_terminal() or not input.set_raw(true) {
+      return self.plain(input, out: out, prompt: prompt)
+    }
+    // Bracketed paste: what is pasted arrives marked, and is not taken for keys.
+    out.print(escape("?2004h"))
+    let result = self.edit(input, out: out, prompt: prompt)
+    out.print(escape("?2004l"))
+    let _ = out.flush()
+    let _ = input.set_raw(false)
+    result
+  }
+}
