@@ -9,7 +9,8 @@ pub struct Pki {
 }
 
 pub fn openssl_bin() -> Option<PathBuf> {
-    for p in ["/usr/bin/openssl", "/usr/local/bin/openssl"] {
+    // `/usr/bin/openssl` of macOS is LibreSSL, so the OpenSSL of Homebrew goes first.
+    for p in ["/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl", "/usr/bin/openssl", "/usr/local/bin/openssl"] {
         if Path::new(p).exists() {
             return Some(PathBuf::from(p));
         }
@@ -53,6 +54,12 @@ extendedKeyUsage = clientAuth
 [inter]
 basicConstraints = critical,CA:TRUE,pathlen:0
 keyUsage = critical,keyCertSign,cRLSign
+[req]
+distinguished_name = dn
+[dn]
+[root]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
 ";
 
 impl Pki {
@@ -86,17 +93,20 @@ impl Pki {
         Some(p)
     }
 
+    // LibreSSL writes the parameters of a curve in place of its name unless told otherwise, and adds
+    // the extensions of the system's configuration to those of `-addext`. Certificates may have
+    // neither (RFC 5480, RFC 5280), so both are said here.
     fn key(&self, name: &str, kind: &str) {
         let out = format!("{name}.key");
         match kind {
             "rsa" => run(&self.dir, &["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", &out]),
-            "p384" => run(&self.dir, &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384", "-out", &out]),
-            _ => run(&self.dir, &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", &out]),
+            "p384" => run(&self.dir, &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384", "-pkeyopt", "ec_param_enc:named_curve", "-out", &out]),
+            _ => run(&self.dir, &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-pkeyopt", "ec_param_enc:named_curve", "-out", &out]),
         }
     }
 
     fn csr(&self, name: &str, cn: &str) {
-        run(&self.dir, &["req", "-new", "-key", &format!("{name}.key"), "-out", &format!("{name}.csr"), "-subj", &format!("/CN={cn}")]);
+        run(&self.dir, &["req", "-new", "-config", "ca.cnf", "-key", &format!("{name}.key"), "-out", &format!("{name}.csr"), "-subj", &format!("/CN={cn}")]);
     }
 
     fn root(&self, name: &str, cn: &str, kind: &str) {
@@ -105,7 +115,7 @@ impl Pki {
             &self.dir,
             &[
                 "req", "-x509", "-new", "-key", &format!("{name}.key"), "-out", &format!("{name}.pem"), "-days", "30", "-subj", &format!("/CN={cn}"),
-                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                "-config", "ca.cnf", "-extensions", "root",
             ],
         );
     }
