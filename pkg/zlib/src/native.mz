@@ -1,0 +1,136 @@
+// The part of zlib that `zlib.stream` uses. `mizan build` checks the struct and the constants
+// against `zlib.h`.
+@trusted
+module native
+
+foreign "C" lib "z" header "zlib.h" {
+  const Z_OK: CInt = 0
+  const Z_STREAM_END: CInt = 1
+  const Z_NEED_DICT: CInt = 2
+  const Z_BUF_ERROR: CInt = -5
+  const Z_NO_FLUSH: CInt = 0
+  const Z_FINISH: CInt = 4
+  const Z_DEFLATED: CInt = 8
+  const Z_DEFAULT_STRATEGY: CInt = 0
+
+  // zlib keeps the address of its `z_stream`, which stays where it is until it is dropped.
+  pub struct z_stream {
+    next_in: Ptr[UInt8]
+    avail_in: CUInt
+    total_in: UInt64
+    next_out: Ptr[UInt8]
+    avail_out: CUInt
+    total_out: UInt64
+    msg: Ptr[CChar]
+    state: Ptr[Unit]
+    zalloc: Ptr[Unit] // null: zlib uses `malloc`
+    zfree: Ptr[Unit]
+    opaque: Ptr[Unit]
+    data_type: CInt
+    adler: UInt64
+    reserved: UInt64
+  }
+
+  fn zlibVersion() -> Ptr[CChar]
+  fn deflateInit2_(
+    strm: Ptr[z_stream],
+    level: CInt,
+    method: CInt,
+    window_bits: CInt,
+    mem_level: CInt,
+    strategy: CInt,
+    version: CStr,
+    stream_size: CInt,
+  ) -> CInt
+  fn deflate(strm: Ptr[z_stream], flush: CInt) -> CInt
+  fn deflateEnd(strm: Ptr[z_stream]) -> CInt
+  fn inflateInit2_(strm: Ptr[z_stream], window_bits: CInt, version: CStr, stream_size: CInt) -> CInt
+  fn inflate(strm: Ptr[z_stream], flush: CInt) -> CInt
+  fn inflateEnd(strm: Ptr[z_stream]) -> CInt
+}
+
+// The version of the library that runs, which the two `Init` functions compare with the header's.
+fn version(ffi: Foreign) -> String = zlibVersion().copy_cstr().to_text_lossy()
+
+// A stream that compresses. `deflateEnd` runs before its memory is freed.
+pub resource record Deflate {
+  pub strm: z_stream
+  ffi: Foreign
+  drop {
+    end_deflate(ffi, strm: strm.ptr())
+  }
+}
+
+pub resource record Inflate {
+  pub strm: z_stream
+  ffi: Foreign
+  drop {
+    end_inflate(ffi, strm: strm.ptr())
+  }
+}
+
+fn end_deflate(ffi: Foreign, strm: Ptr[z_stream]) {
+  let _ = deflateEnd(strm)
+}
+
+fn end_inflate(ffi: Foreign, strm: Ptr[z_stream]) {
+  let _ = inflateEnd(strm)
+}
+
+pub fn open_deflate(ffi: Foreign, level: Int, window_bits: Int) -> Result[Deflate, Int] {
+  let strm = z_stream.new()
+  let code = deflateInit2_(
+    strm.ptr(),
+    level: level,
+    method: Z_DEFLATED,
+    window_bits: window_bits,
+    mem_level: 8,
+    strategy: Z_DEFAULT_STRATEGY,
+    version: version(ffi),
+    stream_size: z_stream.size(),
+  )
+  if code != Z_OK { return Err(code) }
+  Ok(Deflate(strm: strm, ffi: ffi))
+}
+
+pub fn open_inflate(ffi: Foreign, window_bits: Int) -> Result[Inflate, Int] {
+  let strm = z_stream.new()
+  let code = inflateInit2_(
+    strm.ptr(),
+    window_bits: window_bits,
+    version: version(ffi),
+    stream_size: z_stream.size(),
+  )
+  if code != Z_OK { return Err(code) }
+  Ok(Inflate(strm: strm, ffi: ffi))
+}
+
+// One call of `deflate`: what it returned.
+pub fn step_deflate(ffi: Foreign, d: Deflate, finish: Bool) -> Int = deflate(
+  d.strm.ptr(),
+  flush: if finish { Z_FINISH } else { Z_NO_FLUSH },
+)
+
+pub fn step_inflate(ffi: Foreign, i: Inflate) -> Int = inflate(i.strm.ptr(), flush: Z_NO_FLUSH)
+
+// Why the last call of `d` failed, as zlib says it.
+pub fn why_deflate(ffi: Foreign, d: Deflate, code: Int) -> String = reason(
+  ffi,
+  msg: d.strm.msg(),
+  code: code,
+)
+
+pub fn why_inflate(ffi: Foreign, i: Inflate, code: Int) -> String = reason(
+  ffi,
+  msg: i.strm.msg(),
+  code: code,
+)
+
+fn reason(ffi: Foreign, msg: Ptr[CChar], code: Int) -> String {
+  if code == Z_NEED_DICT { return "the data needs a preset dictionary" }
+  if msg.is_null() { "zlib error ${code}" } else { msg.copy_cstr().to_text_lossy() }
+}
+
+pub fn ended(code: Int) -> Bool = code == Z_STREAM_END
+
+pub fn went_well(code: Int) -> Bool = code == Z_OK or code == Z_STREAM_END or code == Z_BUF_ERROR

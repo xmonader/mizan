@@ -1,0 +1,125 @@
+// zlib.stream: compress and decompress a piece at a time, in the zlib or the gzip format.
+module stream
+
+import native.{Deflate, Inflate, open_deflate, open_inflate, step_deflate, step_inflate, why_deflate, why_inflate, ended, went_well}
+
+// The room zlib gets for its output at each call.
+const CHUNK: Int = 65536
+
+// The most bytes one call may give, since `avail_in` is an `unsigned`.
+const MOST: Int = 0xffff_ffff
+
+pub record ZlibError {
+  pub message: String
+}
+
+pub record Compressor {
+  d: Deflate
+  ffi: Foreign
+  done: Bool
+}
+
+pub record Decompressor {
+  i: Inflate
+  ffi: Foreign
+  // The most bytes this stream may give in all, against data that expands without end.
+  most: Int
+  given: Int
+  done: Bool
+}
+
+fn fail[T](message: String) -> Result[T, ZlibError] = Err(ZlibError(message: message))
+
+impl Compressor {
+  // `level` is 0 (store) to 9 (smallest), or -1 for the library's default.
+  pub fn new(ffi: Foreign, level: Int = -1, gzip: Bool = false) -> Result[Compressor, ZlibError]
+    requires level >= -1 and level <= 9
+  {
+    match open_deflate(ffi, level: level, window_bits: if gzip { 31 } else { 15 }) {
+      Ok(d) => Ok(Compressor(d: d, ffi: ffi, done: false))
+      Err(code) => fail("zlib cannot start: error ${code}")
+    }
+  }
+
+  // Takes `data` and returns the compressed bytes that are ready, which may be none.
+  pub fn push(inout self, data: Bytes) -> Result[Bytes, ZlibError] = self.run(data, finish: false)
+
+  // The rest of the compressed bytes. Nothing can be pushed afterwards.
+  pub fn finish(inout self) -> Result[Bytes, ZlibError] = self.run(Bytes.empty(), finish: true)
+
+  fn run(inout self, data: Bytes, finish: Bool) -> Result[Bytes, ZlibError] {
+    if self.done { return fail("the stream is finished") }
+    if data.len() > MOST { return fail("more than 4 GiB at once") }
+    // The stream owns the copy that zlib reads, until the next one replaces it.
+    self.d.strm.set_next_in_bytes(data)
+    self.d.strm.set_avail_in(data.len())
+    var out = Bytes.empty()
+    while true {
+      self.d.strm.set_next_out_buffer(CHUNK)
+      self.d.strm.set_avail_out(CHUNK)
+      let code = step_deflate(self.ffi, d: self.d, finish: finish)
+      if not went_well(code) { return fail(why_deflate(self.ffi, d: self.d, code: code)) }
+      out.append(self.d.strm.next_out_bytes(CHUNK - self.d.strm.avail_out()))
+      if ended(code) { self.done = true }
+      // Room left over: zlib has nothing more to give for now.
+      if self.d.strm.avail_out() != 0 { break }
+    }
+    Ok(out)
+  }
+}
+
+impl Decompressor {
+  // Reads both formats. `most` bounds what the whole stream may give.
+  pub fn new(ffi: Foreign, most: Int = 1_073_741_824) -> Result[Decompressor, ZlibError] {
+    match open_inflate(ffi, window_bits: 47) {
+      Ok(i) => Ok(Decompressor(i: i, ffi: ffi, most: most, given: 0, done: false))
+      Err(code) => fail("zlib cannot start: error ${code}")
+    }
+  }
+
+  // Takes compressed bytes and returns what they hold, as far as it can be told yet.
+  pub fn push(inout self, data: Bytes) -> Result[Bytes, ZlibError] {
+    if data.is_empty() { return Ok(Bytes.empty()) }
+    if self.done { return fail("bytes after the end of the compressed data") }
+    if data.len() > MOST { return fail("more than 4 GiB at once") }
+    self.i.strm.set_next_in_bytes(data)
+    self.i.strm.set_avail_in(data.len())
+    var out = Bytes.empty()
+    while true {
+      self.i.strm.set_next_out_buffer(CHUNK)
+      self.i.strm.set_avail_out(CHUNK)
+      let code = step_inflate(self.ffi, i: self.i)
+      if not went_well(code) { return fail(why_inflate(self.ffi, i: self.i, code: code)) }
+      let got = CHUNK - self.i.strm.avail_out()
+      self.given += got
+      if self.given > self.most { return fail("more than ${self.most} bytes of data") }
+      out.append(self.i.strm.next_out_bytes(got))
+      if ended(code) {
+        self.done = true
+        if self.i.strm.avail_in() != 0 { return fail("bytes after the end of the compressed data") }
+        break
+      }
+      if self.i.strm.avail_out() != 0 { break }
+    }
+    Ok(out)
+  }
+
+  // Fails when the data stopped before its end.
+  pub fn finish(self) -> Result[Unit, ZlibError] {
+    if self.done { Ok(()) } else { fail("the compressed data is cut off") }
+  }
+}
+
+pub fn compress(ffi: Foreign, data: Bytes, gzip: Bool = false) -> Result[Bytes, ZlibError] {
+  var c = Compressor.new(ffi, gzip: gzip)?
+  var out = c.push(data)?
+  out.append(c.finish()?)
+  Ok(out)
+}
+
+pub fn decompress(ffi: Foreign, data: Bytes, most: Int = 1_073_741_824) -> Result[Bytes, ZlibError] {
+  var d = Decompressor.new(ffi, most: most)?
+  let out = d.push(data)?
+  d.finish()?
+  Ok(out)
+}

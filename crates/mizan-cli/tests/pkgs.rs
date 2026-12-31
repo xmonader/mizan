@@ -153,6 +153,12 @@ fn run_job(job: &Job, root: &Path) -> Result<(), String> {
                         eprintln!("skipped {rel} ({backend}): libsqlite3 is not installed (nothing to link)");
                         continue;
                     }
+                    // The build checks `pkg/zlib` against the header, so it needs that too.
+                    let missing = d.err.contains("cannot find -lz") || d.err.contains("unable to find library -lz") || d.err.contains("zlib.h");
+                    if rel.starts_with("pkg/zlib") && missing {
+                        eprintln!("skipped {rel} ({backend}): zlib and its header are not installed");
+                        continue;
+                    }
                     return Err(report(&format!("{rel}: {backend} build"), &d));
                 }
                 if matches!(job, Job::Tests(_)) {

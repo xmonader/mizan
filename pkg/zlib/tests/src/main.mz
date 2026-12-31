@@ -1,0 +1,78 @@
+// `mizan run pkg/zlib/tests` checks the package.
+module main
+
+import zlib.stream.{Compressor, Decompressor, ZlibError, compress, decompress}
+
+fn check(out: Out, name: String, ok: Bool) {
+  if ok { out.print_line("ok ${name}") } else { out.print_line("FAIL ${name}") }
+}
+
+fn sample() -> Bytes {
+  var out = Bytes.empty()
+  for i in 0..<40000 {
+    out.append(Bytes.from_text("line ${i % 97} of ${i}\n"))
+  }
+  out
+}
+
+fn message_of[T](r: Result[T, ZlibError]) -> String {
+  match r {
+    Ok(_) => "no error"
+    Err(e) => e.message
+  }
+}
+
+// Compresses `data` in pieces and decompresses the result in other pieces.
+fn pieces(ffi: Foreign, data: Bytes) -> Result[Bytes, ZlibError] {
+  var c = Compressor.new(ffi, level: 9)?
+  var packed = Bytes.empty()
+  var at = 0
+  while at < data.len() {
+    let n = (data.len() - at).min(7001)
+    packed.append(c.push(data.slice(at, at + n))?)
+    at += n
+  }
+  packed.append(c.finish()?)
+  var d = Decompressor.new(ffi)?
+  var back = Bytes.empty()
+  at = 0
+  while at < packed.len() {
+    let n = (packed.len() - at).min(113)
+    back.append(d.push(packed.slice(at, at + n))?)
+    at += n
+  }
+  d.finish()?
+  Ok(back)
+}
+
+fn run(sys: System) -> Result[Unit, ZlibError] {
+  let ffi = sys.foreign
+  let out = sys.out
+  let data = sample()
+  let packed = compress(ffi, data: data)?
+  check(out, name: "smaller", ok: packed.len() < data.len() / 3)
+  check(out, name: "and back", ok: decompress(ffi, data: packed)? == data)
+  let gz = compress(ffi, data: data, gzip: true)?
+  check(out, name: "gzip", ok: gz.get(0) == Some(31) and gz.get(1) == Some(139))
+  check(out, name: "gzip and back", ok: decompress(ffi, data: gz)? == data)
+  check(out, name: "a piece at a time", ok: pieces(ffi, data: data)? == data)
+  check(
+    out,
+    name: "nothing",
+    ok: decompress(ffi, data: compress(ffi, data: Bytes.empty())?)?.is_empty(),
+  )
+  let cut = decompress(ffi, data: packed.slice(0, packed.len() - 3))
+  check(out, name: "cut off", ok: message_of(cut).contains("cut off"))
+  let junk = decompress(ffi, data: Bytes.from_text("not compressed at all"))
+  check(out, name: "not compressed", ok: message_of(junk) == "incorrect header check")
+  let bomb = decompress(ffi, data: packed, most: 1000)
+  check(out, name: "too large", ok: message_of(bomb).contains("more than 1000 bytes"))
+  Ok(())
+}
+
+fn main(sys: System) {
+  match run(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("FAIL ${e.message}")
+  }
+}

@@ -1,0 +1,6 @@
+[package]
+name = "zlib_tests"
+version = "0.1.0"
+
+[dependencies]
+zlib = { path = "..", allow = ["Foreign"] }
