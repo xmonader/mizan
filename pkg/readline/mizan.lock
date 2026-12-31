@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "terminal"
+version = "0.1.0"
+source = "path+../terminal"
+hash = "sha256:3516ffa0632fad11ff84f0ae3f6d4d2a9d63574b155c690cc1ff31c27733a7f1"
+dependencies = []
