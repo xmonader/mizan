@@ -11,7 +11,8 @@ the README.
 - `std.csv` parses two and a half times as fast.
 - `std.json` parses twice and writes two and a half times as fast.
 - Base64 encoding and decoding are three to four times as fast.
-- `std.regex` is five to six times as fast on searches through long texts and many lines.
+- `std.regex` searches with a DFA: twenty times as fast on searches through long texts and many
+  lines, about as fast as CPython or faster. `compile` does more work, 0.1 to 1 ms.
 - `Bytes.from_latin1`. The bytes of a literal (`from_text`, `from_latin1`, `embed_bytes!`) are static
   data, made once and shared.
 - `pkg/jsonrpc`: JSON-RPC 2.0 server and client with batches, limits, two framings and HTTP.

@@ -1,0 +1,61 @@
+// The DFA of std.regex and the VM beside it: positions in text that is not ASCII, anchors, empty
+// matches and a pattern with too many states for a whole table.
+//
+// expect-output: 1-3:éé 4-5:é
+// expect-output: 3-6 Some("def") None
+// expect-output: -a-é- aé,a,é,
+// expect-output: true false true
+// expect-output: 0-1001 ab 1
+// expect-output: ø=1;ß=22 [k, ø, ß, 1, 22]
+
+import std.regex.{Regex}
+
+fn re(pattern: String) -> Regex = Regex.compile(pattern).or(
+  Regex(pattern: pattern, prog: [], groups: 0),
+)
+
+fn spans(pattern: String, text: String) -> String {
+  var out: List[String] = []
+  for m in re(pattern).find_all(text) {
+    out.push("${m.start}-${m.end}:${m.text}")
+  }
+  out.join(" ")
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(spans("é+", text: "aééoé"))
+  let tail = re("def$")
+  let at = tail.find("abcdef").map(fn(m) => "${m.start}-${m.end}").or("none")
+  sys.out.print_line(
+    "${at} ${tail.find("abcdef").map(fn(m) => m.text)} ${re("^def").find("abcdef")}",
+  )
+  sys.out.print_line(
+    "${re("x*").replace("aé", replacement: "-")} ${re("").split("aé").join(",")},a,é,",
+  )
+  let many = re("[ab]*a[ab]{9}c")
+  sys.out.print_line(
+    "${many.is_match("ab".repeat(40) + "c")} ${many.is_match("b".repeat(40) + "c")} ${many.is_match("é" + "a".repeat(10) + "c")}",
+  )
+  // States without end: the DFA is given up for the VM.
+  let wide = re("(a)([ab]{900,})$")
+  var long = "a"
+  var seed = 1
+  for i in 0..<1000 {
+    seed = (seed * 75 + 74) % 65537
+    long += if seed % 2 == 0 { "a" } else { "b" }
+  }
+  let groups = wide.captures(long).or([])
+  let whole = groups.get(0).map(fn(g) => g.or("").len()).or(0)
+  sys.out.print_line("0-${whole} ab ${groups.len() - 2}")
+  let pairs = re(r"(\w|ø|ß)=(\d+)")
+  let text = "k ø=1;ß=22"
+  var parts: List[String] = ["k"]
+  for m in pairs.find_all(text) {
+    let g = pairs.captures(m.text).or([])
+    parts.push(g[1].or(""))
+  }
+  for m in re(r"\d+").find_all(text) {
+    parts.push(m.text)
+  }
+  sys.out.print_line("${text.slice(2, text.len())} [${parts.join(", ")}]")
+}

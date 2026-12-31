@@ -399,7 +399,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null`; the trait `JsonData` (`to_json()`, `from_json(text)`) for typed values, see [`@derive(Json)`](macros.md#built-in-macros); `field(key)` and `field_or(key, default:)` read one field as a type | both |
 | `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
 | `std.cli` | declarative argument parsing: `CliSpec`, `CliMatches`, `CliError`; see below | both |
-| `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
+| `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. No backtracking: time is linear in the text (`(a?){30}a{30}` on 30 `a`s is instant). `compile` makes a DFA of the pattern, with a table of up to 64 states made at once and more states made during a search; a text the DFA would need too many states for is searched by a Pike VM, O(pattern x text), which also finds the groups inside a match. What every match starts with or holds is looked for first | both |
 | `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `is_enabled(level)` | interpreter, C and LLVM; not wasm (`M1004`, through `Clock`) |
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
@@ -454,19 +454,18 @@ machine was loaded, so read the figures for their ratios, and not closer than ab
 | `stringify` of that value | 271 | 87 | 126 |
 | `Csv.parse`, 3 MB, 60,000 rows | 161 | 107 | 28 |
 | `Csv.stringify` of those rows | 114 | 118 | 20 |
-| `find_all` of `(GET\|POST) (/[a-z0-9/]+) (500\|404) (\d+)ms` in 4.5 MB | 1930 | 67 | 624 |
-| `is_match` of `[a-z0-9]+@[a-z]+\.com` on each of its 60,000 lines | 2165 | 205 | 216 |
+| `find_all` of `(GET\|POST) (/[a-z0-9/]+) (500\|404) (\d+)ms` in 4.5 MB | 75 | 70 | 677 |
+| `is_match` of `[a-z0-9]+@[a-z]+\.com` on each of its 60,000 lines | 110 | 208 | 242 |
 | `Sha256.hash`, 16 MiB | 103 | 62 | 71 |
 | `Base64.encode`, 16 MiB | 177 | 49 | 51 |
 | `Base64.decode` of the result | 129 | 92 | 35 |
 | 1,000,000 times `s += "item ${i};"` | 206 | 370 | 95 |
 
+The rows of regular expressions were measured again, later, on their own; `compile` takes 0.1 to
+1 ms, more than in the other two.
+
 Where Mizan is behind:
 
-- **Regular expressions** are far slower: 10 to 30 times as slow as Python. `std.regex` is a Pike
-  VM written in Mizan, which steps every live state on every character; Python's is C and Go's has
-  faster paths for patterns like these. A search over a large text in a hot loop is better written
-  with the methods of `String` where it can be.
 - **JSON** takes about three times as long as Python's C module: a `Json` value is built of small
   allocations.
 - **Base64, CSV and SHA-256** are within a factor of six of the best. SHA-256 is plain C against

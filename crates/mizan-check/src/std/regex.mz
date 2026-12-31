@@ -1,4 +1,5 @@
-// std.regex: regular expressions matched in linear time by a Pike VM (no backtracking).
+// std.regex: regular expressions matched in linear time (no backtracking): a DFA that is made
+// of the pattern finds where the matches are, a Pike VM what their groups captured.
 // Positions are character (code point) indices. Leftmost-first semantics, like RE2.
 module std.regex
 
@@ -28,10 +29,10 @@ enum RxInst {
   RxSave(slot: Int)
   RxBol
   RxEol
+  RxBound(negated: Bool)
   RxMatch
-  // Never run; the last of a program. The characters below 256 that a match can start with, a
-  // non-zero byte for each; empty when a match can start anywhere.
-  RxStarts(first: Bytes)
+  // Never run; the last of a program.
+  RxInfo(plan: RxPlan)
 }
 
 enum RxNode {
@@ -40,6 +41,7 @@ enum RxNode {
   RxSet(ranges: List[(Int, Int)], negated: Bool)
   RxStart
   RxEnd
+  RxWordEdge(negated: Bool)
   RxGroup(body: List[RxNode], index: Int)
   RxCat(items: List[RxNode])
   RxAlt(items: List[RxNode])
@@ -208,7 +210,7 @@ fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
           is_set = true
         }
         RxLit(c: x) => { lo = x }
-        _ => ()
+        _ => return Err(rx_err(p, message: "`\\b` and `\\B` are not characters of a class"))
       }
     }
     if not is_set {
@@ -233,7 +235,7 @@ fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
 }
 
 fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
-  if prog.len() > 50000 {
+  if prog.len() > 100000 {
     return Err(RegexError(message: "pattern compiles to too many instructions", offset: 0))
   }
   match node {
@@ -242,6 +244,7 @@ fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
     RxSet(ranges: rs, negated: neg) => prog.push(RxClass(ranges: rs, negated: neg))
     RxStart => prog.push(RxBol)
     RxEnd => prog.push(RxEol)
+    RxWordEdge(negated: neg) => prog.push(RxBound(negated: neg))
     RxGroup(body: b, index: i) => {
       if i >= 0 { prog.push(RxSave(slot: 2 * i)) }
       rx_emit(inout prog, node: b[0])?
@@ -300,6 +303,69 @@ fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
   Ok(())
 }
 
+// The pattern that reads the text from the end.
+fn rx_reverse(node: RxNode) -> RxNode {
+  match node {
+    RxStart => RxEnd
+    RxEnd => RxStart
+    RxGroup(body: b, index: _) => RxGroup(body: [rx_reverse(b[0])], index: -1)
+    RxCat(items: xs) => {
+      var out: List[RxNode] = []
+      var i = xs.len() - 1
+      while i >= 0 {
+        out.push(rx_reverse(xs[i]))
+        i -= 1
+      }
+      RxCat(items: out)
+    }
+    RxAlt(items: xs) => {
+      var out: List[RxNode] = []
+      for x in xs {
+        out.push(rx_reverse(x))
+      }
+      RxAlt(items: out)
+    }
+    RxRepeat(body: b, lo: lo, hi: hi, greedy: g) => RxRepeat(
+      body: [rx_reverse(b[0])],
+      lo: lo,
+      hi: hi,
+      greedy: g,
+    )
+    _ => node
+  }
+}
+
+// The runs of characters that every match holds, in order: `run` is the one that goes on,
+// `first` is set while only they were read.
+record RxLiterals {
+  run: List[Int]
+  first: Bool
+  prefix: List[Int]
+  needed: List[Int]
+}
+
+fn rx_cut(inout l: RxLiterals) {
+  if l.first {
+    l.prefix = l.run
+    l.first = false
+  }
+  if l.run.len() > l.needed.len() { l.needed = l.run }
+  l.run = []
+}
+
+fn rx_literals(node: RxNode, inout l: RxLiterals) {
+  match node {
+    RxLit(c: c) => l.run.push(c)
+    RxGroup(body: b, index: _) => rx_literals(b[0], l: inout l)
+    RxCat(items: xs) => {
+      for x in xs {
+        rx_literals(x, l: inout l)
+      }
+    }
+    _ => rx_cut(inout l)
+  }
+}
+
 fn rx_class_has(ranges: List[(Int, Int)], c: Int) -> Bool {
   for r in ranges {
     if c >= r.0 and c <= r.1 { return true }
@@ -307,61 +373,8 @@ fn rx_class_has(ranges: List[(Int, Int)], c: Int) -> Bool {
   false
 }
 
-fn rx_starts(prog: List[RxInst]) -> Bytes {
-  match prog[prog.len() - 1] {
-    RxStarts(first: f) => f
-    _ => Bytes.empty()
-  }
-}
-
-// The `first` of a program: what the instructions read that are reached without reading.
-fn rx_first(prog: List[RxInst]) -> Bytes {
-  var flags = Bytes.zeros(256)
-  var seen: List[Bool] = []
-  for x in prog {
-    seen.push(false)
-  }
-  var stack: List[Int] = [0]
-  while not stack.is_empty() {
-    let pc = stack.pop().or(0)
-    if not seen[pc] {
-      seen[pc] = true
-      match prog[pc] {
-        RxChar(c: c) => { if c < 256 { flags[c] = 1 } }
-        RxClass(ranges: rs, negated: neg) => {
-          if neg { return Bytes.empty() }
-          for r in rs {
-            var c = r.0
-            while c <= r.1 and c < 256 {
-              flags[c] = 1
-              c += 1
-            }
-          }
-        }
-        RxJmp(x: x) => stack.push(x)
-        RxSplit(x: x, y: y) => {
-          stack.push(x)
-          stack.push(y)
-        }
-        RxSave(slot: s) => stack.push(pc + 1)
-        // It reads any character, none, or asks where it is.
-        _ => return Bytes.empty()
-      }
-    }
-  }
-  flags
-}
-
-// The next position from `pos` where a match can start. A character past 255 always can.
-fn rx_skip(first: Bytes, cs: List[Int], pos: Int) -> Int {
-  var at = pos
-  while at < cs.len() {
-    let c = cs[at]
-    if c >= 256 or first[c] != 0 { break }
-    at += 1
-  }
-  at
-}
+// The characters of `\w`: what `\b` tells apart from the rest.
+fn rx_is_word(c: Int) -> Bool = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 95
 
 // Whether the instruction at `pc` reads the character `c`.
 fn rx_reads(prog: List[RxInst], pc: Int, c: Int) -> Bool {
@@ -373,6 +386,10 @@ fn rx_reads(prog: List[RxInst], pc: Int, c: Int) -> Bool {
   }
 }
 
+// ----------------------------------------------------------------------- the Pike VM
+// It follows every way through the pattern at once and keeps what each has captured. It is
+// used for captures inside a match that the DFA found, and when a DFA would not stay small.
+
 // The threads that wait for a character, in priority order, with what each has captured.
 record RxList {
   pcs: List[Int]
@@ -380,7 +397,7 @@ record RxList {
 }
 
 // Add the thread at `start` and every thread reachable from it without consuming input, in
-// priority order.
+// priority order. `edge` says whether a word begins or ends at `pos`.
 fn rx_add(
   prog: List[RxInst],
   inout list: RxList,
@@ -390,6 +407,7 @@ fn rx_add(
   caps: List[Int],
   pos: Int,
   len: Int,
+  edge: Bool,
 ) {
   var pc = start
   var c = caps
@@ -422,6 +440,10 @@ fn rx_add(
           go = pos == len
           pc += 1
         }
+        RxBound(negated: neg) => {
+          go = edge != neg
+          pc += 1
+        }
         _ => {
           list.pcs.push(pc)
           list.caps.push(c)
@@ -440,9 +462,15 @@ fn rx_add(
   }
 }
 
+fn rx_edge(cs: List[Int], pos: Int) -> Bool {
+  let before = pos > 0 and rx_is_word(cs[pos - 1])
+  let after = pos < cs.len() and rx_is_word(cs[pos])
+  before != after
+}
+
+// The first match that starts at `from` or later, with the positions of its groups.
 fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
   let n = cs.len()
-  let first = rx_starts(re.prog)
   var blank: List[Int] = []
   var i = 0
   while i < 2 * (re.groups + 1) {
@@ -455,8 +483,18 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
   }
   var gen = 1
   var clist = RxList(pcs: [], caps: [])
-  var pos = if first.is_empty() { from } else { rx_skip(first, cs: cs, pos: from) }
-  rx_add(re.prog, list: inout clist, mark: inout mark, gen: gen, start: 0, caps: blank, pos: pos, len: n)
+  var pos = from
+  rx_add(
+    re.prog,
+    list: inout clist,
+    mark: inout mark,
+    gen: gen,
+    start: 0,
+    caps: blank,
+    pos: pos,
+    len: n,
+    edge: rx_edge(cs, pos: pos),
+  )
   var matched: Option[List[Int]] = None
   // Without a match, a later position may start one even when no thread is left (`$`).
   while matched.is_none() or not clist.pcs.is_empty() {
@@ -483,6 +521,7 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
           caps: clist.caps[k],
           pos: pos + 1,
           len: n,
+          edge: rx_edge(cs, pos: pos + 1),
         )
       }
       k += 1
@@ -490,99 +529,645 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
     if pos >= n { break }
     pos += 1
     if matched.is_none() {
-      if nlist.pcs.is_empty() and not first.is_empty() {
-        pos = rx_skip(first, cs: cs, pos: pos)
-        gen += 1
-      }
-      rx_add(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: 0, caps: blank, pos: pos, len: n)
+      rx_add(
+        re.prog,
+        list: inout nlist,
+        mark: inout mark,
+        gen: gen,
+        start: 0,
+        caps: blank,
+        pos: pos,
+        len: n,
+        edge: rx_edge(cs, pos: pos),
+      )
     }
     clist = nlist
   }
   matched
 }
 
-// As `rx_add`, for a search that asks only whether there is a match: true when one was reached.
-fn rx_reach(
-  prog: List[RxInst],
-  inout list: List[Int],
-  inout mark: List[Int],
-  gen: Int,
-  start: Int,
-  pos: Int,
-  len: Int,
-) -> Bool {
-  var pc = start
-  var later: List[Int] = []
-  while true {
-    var go = false
-    if mark[pc] != gen {
-      mark[pc] = gen
-      match prog[pc] {
-        RxJmp(x: x) => {
-          pc = x
-          go = true
-        }
-        RxSplit(x: x, y: y) => {
-          later.push(y)
-          pc = x
-          go = true
-        }
-        RxSave(slot: s) => {
-          pc += 1
-          go = true
-        }
-        RxBol => {
-          go = pos == 0
-          pc += 1
-        }
-        RxEol => {
-          go = pos == len
-          pc += 1
-        }
-        RxMatch => return true
-        _ => list.push(pc)
-      }
-    }
-    if not go {
-      match later.pop() {
-        Some(p) => { pc = p }
-        None => { break }
-      }
-    }
-  }
-  false
+// ----------------------------------------------------------------------- the DFA
+// A state of the DFA is what the VM would have between two characters, without the captures:
+// the threads in priority order, before they go on to where they read again, since `$` and
+// `\b` depend on the character that comes. Its table has, for a state and a class of
+// characters, `2 * next + 1` for the next state, one more when a match ends before that
+// character; 0 is not yet known. State 0 is the dead one. A DFA reads each character once,
+// so the search stays linear in the text.
+
+// Characters that no instruction tells apart are one class. The last class is the end of the
+// text.
+record RxClasses {
+  // The class of each ASCII character.
+  ascii: Bytes
+  // Where each stretch of characters starts, and its class.
+  bounds: List[Int]
+  ids: List[Int]
+  // One character of each class, -1 for the end.
+  reps: List[Int]
+  // Whether the pattern has `\b` or `\B`.
+  words: Bool
 }
 
-fn rx_test(re: Regex, cs: List[Int]) -> Bool {
-  let n = cs.len()
-  let first = rx_starts(re.prog)
-  var mark: List[Int] = []
-  for x in re.prog {
-    mark.push(0)
+fn rx_class_of(cl: RxClasses, c: Int) -> Int {
+  match cl.bounds.binary_search(c) {
+    Ok(i) => cl.ids[i]
+    Err(i) => cl.ids[i - 1]
   }
-  var gen = 1
-  var clist: List[Int] = []
-  var pos = if first.is_empty() { 0 } else { rx_skip(first, cs: cs, pos: 0) }
-  if rx_reach(re.prog, list: inout clist, mark: inout mark, gen: gen, start: 0, pos: pos, len: n) { return true }
-  while pos < n {
-    gen += 1
-    var nlist: List[Int] = []
-    for pc in clist {
-      if rx_reads(re.prog, pc: pc, c: cs[pos]) {
-        if rx_reach(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: pc + 1, pos: pos + 1, len: n) {
-          return true
+}
+
+// Nothing when there are too many classes for a table.
+fn rx_classes(prog: List[RxInst]) -> Option[RxClasses] {
+  var words = false
+  var cuts: List[Int] = [0, 10, 11]
+  var readers: List[Int] = []
+  var seen: Map[String, Bool] = Map.empty()
+  for pc in 0..<prog.len() {
+    var key = ""
+    match prog[pc] {
+      RxChar(c: c) => {
+        cuts.push(c)
+        cuts.push(c + 1)
+        key = "c${c}"
+      }
+      RxAny => { key = "." }
+      RxClass(ranges: rs, negated: neg) => {
+        for r in rs {
+          cuts.push(r.0)
+          cuts.push(r.1 + 1)
+        }
+        key = "${neg}${rs}"
+      }
+      RxBound(negated: _) => {
+        words = true
+        for c in [48, 58, 65, 91, 95, 96, 97, 123] {
+          cuts.push(c)
+        }
+      }
+      _ => ()
+    }
+    // Copies of one instruction, as a repetition makes them, are asked once.
+    if key != "" and not seen.contains_key(key) {
+      seen.insert(key, true)
+      readers.push(pc)
+    }
+  }
+  if cuts.len() > 4000 or readers.len() > 500 { return None }
+  cuts.sort()
+  var bounds: List[Int] = []
+  var ids: List[Int] = []
+  var reps: List[Int] = []
+  var kinds: Map[String, Int] = Map.empty()
+  for c in cuts {
+    if not bounds.is_empty() and bounds[bounds.len() - 1] == c { continue }
+    var sig = Bytes.zeros(readers.len() + 2)
+    for k in 0..<readers.len() {
+      if rx_reads(prog, pc: readers[k], c: c) { sig[k] = 1 }
+    }
+    if words and rx_is_word(c) { sig[readers.len()] = 1 }
+    let key = "${sig}"
+    let id = match kinds.get(key) {
+      Some(id) => id
+      None => {
+        kinds.insert(key, reps.len())
+        reps.push(c)
+        reps.len() - 1
+      }
+    }
+    bounds.push(c)
+    ids.push(id)
+  }
+  if reps.len() > 200 { return None }
+  reps.push(-1)
+  var cl = RxClasses(ascii: Bytes.zeros(128), bounds: bounds, ids: ids, reps: reps, words: words)
+  for c in 0..<128 {
+    cl.ascii[c] = rx_class_of(cl, c: c)
+  }
+  Some(cl)
+}
+
+// The states of one direction, as they are found.
+record RxDfa {
+  // Searching backwards for where a match starts: every way is followed to the end. Forwards
+  // the ways after one that has matched are dropped, and no new one starts.
+  longest: Bool
+  table: Bytes
+  // A state: whether new ways still start (1), whether nothing was read yet (2), whether a
+  // word character was read last (4), then where the threads are.
+  keys: List[List[Int]]
+  ids: Map[List[Int], Int]
+  // How often the states were thrown away for being too many.
+  flushes: Int
+  // How many threads all states together hold.
+  size: Int
+}
+
+fn rx_dfa(cl: RxClasses, longest: Bool) -> RxDfa {
+  var d = RxDfa(
+    longest: longest,
+    table: Bytes.empty(),
+    keys: [],
+    ids: Map.empty(),
+    flushes: 0,
+    size: 0,
+  )
+  rx_intern(inout d, cl: cl, key: [0])
+  d
+}
+
+fn rx_intern(inout d: RxDfa, cl: RxClasses, key: List[Int]) -> Int {
+  match d.ids.get(key) {
+    Some(s) => s
+    None => {
+      let s = d.keys.len()
+      d.keys.push(key)
+      d.ids.insert(key, s)
+      d.size += key.len()
+      d.table.append(Bytes.zeros(cl.reps.len() * 4))
+      s
+    }
+  }
+}
+
+// Finds the entry of state `s` for class `class` and stores it. It can throw all states away
+// first, so the caller goes on with the state that the entry names.
+fn rx_step(prog: List[RxInst], cl: RxClasses, inout d: RxDfa, s: Int, class: Int) -> Int {
+  let key = d.keys[s]
+  let c = cl.reps[class]
+  let flags = key[0]
+  let search = flags % 2 == 1
+  let at_start = flags.bit_and(2) != 0
+  let edge = (flags.bit_and(4) != 0) != rx_is_word(c)
+  var next: List[Int] = [0]
+  var matched = false
+  var mark = Bytes.zeros(prog.len())
+  var added = Bytes.zeros(prog.len())
+  var later: List[Int] = []
+  var k = 1
+  let count = key.len()
+  var cut = false
+  // The threads of the state, then one that starts here.
+  while not cut and (k < count or k == count and search) {
+    var pc = if k < count { key[k] } else { 0 }
+    k += 1
+    while true {
+      var go = false
+      if mark[pc] == 0 {
+        mark[pc] = 1
+        match prog[pc] {
+          RxJmp(x: x) => {
+            pc = x
+            go = true
+          }
+          RxSplit(x: x, y: y) => {
+            later.push(y)
+            pc = x
+            go = true
+          }
+          RxSave(slot: _) => {
+            pc += 1
+            go = true
+          }
+          RxBol => {
+            go = at_start
+            pc += 1
+          }
+          RxEol => {
+            go = c < 0
+            pc += 1
+          }
+          RxBound(negated: neg) => {
+            go = edge != neg
+            pc += 1
+          }
+          RxMatch => {
+            matched = true
+            if not d.longest {
+              cut = true
+              later = []
+            }
+          }
+          _ => {
+            if c >= 0 and added[pc] == 0 and rx_reads(prog, pc: pc, c: c) {
+              added[pc] = 1
+              next.push(pc + 1)
+            }
+          }
+        }
+      }
+      if not go {
+        match later.pop() {
+          Some(p) => { pc = p }
+          None => { break }
         }
       }
     }
-    pos += 1
-    if nlist.is_empty() and not first.is_empty() {
-      pos = rx_skip(first, cs: cs, pos: pos)
-      gen += 1
-    }
-    if rx_reach(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: 0, pos: pos, len: n) { return true }
-    clist = nlist
   }
-  false
+  let still = search and not matched and c >= 0
+  var to = 0
+  var kept = true
+  if still or next.len() > 1 {
+    next[0] = (if still { 1 } else { 0 }) + (if cl.words and rx_is_word(c) { 4 } else { 0 })
+    if d.keys.len() >= 4000 or d.size >= 100000 {
+      d = rx_keep(cl, longest: d.longest, flushes: d.flushes + 1)
+      kept = false
+    }
+    to = rx_intern(inout d, cl: cl, key: next)
+  }
+  let entry = to * 2 + 1 + (if matched { 1 } else { 0 })
+  if kept { d.table.set_u32_le((s * cl.reps.len() + class) * 4, entry) }
+  entry
+}
+
+fn rx_keep(cl: RxClasses, longest: Bool, flushes: Int) -> RxDfa {
+  var d = rx_dfa(cl, longest: longest)
+  d.flushes = flushes
+  d
+}
+
+// A walk of the DFA over the text: the state, the byte it is at, and where the last match
+// that was passed ends (backwards: starts), -1 for none.
+record RxAt {
+  state: Int
+  pos: Int
+  found: Int
+  done: Bool
+}
+
+// Follows the known entries forwards. It stops when done, or at an entry that is not known.
+fn rx_forth(table: Bytes, cl: RxClasses, text: Bytes, inout at: RxAt, first: Bool) {
+  let ascii = cl.ascii
+  let width = cl.reps.len()
+  let n = text.len()
+  var s = at.state
+  var i = at.pos
+  while true {
+    var class = width - 1
+    var step = 1
+    if i < n {
+      let b = text[i]
+      if b < 128 {
+        class = ascii[b]
+      } else {
+        step = if b >= 240 { 4 } else if b >= 224 { 3 } else { 2 }
+        class = rx_class_of(cl, c: rx_decode(text, at: i, len: step))
+      }
+    }
+    let entry = table.u32_le((s * width + class) * 4).or(0)
+    if entry == 0 { break }
+    s = (entry - 1) / 2
+    if entry % 2 == 0 {
+      at.found = i
+      if first {
+        at.done = true
+        break
+      }
+    }
+    if s == 0 or i >= n {
+      at.done = true
+      break
+    }
+    i += step
+  }
+  at.state = s
+  at.pos = i
+}
+
+// The same backwards, down to byte `from`.
+fn rx_back(table: Bytes, cl: RxClasses, text: Bytes, inout at: RxAt, from: Int) {
+  let ascii = cl.ascii
+  let width = cl.reps.len()
+  var s = at.state
+  var i = at.pos
+  while true {
+    var class = width - 1
+    var step = 1
+    if i > 0 {
+      let b = text[i - 1]
+      if b < 128 {
+        class = ascii[b]
+      } else {
+        while text[i - step].bit_and(192) == 128 {
+          step += 1
+        }
+        class = rx_class_of(cl, c: rx_decode(text, at: i - step, len: step))
+      }
+    }
+    let entry = table.u32_le((s * width + class) * 4).or(0)
+    if entry == 0 { break }
+    s = (entry - 1) / 2
+    if entry % 2 == 0 { at.found = i }
+    if s == 0 or i <= from {
+      at.done = true
+      break
+    }
+    i -= step
+  }
+  at.state = s
+  at.pos = i
+}
+
+// The character of the `len` bytes at `at`.
+fn rx_decode(text: Bytes, at: Int, len: Int) -> Int {
+  var c = text[at] % (if len == 4 { 8 } else if len == 3 { 16 } else { 32 })
+  for k in 1..<len {
+    c = c * 64 + text[at + k] % 64
+  }
+  c
+}
+
+// ----------------------------------------------------------------------- the plan
+// What `compile` prepares, kept in the last instruction of the program.
+record RxPlan {
+  classes: RxClasses
+  // Where the program that reads backwards starts, 0 when there is no DFA.
+  back: Int
+  // The whole tables of the two directions, when they are small enough; else empty. Then
+  // the states are found while searching.
+  forth_table: Bytes
+  back_table: Bytes
+  // What every match starts with, and what every match holds; empty when nothing is known.
+  prefix: Bytes
+  needed: Bytes
+}
+
+// All the states that can be reached, or nothing when there are more than a few.
+fn rx_whole(prog: List[RxInst], cl: RxClasses, inout d: RxDfa, starts: List[List[Int]]) -> Bytes {
+  for key in starts {
+    d.keys.push(key)
+    d.ids.insert(key, d.keys.len() - 1)
+    d.table.append(Bytes.zeros(cl.reps.len() * 4))
+  }
+  let width = cl.reps.len()
+  var s = 0
+  while s < d.keys.len() {
+    if d.keys.len() > 64 or d.keys.len() * width > 2000 { return Bytes.empty() }
+    for class in 0..<width {
+      rx_step(prog, cl: cl, d: inout d, s: s, class: class)
+    }
+    s += 1
+  }
+  d.table
+}
+
+// The start states, numbered 1 to 3: at the start of the text, after a word character, and
+// after another one.
+fn rx_starts(cl: RxClasses, back: Int) -> List[List[Int]] {
+  let word = if cl.words { 4 } else { 0 }
+  if back == 0 { return [[1 + 2], [1 + word], [1]] }
+  [[2, back], [word, back], [0, back]]
+}
+
+fn rx_plan(prog: List[RxInst]) -> Option[RxPlan] {
+  match prog.get(prog.len() - 1) {
+    Some(RxInfo(plan: p)) => Some(p)
+    _ => None
+  }
+}
+
+// ----------------------------------------------------------------------- searching
+// The state of one search through one text.
+record RxSearch {
+  re: Regex
+  plan: RxPlan
+  text: Bytes
+  // Whether every character is one byte.
+  ascii: Bool
+  forth: RxDfa
+  back: RxDfa
+  // The characters of the text, for the VM; empty until it is needed.
+  codes: List[Int]
+  // A byte position whose character position is known.
+  byte: Int
+  char: Int
+  // The DFA is given up for this text.
+  slow: Bool
+}
+
+fn rx_search(re: Regex, text: String) -> RxSearch {
+  let bytes = Bytes.from_text(text)
+  let plan = rx_plan(re.prog).or(
+    RxPlan(
+      classes: RxClasses(ascii: Bytes.empty(), bounds: [], ids: [], reps: [], words: false),
+      back: 0,
+      forth_table: Bytes.empty(),
+      back_table: Bytes.empty(),
+      prefix: Bytes.empty(),
+      needed: Bytes.empty(),
+    ),
+  )
+  let none = RxDfa(
+    longest: false,
+    table: Bytes.empty(),
+    keys: [],
+    ids: Map.empty(),
+    flushes: 0,
+    size: 0,
+  )
+  RxSearch(
+    re: re,
+    plan: plan,
+    text: bytes,
+    ascii: bytes.len() == text.len(),
+    forth: none,
+    back: none,
+    codes: [],
+    byte: 0,
+    char: 0,
+    slow: plan.back == 0,
+  )
+}
+
+// The character position of byte `at`; the positions asked for do not often go back.
+fn rx_char_at(inout q: RxSearch, at: Int) -> Int {
+  if q.ascii { return at }
+  while q.byte < at {
+    if q.text[q.byte].bit_and(192) != 128 { q.char += 1 }
+    q.byte += 1
+  }
+  while q.byte > at {
+    q.byte -= 1
+    if q.text[q.byte].bit_and(192) != 128 { q.char -= 1 }
+  }
+  q.char
+}
+
+// The byte position of character `at`.
+fn rx_byte_at(q: RxSearch, at: Int) -> Int {
+  if q.ascii { return at }
+  var i = 0
+  var left = at
+  while left > 0 {
+    i += 1
+    while i < q.text.len() and q.text[i].bit_and(192) == 128 {
+      i += 1
+    }
+    left -= 1
+  }
+  i
+}
+
+// The number of the start state at byte `i` of the given direction, where `before` is the
+// character that was read last, -1 for none.
+fn rx_start(inout d: RxDfa, cl: RxClasses, back: Int, before: Int, whole: Bool) -> Int {
+  let which = if before < 0 { 0 } else if rx_is_word(before) { 1 } else { 2 }
+  if whole { return which + 1 }
+  rx_intern(inout d, cl: cl, key: rx_starts(cl, back: back)[which])
+}
+
+// The end of the first match from byte `from` on: -1 for none, -2 when the DFA gives up.
+// With `first`, the end of any match, as soon as one is seen.
+fn rx_end(inout q: RxSearch, from: Int, first: Bool) -> Int {
+  let whole = not q.plan.forth_table.is_empty()
+  if not whole and q.forth.keys.is_empty() { q.forth = rx_dfa(q.plan.classes, longest: false) }
+  // A byte of a character that is not ASCII is not of a word, as the character is not.
+  let before = if from == 0 { -1 } else { q.text[from - 1] }
+  let start = rx_start(inout q.forth, cl: q.plan.classes, back: 0, before: before, whole: whole)
+  var at = RxAt(state: start, pos: from, found: -1, done: false)
+  while true {
+    if whole {
+      rx_forth(q.plan.forth_table, cl: q.plan.classes, text: q.text, at: inout at, first: first)
+    } else {
+      rx_forth(q.forth.table, cl: q.plan.classes, text: q.text, at: inout at, first: first)
+    }
+    if at.done { break }
+    let c = rx_char_of(q.text, at: at.pos)
+    let class = if c < 0 {
+      q.plan.classes.reps.len() - 1
+    } else {
+      rx_class_of(q.plan.classes, c: c)
+    }
+    let entry = rx_step(q.re.prog, cl: q.plan.classes, d: inout q.forth, s: at.state, class: class)
+    if q.forth.flushes > 3 { return -2 }
+    let s = (entry - 1) / 2
+    if entry % 2 == 0 {
+      at.found = at.pos
+      if first { break }
+    }
+    if s == 0 or at.pos >= q.text.len() { break }
+    at.state = s
+    at.pos += rx_width(q.text[at.pos])
+  }
+  at.found
+}
+
+// Where the match that ends at byte `end` starts, not before `from`; -2 when the DFA gives up.
+fn rx_begin(inout q: RxSearch, from: Int, end: Int) -> Int {
+  let whole = not q.plan.back_table.is_empty()
+  if not whole and q.back.keys.is_empty() { q.back = rx_dfa(q.plan.classes, longest: true) }
+  let after = if end == q.text.len() { -1 } else { q.text[end] }
+  let start = rx_start(
+    inout q.back,
+    cl: q.plan.classes,
+    back: q.plan.back,
+    before: after,
+    whole: whole,
+  )
+  var at = RxAt(state: start, pos: end, found: -1, done: false)
+  while true {
+    if whole {
+      rx_back(q.plan.back_table, cl: q.plan.classes, text: q.text, at: inout at, from: from)
+    } else {
+      rx_back(q.back.table, cl: q.plan.classes, text: q.text, at: inout at, from: from)
+    }
+    if at.done { break }
+    var step = 1
+    var class = q.plan.classes.reps.len() - 1
+    if at.pos > 0 {
+      while q.text[at.pos - step].bit_and(192) == 128 {
+        step += 1
+      }
+      class = rx_class_of(q.plan.classes, c: rx_char_of(q.text, at: at.pos - step))
+    }
+    let entry = rx_step(q.re.prog, cl: q.plan.classes, d: inout q.back, s: at.state, class: class)
+    if q.back.flushes > 3 { return -2 }
+    let s = (entry - 1) / 2
+    if entry % 2 == 0 { at.found = at.pos }
+    if s == 0 or at.pos <= from { break }
+    at.state = s
+    at.pos -= step
+  }
+  at.found
+}
+
+fn rx_width(b: Int) -> Int = if b < 128 {
+  1
+} else if b >= 240 {
+  4
+} else if b >= 224 {
+  3
+} else {
+  2
+}
+
+// The character that starts at byte `at`, -1 at the end.
+fn rx_char_of(text: Bytes, at: Int) -> Int {
+  if at >= text.len() { return -1 }
+  if text[at] < 128 { return text[at] }
+  rx_decode(text, at: at, len: rx_width(text[at]))
+}
+
+// Where the search from byte `from` can begin: -1 when what the pattern needs is not there.
+fn rx_skip(q: RxSearch, from: Int) -> Int {
+  if from > 0 { return from }
+  if not q.plan.needed.is_empty() and q.text.index_of(q.plan.needed).is_none() { return -1 }
+  if q.plan.prefix.is_empty() { return 0 }
+  q.text.index_of(q.plan.prefix).or(-1)
+}
+
+// The first match from byte `from` on, as byte positions.
+fn rx_next(inout q: RxSearch, from: Int) -> Option[(Int, Int)] {
+  let begin = rx_skip(q, from: from)
+  if begin < 0 { return None }
+  if not q.slow {
+    let end = rx_end(inout q, from: begin, first: false)
+    if end == -1 { return None }
+    if end >= 0 {
+      let start = rx_begin(inout q, from: begin, end: end)
+      if start >= 0 { return Some((start, end)) }
+    }
+    q.slow = true
+  }
+  if q.codes.is_empty() { q.codes = rx_text_codes(q.text) }
+  let at = rx_char_at(inout q, at: begin)
+  match rx_run(q.re, cs: q.codes, from: at) {
+    Some(c) => {
+      let start = rx_byte_at(q, at: c[0])
+      Some((start, rx_byte_at(q, at: c[1])))
+    }
+    None => None
+  }
+}
+
+fn rx_text_codes(text: Bytes) -> List[Int] {
+  match text.to_text() {
+    Ok(t) => t.codes()
+    Err(_) => []
+  }
+}
+
+fn rx_piece(text: Bytes, lo: Int, hi: Int) -> String {
+  match text.slice(lo, hi).to_text() {
+    Ok(s) => s
+    Err(m) => m
+  }
+}
+
+// The groups of the match at bytes `lo..<hi`, as character positions.
+fn rx_groups(inout q: RxSearch, lo: Int, hi: Int) -> List[Int] {
+  let start = rx_char_at(inout q, at: lo)
+  if q.re.groups == 0 {
+    let end = rx_char_at(inout q, at: hi)
+    return [start, end]
+  }
+  if q.codes.is_empty() { q.codes = rx_text_codes(q.text) }
+  rx_run(q.re, cs: q.codes, from: start).or([start, start])
+}
+
+// Where to look for the match after the one at bytes `lo..<hi`.
+fn rx_after(q: RxSearch, lo: Int, hi: Int) -> Int {
+  if hi > lo { return hi }
+  if hi >= q.text.len() { return hi + 1 }
+  hi + rx_width(q.text[hi])
 }
 
 fn rx_expand(rep: String, caps: List[Int], text: String) -> String {
@@ -623,33 +1208,80 @@ impl Regex {
     var prog: List[RxInst] = []
     rx_emit(inout prog, node: RxGroup(body: [node], index: 0))?
     prog.push(RxMatch)
-    prog.push(RxStarts(first: rx_first(prog)))
+    let classes = rx_classes(prog)
+    var literals = RxLiterals(run: [], first: true, prefix: [], needed: [])
+    rx_literals(node, l: inout literals)
+    rx_cut(inout literals)
+    var plan = RxPlan(
+      classes: RxClasses(ascii: Bytes.empty(), bounds: [], ids: [], reps: [], words: false),
+      back: 0,
+      forth_table: Bytes.empty(),
+      back_table: Bytes.empty(),
+      prefix: Bytes.from_text(String.from_codes(literals.prefix)),
+      needed: Bytes.from_text(String.from_codes(literals.needed)),
+    )
+    match classes {
+      Some(cl) => {
+        plan.classes = cl
+        plan.back = prog.len()
+        rx_emit(inout prog, node: rx_reverse(RxGroup(body: [node], index: -1)))?
+        prog.push(RxMatch)
+        var forth = rx_dfa(cl, longest: false)
+        plan.forth_table = rx_whole(prog, cl: cl, d: inout forth, starts: rx_starts(cl, back: 0))
+        var back = rx_dfa(cl, longest: true)
+        plan.back_table = rx_whole(
+          prog,
+          cl: cl,
+          d: inout back,
+          starts: rx_starts(cl, back: plan.back),
+        )
+      }
+      None => ()
+    }
+    prog.push(RxInfo(plan: plan))
     Ok(Regex(pattern: pattern, prog: prog, groups: p.groups))
   }
 
   // Whether the pattern occurs anywhere in `text`.
-  fn is_match(self, text: String) -> Bool = rx_test(self, cs: text.codes())
+  fn is_match(self, text: String) -> Bool {
+    var q = rx_search(self, text: text)
+    let begin = rx_skip(q, from: 0)
+    if begin < 0 { return false }
+    if not q.slow {
+      let end = rx_end(inout q, from: begin, first: true)
+      if end != -2 { return end >= 0 }
+      q.slow = true
+    }
+    rx_next(inout q, from: 0).is_some()
+  }
 
   // The first match in `text`.
   fn find(self, text: String) -> Option[Match] {
-    match rx_run(self, cs: text.codes(), from: 0) {
-      Some(c) => Some(Match(start: c[0], end: c[1], text: text.slice(c[0], c[1])))
+    var q = rx_search(self, text: text)
+    match rx_next(inout q, from: 0) {
+      Some(m) => {
+        let start = rx_char_at(inout q, at: m.0)
+        let end = rx_char_at(inout q, at: m.1)
+        Some(Match(start: start, end: end, text: rx_piece(q.text, lo: m.0, hi: m.1)))
+      }
       None => None
     }
   }
 
   // The matches from left to right that do not overlap.
   fn find_all(self, text: String) -> List[Match] {
-    let cs = text.codes()
+    var q = rx_search(self, text: text)
     var out: List[Match] = []
     var at = 0
-    while at <= cs.len() {
-      match rx_run(self, cs: cs, from: at) {
-        Some(c) => {
-          out.push(Match(start: c[0], end: c[1], text: text.slice(c[0], c[1])))
-          at = if c[1] == c[0] { c[1] + 1 } else { c[1] }
+    while at <= q.text.len() {
+      match rx_next(inout q, from: at) {
+        Some(m) => {
+          let start = rx_char_at(inout q, at: m.0)
+          let end = rx_char_at(inout q, at: m.1)
+          out.push(Match(start: start, end: end, text: rx_piece(q.text, lo: m.0, hi: m.1)))
+          at = rx_after(q, lo: m.0, hi: m.1)
         }
-        None => { at = cs.len() + 1 }
+        None => { break }
       }
     }
     out
@@ -657,8 +1289,10 @@ impl Regex {
 
   // Group 0 is the whole match; a group that did not take part is `None`.
   fn captures(self, text: String) -> Option[List[Option[String]]] {
-    match rx_run(self, cs: text.codes(), from: 0) {
-      Some(c) => {
+    var q = rx_search(self, text: text)
+    match rx_next(inout q, from: 0) {
+      Some(m) => {
+        let c = rx_groups(inout q, lo: m.0, hi: m.1)
         var out: List[Option[String]] = []
         var g = 0
         while g <= self.groups {
@@ -675,34 +1309,51 @@ impl Regex {
 
   // `$0`..`$9` in the replacement insert groups, `$$` inserts `$`.
   fn replace(self, text: String, replacement: String) -> String {
-    let cs = text.codes()
-    var out = ""
+    var q = rx_search(self, text: text)
+    // The groups are looked for only when the replacement may name one.
+    let groups = replacement.contains("$")
+    var out = Bytes.empty()
     var last = 0
     var at = 0
-    while at <= cs.len() {
-      match rx_run(self, cs: cs, from: at) {
-        Some(c) => {
-          out = out + text.slice(last, c[0]) + rx_expand(replacement, caps: c, text: text)
-          last = c[1]
-          at = if c[1] == c[0] { c[1] + 1 } else { c[1] }
+    while at <= q.text.len() {
+      match rx_next(inout q, from: at) {
+        Some(m) => {
+          out.append_slice(q.text, last, m.0)
+          if groups {
+            let c = rx_groups(inout q, lo: m.0, hi: m.1)
+            out.append(Bytes.from_text(rx_expand(replacement, caps: c, text: text)))
+          } else {
+            out.append(Bytes.from_text(replacement))
+          }
+          last = m.1
+          at = rx_after(q, lo: m.0, hi: m.1)
         }
-        None => { at = cs.len() + 1 }
+        None => { break }
       }
     }
-    out + text.slice(last, cs.len())
+    out.append_slice(q.text, last, q.text.len())
+    rx_piece(out, lo: 0, hi: out.len())
   }
 
   // The pieces of `text` between the matches; empty matches do not split.
   fn split(self, text: String) -> List[String] {
+    var q = rx_search(self, text: text)
     var out: List[String] = []
     var last = 0
-    for m in self.find_all(text) {
-      if m.end > m.start {
-        out.push(text.slice(last, m.start))
-        last = m.end
+    var at = 0
+    while at <= q.text.len() {
+      match rx_next(inout q, from: at) {
+        Some(m) => {
+          if m.1 > m.0 {
+            out.push(rx_piece(q.text, lo: last, hi: m.0))
+            last = m.1
+          }
+          at = rx_after(q, lo: m.0, hi: m.1)
+        }
+        None => { break }
       }
     }
-    out.push(text.slice(last, text.len()))
+    out.push(rx_piece(q.text, lo: last, hi: q.text.len()))
     out
   }
 }
