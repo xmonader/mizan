@@ -268,7 +268,7 @@ Every check stays on: overflow, bounds, contracts, copy on write.
 
 ## Not done yet
 
-- Files, processes, standard input and Unix sockets on Windows: a program that needs one is refused
+- Processes, standard input and Unix sockets on Windows: a program that needs one is refused
   with `M1004` when it is built ([platforms.md](platforms.md), "Windows"). Native builds are tested on Linux (x86-64, and AArch64 under qemu); macOS is
   expected to work but has not been run ([platforms.md](platforms.md)).
 - In the parallel schedule a started task never moves to another worker, and nothing preempts a

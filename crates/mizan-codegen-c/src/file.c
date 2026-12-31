@@ -3,9 +3,11 @@
  * A port of `mizan-eval/src/filecall.rs`. A `FileHandle` is a `T_OS` object with a descriptor,
  * or with a file of `Fs.fake()`. `File` (std/file.mz) is a resource around it, so one task at a
  * time uses a handle; only the fake store is shared, under its mutex. */
-#if MZ_OS_CAPS && !defined(MZ_WIN)
+#if MZ_OS_CAPS
 
+#ifndef MZ_WIN
 #include <sys/file.h>
+#endif
 #if defined(__APPLE__) && !defined(F_FULLFSYNC)
 #define F_FULLFSYNC 51 /* hidden under a bare _POSIX_C_SOURCE */
 #endif
@@ -320,10 +322,17 @@ static V mz_b_fs_sync_dir(V r, V a0, V a1, const char *site) {
         pthread_mutex_unlock(&s->mu);
     } else if (mz_has_nul(t.p, t.n)) out = mz_fs_err(OSD_OTHER, &p, MZ_NUL_PATH);
     else {
+#ifdef MZ_WIN
+        /* NTFS journals what a directory holds, and has no call to sync one */
+        struct stat st;
+        if (stat(t.n ? t.p : ".", &st)) out = mz_fs_errno(&p, errno);
+        else out = S_ISDIR(st.st_mode) ? mz_ok(MZ_UNIT) : mz_fs_err(OSD_OTHER, &p, "Not a directory (os error 20)");
+#else
         int fd = mz_open(t.n ? t.p : ".", O_RDONLY | O_DIRECTORY);
         int e = fd < 0 ? errno : mz_fsync(fd, 0);
         if (fd >= 0) close(fd);
         out = e ? mz_fs_errno(&p, e) : mz_ok(MZ_UNIT);
+#endif
     }
     free(p.p); free(t.p);
     return out;

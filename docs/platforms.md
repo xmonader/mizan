@@ -126,9 +126,7 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
   [stdlib.md](stdlib.md), "File systems".
 - TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
 - Native builds are complete on Linux and macOS. On Windows the C backend compiles a
-  program that uses neither `Fs` beyond `FsRead.read_text`, open files, `Process`, stdin nor
-  Unix sockets; any of
-  those is refused with `M1004` when the program is built. The differential test
+  program that uses neither `Process`, standard input nor Unix sockets; any of those is refused with `M1004` when the program is built. The differential test
   skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
 - The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
   x86-64 or AAPCS64 convention): the bridge passes the 16-byte runtime value in two registers,
@@ -163,12 +161,19 @@ with their fakes. As on Windows generally, the names of environment variables co
 regard to case. A request to stop is Ctrl-C or Ctrl-Break in the console; a second one ends the
 program.
 
+### Files in native Windows builds
+
+`sys.fs`, `fs.under`, `Fs.fake()` and `std.file` work, over the `W` functions (`fs_win.c`), so
+names are Unicode, and paths longer than 260 characters are given in their `\\?\` form. `under`
+refuses the spellings that leave the root on Windows ([stdlib.md](stdlib.md), "File systems"), and
+junctions count as symbolic links. The errors of the system are told as under `mizan run`.
+`std.watch` looks at the files from time to time instead of being told.
+
 ### What a native Windows build refuses
 
 | What | Refused | Why |
 | --- | --- | --- |
 | Unix sockets (`listen_unix`, `connect_unix`, `under`) | `M1004` | not written over Winsock |
-| `Fs` beyond `FsRead.read_text`, open files (`std.file`), `std.watch` | `M1004` | POSIX descriptors, `openat`-style confinement, `fcntl` locks and `fsync` |
 | `sys.process` | `M1004` | `posix_spawn`, process groups and Unix signals |
 | `sys.stdin` | `M1004` | read with `poll`, so that a task that waits for input lets others run |
 | `--lib` with TLS | `M1004` | on every system |
@@ -182,10 +187,8 @@ as UTF-8.
 
 The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in order:
 
-1. `os.c`, `file.c` (400), `proc.c`: the largest part, mostly new code: `CreateProcessW` with
-   argument quoting, the `W` file functions from UTF-8, `LockFileEx`, `FlushFileBuffers`.
-   Confinement needs the name rules above and
-   `GetFinalPathNameByHandleW`, with their own tests.
+1. `proc.c` and the rest of `os.c`: `CreateProcessW` with argument quoting, job objects, and
+   standard input.
 2. `crypto.c` and `std.c` are plain C and should not change.
 
 Separately, the interpreter's `iowait.rs` has no `poll` outside Unix and retries every millisecond;

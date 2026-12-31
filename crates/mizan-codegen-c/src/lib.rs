@@ -30,7 +30,7 @@ pub fn dtab(singles: &[String]) -> String {
 }
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("win.c"), include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("winsock.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("proc.c"), include_str!("crypto.c"));
+pub const RUNTIME: &str = concat!(include_str!("win.c"), include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("winsock.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("fs_win.c"), include_str!("os.c"), include_str!("file.c"), include_str!("proc.c"), include_str!("crypto.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -142,7 +142,7 @@ pub fn os_capability(m: &str) -> Option<&'static str> {
 
 /// What a Windows executable lacks of what `os_capability` names.
 fn windows_os_missing(m: &str) -> Option<&'static str> {
-    let there = ["clock_", "rng_", "secure_", "env_", "signals_"].iter().any(|p| m.starts_with(p));
+    let there = ["clock_", "rng_", "secure_", "env_", "signals_", "fs_", "file_"].iter().any(|p| m.starts_with(p));
     os_capability(m).filter(|_| !there)
 }
 

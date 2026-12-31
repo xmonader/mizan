@@ -6,8 +6,8 @@
  * a counted `T_OS` object, so copies share the state and it is freed with the last copy. State
  * that changes has its own mutex: tasks of the parallel schedule may share a capability.
  * Error texts follow Rust's `std::io::Error` display, as in net.c. On wasm32-wasi
- * only `FsRead.read_text` exists, and on Windows that and `Clock`, `Rng`, `SecureRandom`, `Env`
- * and `Signals`; the compiler rejects the other built-ins (M1004). */
+ * only `FsRead.read_text` exists, and on Windows all but `Process` and standard input; the
+ * compiler rejects the other built-ins (M1004). There fs_win.c stands in for the calls of POSIX. */
 
 /* The records and `FsError` variants built here, in `OS_DESCS` order (lib.rs); set by the
  * generated program's init. */
@@ -42,6 +42,21 @@ static char *mz_os_err(int e) {
 #define MZ_NO_REAL_PATH "an in-memory file system has no real path"
 /* `io_fs`: the FsError of the OS error `e`. */
 static V mz_fs_errno(const MzS *path, int e) {
+#ifdef MZ_WIN
+    if (e >= MZ_W32) { /* the kinds Rust's `io::Error` gives the errors of Windows */
+        DWORD w = (DWORD)(e - MZ_W32);
+        if (w == ERROR_FILE_NOT_FOUND || w == ERROR_PATH_NOT_FOUND || w == ERROR_INVALID_DRIVE || w == ERROR_BAD_NETPATH || w == ERROR_BAD_NET_NAME)
+            return mz_fs_err(OSD_NOTFOUND, path, NULL);
+        if (w == ERROR_ACCESS_DENIED) return mz_fs_err(OSD_DENIED, path, NULL);
+        if (w == ERROR_ALREADY_EXISTS || w == ERROR_FILE_EXISTS) return mz_fs_err(OSD_EXISTS, path, NULL);
+        char t[1024], *m;
+        mz_win_error_text((int)w, t, sizeof t);
+        m = mz_fmt("%s (os error %d)", t, (int)w);
+        V out = mz_fs_err(OSD_OTHER, path, m);
+        free(m);
+        return out;
+    }
+#endif
     if (e == ENOENT) return mz_fs_err(OSD_NOTFOUND, path, NULL);
     if (e == EACCES || e == EPERM) return mz_fs_err(OSD_DENIED, path, NULL);
     if (e == EEXIST) return mz_fs_err(OSD_EXISTS, path, NULL);
@@ -462,13 +477,6 @@ static V mz_s_env_fake(V a0, V a1, const char *site) {
 #ifdef MZ_WIN
 /* The environment of Windows is UTF-16, and `GetEnvironmentVariableW` compares names without
  * regard to case. */
-static wchar_t *mz_win_wide(const char *s, size_t n) {
-    int k = n ? MultiByteToWideChar(CP_UTF8, 0, s, (int)n, NULL, 0) : 0;
-    wchar_t *w = mz_galloc(((size_t)k + 1) * sizeof *w);
-    if (k) MultiByteToWideChar(CP_UTF8, 0, s, (int)n, w, k);
-    w[k] = 0;
-    return w;
-}
 /* `n` UTF-16 units as UTF-8 in `*out`; 0 when they are not valid UTF-16. */
 static int mz_win_narrow(const wchar_t *w, size_t n, MzS *out) {
     int k = n ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)n, NULL, 0, NULL, NULL) : 0;
@@ -663,8 +671,12 @@ static V mz_file_info(int64_t size, int dir, int link) {
     return mz_ok(mz_agg(T_REC, mz_os_desc[OSD_FILEINFO], f));
 }
 
-#ifndef MZ_WIN /* `Fs`, open files and processes are not there yet */
 /* ----- paths ----- */
+#ifdef MZ_WIN
+static int mz_is_sep(char c) { return c == '/' || c == '\\'; }
+#else
+static int mz_is_sep(char c) { return c == '/'; }
+#endif
 /* The path a capability `r` means by `p`: 0 when it escapes the root (`under`). For a real
  * file system `*out` is the path to use; for a fake one, the key. */
 static int mz_lstat_ok(const char *p, size_t n) {
@@ -675,15 +687,15 @@ static int mz_lstat_ok(const char *p, size_t n) {
 static int mz_path_pop(char *p, size_t *n) {
     size_t k = *n;
     for (;;) {
-        if (k > 1 && p[k - 1] == '/') k--;
-        else if (k > 2 && p[k - 1] == '.' && p[k - 2] == '/') k -= 2;
+        if (k > 1 && mz_is_sep(p[k - 1])) k--;
+        else if (k > 2 && p[k - 1] == '.' && mz_is_sep(p[k - 2])) k -= 2;
         else break;
     }
-    if (!k || (k == 1 && p[0] == '/')) return 0;
-    while (k && p[k - 1] != '/') k--;
+    if (!k || (k == 1 && mz_is_sep(p[0]))) return 0;
+    while (k && !mz_is_sep(p[k - 1])) k--;
     for (;;) {
-        if (k > 1 && p[k - 1] == '/') k--;
-        else if (k > 2 && p[k - 1] == '.' && p[k - 2] == '/') k -= 2;
+        if (k > 1 && mz_is_sep(p[k - 1])) k--;
+        else if (k > 2 && p[k - 1] == '.' && mz_is_sep(p[k - 2])) k -= 2;
         else break;
     }
     p[k] = 0; *n = k;
@@ -693,7 +705,7 @@ static int mz_path_pop(char *p, size_t *n) {
 static int mz_comp(const char *p, size_t n, size_t *i, const char **c, size_t *cn) {
     while (*i < n) {
         size_t a = *i;
-        while (*i < n && p[*i] != '/') (*i)++;
+        while (*i < n && !mz_is_sep(p[*i])) (*i)++;
         size_t len = *i - a;
         if (*i < n) (*i)++;
         if (len && !(len == 1 && p[a] == '.')) { *c = p + a; *cn = len; return 1; }
@@ -718,6 +730,9 @@ static int mz_confine(const MzS *root, int fake, const MzS *p, MzS *out) {
         i++;
         if (!len || (len == 1 && p->p[a] == '.')) continue;
         if (len == 2 && p->p[a] == '.' && p->p[a + 1] == '.') { free(rel.p); return 0; }
+#ifdef MZ_WIN
+        if (!fake && !mz_w_plain_name(p->p + a, len)) { free(rel.p); return 0; }
+#endif
         if (rel.n) sb_ch(&rel, '/');
         sb_put(&rel, p->p + a, len);
     }
@@ -755,7 +770,7 @@ static int mz_fs_target(V c, const MzS *p, MzS *out) {
     return mz_confine(&o->root, o->store != NULL, p, out);
 }
 
-#ifdef MZ_NET
+#if defined(MZ_NET) && !defined(MZ_WIN)
 /* ----- Unix domain sockets (net.c), confined like the paths of `Fs` ----- */
 /* What `path` names for the `Net` `p`: the key in a fake network, else the file. 0 when `p` does
  * not reach it. */
@@ -983,6 +998,11 @@ static V mz_read_text_at(const MzS *path, const MzS *shown, int narrowed) {
 }
 static int mz_isdir(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
 /* Rust's `create_dir_all`; an errno on failure. */
+#ifdef MZ_WIN
+#define MZ_NOENT(r) ((r) == MZ_W32 + ERROR_FILE_NOT_FOUND || (r) == MZ_W32 + ERROR_PATH_NOT_FOUND)
+#else
+#define MZ_NOENT(r) ((r) == ENOENT)
+#endif
 static int mz_mkdirs(const char *path, size_t n) {
     if (!n) return 0;
     char *p = mz_galloc(n + 1);
@@ -994,10 +1014,10 @@ static int mz_mkdirs(const char *path, size_t n) {
         char save = p[k];
         p[k] = 0;
         int r = mkdir(p, 0777) ? errno : 0;
-        if (r && r != ENOENT && mz_isdir(p)) r = 0;
+        if (r && !MZ_NOENT(r) && mz_isdir(p)) r = 0;
         p[k] = save;
         if (!r) break;
-        if (r != ENOENT) { e = r; break; }
+        if (!MZ_NOENT(r)) { e = r; break; }
         if (ntodo == cap) { cap = cap ? cap * 2 : 16; todo = mz_grealloc(todo, cap * sizeof *todo); }
         todo[ntodo++] = k;
         char *q = mz_galloc(k + 1);
@@ -1042,6 +1062,9 @@ enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRIT
        FS_CREATE_DIR, FS_REMOVE_DIR, FS_REMOVE_DIR_ALL, FS_MODIFIED, FS_PERMISSIONS, FS_SET_PERMISSIONS,
        FS_REAL_PATH };
 
+#ifdef MZ_WIN
+static int mz_remove_dir_all(const char *p) { return mz_w_remove_dir_all(p); }
+#else
 /* Remove the entry `name` of the directory `dir` and all below it, without following any
  * symbolic link: every step is relative to a descriptor opened with O_NOFOLLOW. */
 static int mz_rm_tree(int dir, const char *name) {
@@ -1068,6 +1091,7 @@ static int mz_remove_dir_all(const char *p) {
     if (!S_ISDIR(st.st_mode)) return ENOTDIR;
     return mz_rm_tree(AT_FDCWD, p);
 }
+#endif
 /* Whether the fake store has an entry below the key `k`; with `drop`, remove them all. */
 static int mz_fake_below(MzStore *s, const MzS *k, int drop) {
     for (size_t i = 0; i < s->cap; i++) {
@@ -1080,13 +1104,21 @@ static int mz_fake_below(MzStore *s, const MzS *k, int drop) {
 }
 
 /* The canonical form of the deepest part of `p` that exists, followed by the rest. */
+#ifdef MZ_WIN
+#define MZ_SEP '\\'
+#else
+#define MZ_SEP '/'
+#endif
 static V mz_real_path_at(const char *p, const MzS *shown) {
     size_t n = strlen(p), i = 0, cn, len = 0;
     const char *c;
     char *probe = mz_galloc(n + 2), *rest = mz_galloc(n + 2);
-    if (n && p[0] == '/') probe[len++] = '/';
+    if (n && mz_is_sep(p[0])) probe[len++] = MZ_SEP;
+#ifdef MZ_WIN
+    if (n > 1 && mz_is_sep(p[0]) && mz_is_sep(p[1])) probe[len++] = MZ_SEP; /* a share */
+#endif
     while (mz_comp(p, n, &i, &c, &cn)) {
-        if (len && probe[len - 1] != '/') probe[len++] = '/';
+        if (len && !mz_is_sep(probe[len - 1])) probe[len++] = MZ_SEP;
         memcpy(probe + len, c, cn);
         len += cn;
     }
@@ -1098,11 +1130,11 @@ static V mz_real_path_at(const char *p, const MzS *shown) {
     int e = 0;
     while (lstat(probe, &st)) {
         size_t a = len;
-        while (a && probe[a - 1] != '/') a--;
+        while (a && !mz_is_sep(probe[a - 1])) a--;
         size_t name = len - a;
         if (!name || (name == 2 && !memcmp(probe + a, "..", 2))) { e = ENOENT; break; }
         memmove(rest + name + 1, rest, tail);
-        rest[0] = '/';
+        rest[0] = MZ_SEP;
         memcpy(rest + 1, probe + a, name);
         tail += name + 1;
         len = a > 1 ? a - 1 : a;
@@ -1116,7 +1148,7 @@ static V mz_real_path_at(const char *p, const MzS *shown) {
         MzSB full; sb_init(&full);
         sb_puts(&full, real);
         /* the root ends in a slash already */
-        if (tail && full.p[full.n - 1] == '/') sb_put(&full, rest + 1, tail - 1);
+        if (tail && mz_is_sep(full.p[full.n - 1])) sb_put(&full, rest + 1, tail - 1);
         else sb_put(&full, rest, tail);
         out = mz_utf8_valid((const unsigned char *)full.p, (int64_t)full.n)
             ? mz_ok(mz_str(full.p, (int64_t)full.n))
@@ -1308,6 +1340,12 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
     case FS_REMOVE_DIR: e = rmdir(t.p) ? errno : 0; break;
     case FS_REMOVE_DIR_ALL: e = mz_remove_dir_all(t.p); break;
     case FS_MODIFIED: {
+#ifdef MZ_WIN
+        int64_t ms;
+        if (mz_w_modified(t.p, &ms)) { e = errno; break; }
+        out = mz_ok(mz_instant(ms));
+        goto done;
+#else
         if (stat(t.p, &st)) { e = errno; break; }
 #ifdef __APPLE__
         struct timespec at = st.st_mtimespec;
@@ -1316,6 +1354,7 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
 #endif
         out = mz_ok(mz_instant((int64_t)at.tv_sec * 1000 + at.tv_nsec / 1000000));
         goto done;
+#endif
     }
     case FS_REAL_PATH: out = mz_real_path_at(t.p, &p); goto done;
     case FS_PERMISSIONS:
@@ -1362,7 +1401,6 @@ BI(read_text) {
     free(p.p);
     return out;
 }
-#endif /* !MZ_WIN */
 static V mz_fs_new(MzStore *store, MzS root, int write, int64_t *counter) {
     MzOs *o = mz_os_new(OK_FS, counter);
     o->store = store; o->root = root; o->write = write;
@@ -1383,7 +1421,6 @@ static V mz_s_fs_fake(V a0, V a1, const char *site) {
     pthread_mutex_init(&s->mu, NULL);
     return mz_fs_new(s, mz_s_of("", 0), 1, &mz_nroot);
 }
-#ifndef MZ_WIN
 #ifdef __linux__
 #include <sys/inotify.h>
 #endif
@@ -1470,14 +1507,17 @@ static V mz_b_fs_under(V r, V a0, V a1, const char *site) {
     if (cp) sb_puts(&abs, cp);
     else {
         char *cwd = NULL;
-        if (t.n && t.p[0] == '/') sb_put(&abs, t.p, t.n);
+        if (t.n && mz_is_sep(t.p[0])) sb_put(&abs, t.p, t.n);
+#ifdef MZ_WIN
+        else if (t.n > 1 && t.p[1] == ':') sb_put(&abs, t.p, t.n);
+#endif
         else {
             for (size_t n = 4096;; n *= 2) {
                 cwd = mz_grealloc(cwd, n);
                 if (getcwd(cwd, n)) break;
                 if (errno != ERANGE) { free(cwd); cwd = NULL; break; }
             }
-            if (cwd) { sb_puts(&abs, cwd); if (!abs.n || abs.p[abs.n - 1] != '/') sb_ch(&abs, '/'); }
+            if (cwd) { sb_puts(&abs, cwd); if (!abs.n || !mz_is_sep(abs.p[abs.n - 1])) sb_ch(&abs, MZ_SEP); }
             sb_put(&abs, t.p, t.n);
         }
         free(cwd);
@@ -1490,6 +1530,7 @@ static V mz_b_fs_under(V r, V a0, V a1, const char *site) {
     return mz_fs_new(NULL, root, write, &mz_nroot);
 }
 
+#ifndef MZ_WIN /* processes and standard input are not there yet */
 /* ----- Process ----- */
 /* A pipe whose ends are close-on-exec and above the standard descriptors. */
 static int mz_pipe(int fd[2]) {
@@ -1708,7 +1749,6 @@ BI(in_raw) {
 }
 
 #else /* MZ_WIN */
-static void mz_file_shut(MzOs *o) { (void)o; }
 static void mz_runner_free(MzRunner *r) { (void)r; }
 #endif
 
@@ -1804,8 +1844,8 @@ static V mz_sys_rng(void) {
 }
 
 #endif
-#if !MZ_OS_CAPS || defined(MZ_WIN)
-/* The one file operation where `Fs` is not there. */
+#if !MZ_OS_CAPS
+/* The one file operation of this target. */
 BI(read_text) {
     UNUSED;
     if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
@@ -1825,8 +1865,6 @@ BI(read_text) {
     free(p.p); free(b.p);
     return out;
 }
-#endif
-#if !MZ_OS_CAPS
 /* No such capability on this target (the compiler rejects it): nothing here is ever reached. */
 static MzMark *mz_clock_marks(int *n) { *n = 0; return NULL; }
 static void mz_os_free(V v) { free(v.u.o); }

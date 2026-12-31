@@ -351,12 +351,17 @@ impl<'a> Interp<'a> {
             Err(e) => e,
             Ok(Target::Real(pb)) => {
                 let pb = if pb.as_os_str().is_empty() { ".".into() } else { pb };
-                let synced = File::open(&pb).and_then(|f| {
-                    if !f.metadata()?.is_dir() {
-                        return Err(not_a_directory());
-                    }
-                    f.sync_all()
-                });
+                // Windows cannot open a directory this way, and NTFS journals what one holds.
+                let synced = if cfg!(windows) {
+                    std::fs::metadata(&pb).and_then(|md| if md.is_dir() { Ok(()) } else { Err(not_a_directory()) })
+                } else {
+                    File::open(&pb).and_then(|f| {
+                        if !f.metadata()?.is_dir() {
+                            return Err(not_a_directory());
+                        }
+                        f.sync_all()
+                    })
+                };
                 match synced {
                     Ok(()) => ok(Value::Unit),
                     Err(e) => io_fs(path, &e),

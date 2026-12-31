@@ -250,7 +250,7 @@ and contracts cannot use one (`M0501`).
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)` (other tasks run meanwhile), `yield_now()` ([parallel.md](parallel.md#sleeping-and-yielding)), `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `modified -> Instant`, `permissions -> Int`, `real_path -> String`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `set_permissions`, `sync_dir`, `read_only()`, and `crash()` on a fake; open files with [`std.file`](#stdfile-open-files-all-backends-but-wasm); errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
+| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `modified -> Instant`, `permissions -> Int`, `real_path -> String`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `set_permissions`, `sync_dir`, `read_only()`, and `crash()` on a fake; open files with [`std.file`](#stdfile-open-files-all-backends-but-wasm); errors are `FsError` | interpreter, C and LLVM backends on Unix and Windows (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
 | `Signals` (`sys.signals`, `Signals.fake()`) | `watch()`, `requested() -> Bool`, `wait(timeout) -> Bool`, `raise()` (fakes only); see [Signals](#signals) | interpreter, C and LLVM backends on Unix; not wasm (`M1004`) |
@@ -345,8 +345,7 @@ signal as status `-1`.
   itself (a database, say). The file need not exist. Under `under` it is inside the root or the call
   fails with `FsEscapes`. `Fs.fake()` has no real path.
 - `permissions(path)` is the Unix mode (`0o644`), and `set_permissions(path, mode)` changes it; a mode
-  outside `0..=0o7777` panics. `Fs.fake()` keeps modes but does not enforce them. On Windows (interpreter
-  only) a mode says no more than whether the file is read-only.
+  outside `0..=0o7777` panics. `Fs.fake()` keeps modes but does not enforce them. On Windows a mode says no more than whether the file is read-only.
 - `modified(path)` is when the contents last changed. In `Fs.fake()` it counts writes instead of
   telling the time (the first write is at 1 ms after 1970), and a directory is at 0.
 
@@ -512,11 +511,14 @@ outside its root, by `..` or through a link. Only regular files open.
 
 Negative offsets and lengths are `FsOther` errors. `sync` does not make a new name durable: after
 creating or renaming a file, also call `fs.sync_dir(dir)`.
+On Windows, where NTFS journals what a directory holds, `sync_dir` only checks that the path is one.
 
 Locks are `flock` locks: advisory (they stop only those who ask), on the whole file, held by the
 open file, so two `File`s of one path conflict even in one program. A lock is not converted:
 `unlock` before locking the other way. A read-only file takes shared locks only. Waiting looks
 again every 1 to 20 ms, so it has no queue and no fairness.
+On Windows a lock is enforced: others cannot read or write what another open file has locked
+exclusively.
 
 ### Testing crashes
 
