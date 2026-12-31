@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 mod audit;
 mod build;
+mod doc;
 mod repl;
 
 const USAGE: &str = "usage:
@@ -24,6 +25,10 @@ const USAGE: &str = "usage:
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
                                           prove @total/@proved code with an SMT solver (Z3 or cvc5)
   mizan fmt <file.mz|dir> [--check]       format in the canonical style; --check lists unformatted files
+  mizan doc [project|file.mz ...] [--std] [-o dir] [--json | --check | --missing | --show name]
+                                          documentation from doc comments and signatures, as HTML in
+                                          .mizan-cache/doc; --check compiles and runs their samples,
+                                          --show prints one declaration (docs/doc.md)
   mizan audit [project]                   list trusted packages and modules, foreign functions with their
                                           assumed contracts, and capabilities per dependency
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
@@ -87,6 +92,9 @@ fn real_main() -> u8 {
     }
     if args.first().map(|a| a == "audit").unwrap_or(false) {
         return audit::main(&args[1..]);
+    }
+    if args.first().map(|a| a == "doc").unwrap_or(false) {
+        return doc::main(&args[1..]);
     }
     if args.first().map(|a| a == "build").unwrap_or(false) {
         return build::build(&args[1..]);

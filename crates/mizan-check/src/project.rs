@@ -561,16 +561,16 @@ pub fn load_with(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
 
 /// [`load_with`]; with `verify_lock`, dependencies are checked against `mizan.lock`.
 pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, verify_lock: bool) -> (Project, Vec<Diagnostic>) {
-    load_to(sm, dir, overlay, verify_lock, false)
+    load_to(sm, dir, overlay, verify_lock, false, None)
 }
 
 /// The modules of the project in `dir` with their macros expanded and everything else as written,
 /// for `mizan expand`.
 pub fn expanded(sm: &mut SourceMap, dir: &Path) -> (Project, Vec<Diagnostic>) {
-    load_to(sm, dir, &HashMap::new(), true, true)
+    load_to(sm, dir, &HashMap::new(), true, true, None)
 }
 
-fn load_to(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, verify_lock: bool, as_written: bool) -> (Project, Vec<Diagnostic>) {
+fn load_to(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, verify_lock: bool, as_written: bool, extra: Option<&str>) -> (Project, Vec<Diagnostic>) {
     let mut next_id = 0;
     crate::clear_expansions();
     let p = sm.add("<prelude>", PRELUDE);
@@ -633,6 +633,9 @@ fn load_to(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, v
         ld.visit(root, "main", None);
     }
     ld.visit_all(root);
+    if let Some(name) = extra {
+        ld.visit(root, name, None);
+    }
     for i in 0..root {
         ld.visit_all(i);
     }
@@ -715,6 +718,20 @@ fn load_to(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, v
     }
     crate::names::show_all(&mut diags);
     (project, diags)
+}
+
+/// [`analyze`] with one more module of the root package, `name`, whose source is `text` and not
+/// on disk: `mizan doc --check` compiles the samples of a package this way.
+pub fn analyze_with_module(sm: &mut SourceMap, dir: &Path, name: &str, text: &str) -> (Project, CheckOutput, Vec<Diagnostic>) {
+    let overlay = HashMap::from([(dir.join(Loader::rel(name)), text.to_string())]);
+    let (mut project, mut diags) = load_to(sm, dir, &overlay, true, false, Some(name));
+    if !diags.is_empty() {
+        return (project, CheckOutput::default(), diags);
+    }
+    let (mut out, d) = check_project(&project);
+    diags.extend(d);
+    crate::fill_defaults(&mut project.modules, &mut out);
+    (project, out, diags)
 }
 
 /// Load and check a project. Returns the modules (prelude first), check results and diagnostics.

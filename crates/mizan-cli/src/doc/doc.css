@@ -1,0 +1,144 @@
+/* The documentation pages of `mizan doc`, on top of the site's stylesheet. */
+
+.search {
+  position: relative;
+  flex: 1 1 14rem;
+  max-width: 28rem;
+}
+
+.search input {
+  width: 100%;
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.4rem 0.7rem;
+}
+
+#hits {
+  position: absolute;
+  left: 0;
+  right: 0;
+  max-height: 70vh;
+  overflow-y: auto;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+
+#hits a {
+  display: block;
+  padding: 0.35rem 0.7rem;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.92rem;
+}
+
+#hits a:hover,
+#hits a.on {
+  background: var(--accent-soft);
+}
+
+#hits small {
+  display: block;
+  color: var(--muted);
+}
+
+.toc h3 {
+  font-size: 0.9rem;
+  margin: 0.8rem 0 0.2rem;
+}
+
+.toc ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.toc ul a {
+  display: block;
+  padding: 0.15rem 0.6rem;
+  color: var(--muted);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.toc a[aria-current="page"] {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.doc article > section.decl {
+  padding-bottom: 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+.decl .decl {
+  margin: 1.25rem 0 0 0;
+  padding-left: 0.9rem;
+  border-left: 2px solid var(--border);
+}
+
+.decl h3,
+.decl h4 {
+  overflow-wrap: anywhere;
+}
+
+.decl h4 {
+  font-size: 1rem;
+  margin: 0 0 0.4rem;
+}
+
+h4:hover .anchor {
+  opacity: 1;
+}
+
+pre.sig,
+.doc article pre.code {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.7rem 0.9rem;
+  margin: 0 0 0.8rem;
+}
+
+pre.sig a {
+  color: var(--c-ty);
+}
+
+.needs,
+.impls {
+  font-size: 0.93rem;
+  color: var(--muted);
+}
+
+dl.members dt {
+  margin-top: 0.7rem;
+  overflow-wrap: anywhere;
+}
+
+dl.members dd {
+  margin: 0.15rem 0 0 1rem;
+}
+
+dl.members dd p {
+  margin: 0;
+}
+
+@media (max-width: 900px) {
+  /* The list of names would hide the page on a phone; the search is above. */
+  .toc {
+    max-height: 14rem;
+    overflow-y: auto;
+  }
+}
+
+/* The site numbers its tables of contents; names need no numbers. */
+.toc ul a::before {
+  content: none;
+}
