@@ -2299,7 +2299,8 @@ fn zs_frame(data: Bytes, at: Int, inout out: Bytes, max_size: Int) -> Result[Int
     let kind = header / 2 % 4
     let size = header / 8
     if size > block_max { return Err(cz_bad(pos - 3, message: "a block that is too large")) }
-    let room = block_max.min(max_size - out.len())
+    let left = max_size - out.len()
+    let room = block_max.min(left)
     if kind == 0 {
       if pos + size > n { return Err(cz_truncated(n)) }
       if size > room { return Err(cz_too_large(pos)) }
@@ -2315,7 +2316,7 @@ fn zs_frame(data: Bytes, at: Int, inout out: Bytes, max_size: Int) -> Result[Int
       pos += 1
     } else if kind == 2 {
       if pos + size > n { return Err(cz_truncated(n)) }
-      zs_block(
+      let decoded = zs_block(
         data,
         at: pos,
         end: pos + size,
@@ -2324,7 +2325,17 @@ fn zs_frame(data: Bytes, at: Int, inout out: Bytes, max_size: Int) -> Result[Int
         begin: begin,
         window: window,
         room: room,
-      )?
+      )
+      match decoded {
+        Ok(_) => {}
+        Err(error) => {
+          // Past the size of a block, not past the caller's limit.
+          if error.message == cz_too_large(pos).message and room < left {
+            return Err(cz_bad(pos, message: "a block that is too large"))
+          }
+          return Err(error)
+        }
+      }
       pos += size
     } else {
       return Err(cz_bad(pos - 3, message: "a reserved kind of block"))
