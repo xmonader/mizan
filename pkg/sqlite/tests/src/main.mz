@@ -7,7 +7,7 @@ import sql.db.{Database, Migration, migrate, transact}
 import sql.error.{SqlError}
 import sql.value.{Value, Row, Rows}
 import sqlite.client.{SqliteConnection, SqliteOptions, sqlite_code}
-import sqlite.pool.{SqlitePool}
+import sqlite.pool.{SqlitePool, SharedSqlitePool}
 import std.decimal.{Decimal}
 import std.encoding.{Hex}
 import std.fs.{Path}
@@ -419,7 +419,44 @@ fn confined(sys: System, dir: String) -> Result[Unit, SqlError] {
   Ok(())
 }
 
-fn writer(pool: SqlitePool, task: Int, rounds: Int) -> Result[Unit, SqlError] {
+// A pool that goes away without `close` closes what it kept: the write-ahead file is removed
+// with the last connection to the database.
+fn use_and_drop(sys: System, path: String) -> Result[SharedSqlitePool, SqlError] {
+  let pool = SqlitePool.new(
+    sys.foreign,
+    clock: sys.clock,
+    path: path,
+    options: SqliteOptions(wal: true),
+    size: 2,
+  )
+  var first = pool.acquire()?
+  var second = pool.acquire()?
+  let _ = first.execute("CREATE TABLE IF NOT EXISTS t (a)", params: [])?
+  let _ = second.execute("INSERT INTO t VALUES (1)", params: [])?
+  first.close()
+  second.close()
+  check(
+    sys.out,
+    name: "a pool keeps its connections open",
+    ok: sys.fs.exists(Path.from(path + "-wal")),
+  )
+  Ok(pool.share())
+}
+
+fn dropped(sys: System, dir: String) -> Result[Unit, SqlError] {
+  let path = dir + "/dropped.db"
+  let left = use_and_drop(sys, path: path)?
+  check(
+    sys.out,
+    name: "a dropped pool closes them",
+    ok: not sys.fs.exists(Path.from(path + "-wal")),
+  )
+  let after = left.acquire()
+  check(sys.out, name: "and lends no more", ok: after.is_err())
+  Ok(())
+}
+
+fn writer(pool: SharedSqlitePool, task: Int, rounds: Int) -> Result[Unit, SqlError] {
   for i in 0..<rounds {
     var db = pool.acquire()?
     let done: Result[Unit, SqlError] = transact(inout db, work: fn(inout c) {
@@ -433,7 +470,7 @@ fn writer(pool: SqlitePool, task: Int, rounds: Int) -> Result[Unit, SqlError] {
   Ok(())
 }
 
-fn panics(pool: SqlitePool) -> Int {
+fn panics(pool: SharedSqlitePool) -> Int {
   match pool.acquire() {
     Ok(c) => {
       var db = c
@@ -464,10 +501,11 @@ fn pooled(sys: System, dir: String) -> Result[Unit, SqlError] {
     let _ = db.execute("CREATE TABLE log (task INT, i INT)", params: [])?
     let _ = db.execute("INSERT INTO total VALUES (0)", params: [])?
   }
+  let shared = pool.share()
   scope(deadline: 120.seconds) { s =>
     var tasks: List[Task[Result[Unit, SqlError]]] = []
     for t in 0..<6 {
-      tasks.push(s.spawn(fn() => writer(pool, task: t, rounds: 25)))
+      tasks.push(s.spawn(fn() => writer(shared, task: t, rounds: 25)))
     }
     for t in tasks {
       match t.join() {
@@ -477,7 +515,7 @@ fn pooled(sys: System, dir: String) -> Result[Unit, SqlError] {
     }
   }
   scope(deadline: 60.seconds) { s =>
-    let t = s.spawn_isolated(fn() => panics(pool))
+    let t = s.spawn_isolated(fn() => panics(shared))
     check(out, name: "a task panics in a transaction", ok: t.join().is_err())
   }
   var db = pool.acquire()?
@@ -510,7 +548,7 @@ fn pooled(sys: System, dir: String) -> Result[Unit, SqlError] {
   )
   db.close()
   pool.close()
-  let closed = pool.acquire()
+  let closed = shared.acquire()
   check(out, name: "a closed pool", ok: closed.is_err())
   Ok(())
 }
@@ -523,6 +561,7 @@ fn run_checks(sys: System, dir: String) -> Result[Unit, SqlError] {
   opening(sys, dir: dir)?
   hostile(sys, dir: dir)?
   confined(sys, dir: dir)?
+  dropped(sys, dir: dir)?
   pooled(sys, dir: dir)
 }
 
@@ -621,6 +660,9 @@ fn main(sys: System) {
       "pool.db-shm",
       "hostile.db",
       "stolen.db",
+      "dropped.db",
+      "dropped.db-wal",
+      "dropped.db-shm",
       "box/sub/in.db",
       "box/sub/in.db-wal",
       "box/sub/in.db-shm",

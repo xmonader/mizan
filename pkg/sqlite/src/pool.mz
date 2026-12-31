@@ -7,8 +7,18 @@ import client.{SqliteConnection, SqliteOptions}
 import std.fs.{Fs}
 import native.{Slots, SlotIdle, SlotEmpty, SlotTimeout, SlotClosed, sq_slots, sq_take, sq_give_back, sq_close_all}
 
-// Copies share the same connections, so a pool can be captured by closures and tasks.
-pub record SqlitePool {
+// The pool, owned by one. When its owner goes away it closes the idle connections; those on loan
+// are closed when they come back. Tasks borrow through `share`.
+pub resource record SqlitePool {
+  shared: SharedSqlitePool
+  drop {
+    sq_close_all(shared.ffi, pool: shared.slots, wait: 0.millis)
+  }
+}
+
+// Access to a `SqlitePool` that can be copied into closures and tasks. It does not keep the pool
+// open.
+pub record SharedSqlitePool {
   ffi: Foreign
   clock: Clock
   path: String
@@ -26,13 +36,15 @@ impl SqlitePool {
     requires size >= 1 and size <= 10_000
   {
     SqlitePool(
-      ffi: ffi,
-      clock: clock,
-      path: path,
-      fs: None,
-      options: options,
-      wait: 30.seconds,
-      slots: sq_slots(size),
+      shared: SharedSqlitePool(
+        ffi: ffi,
+        clock: clock,
+        path: path,
+        fs: None,
+        options: options,
+        wait: 30.seconds,
+        slots: sq_slots(size),
+      ),
     )
   }
 
@@ -40,11 +52,31 @@ impl SqlitePool {
   pub fn new_in(ffi: Foreign, clock: Clock, fs: Fs, path: String, options: SqliteOptions, size: Int) -> SqlitePool
     requires size >= 1 and size <= 10_000
   {
-    SqlitePool.new(ffi, clock: clock, path: path, options: options, size: size) with {
-      fs: Some(fs),
-    }
+    var pool = SqlitePool.new(ffi, clock: clock, path: path, options: options, size: size)
+    pool.shared = pool.shared with { fs: Some(fs) }
+    pool
   }
 
+  pub fn with_wait(sink self, d: Duration) -> SqlitePool {
+    var pool = self
+    pool.shared = pool.shared with { wait: d }
+    pool
+  }
+
+  // For closures and tasks.
+  pub fn share(self) -> SharedSqlitePool = self.shared
+
+  // As `SharedSqlitePool.acquire`.
+  pub fn acquire(self) -> Result[SqliteConnection, SqlError] = self.shared.acquire()
+
+  // Waits for the connections on loan to come back, up to `wait` for each, and closes them
+  // all. The pool cannot be used afterwards.
+  pub fn close(sink self) -> Unit {
+    sq_close_all(self.shared.ffi, pool: self.shared.slots, wait: self.shared.wait)
+  }
+}
+
+impl SharedSqlitePool {
   fn open(self) -> Result[SqliteConnection, SqlError] {
     match self.fs {
       Some(fs) => SqliteConnection.open_in(
@@ -62,8 +94,6 @@ impl SqlitePool {
       )
     }
   }
-
-  pub fn with_wait(self, d: Duration) -> SqlitePool = self with { wait: d }
 
   // A connection on loan. It goes back to the pool when it goes out of scope, also by `return`,
   // `?` or a panic, and an open transaction is rolled back.
@@ -88,11 +118,5 @@ impl SqlitePool {
       )
       SlotClosed => Err(SqlError.usage("the pool is closed"))
     }
-  }
-
-  // Waits for the connections on loan to come back, up to `wait` for each, and closes them
-  // all. The pool cannot be used afterwards.
-  pub fn close(self) -> Unit {
-    sq_close_all(self.ffi, pool: self.slots, wait: self.wait)
   }
 }

@@ -62,7 +62,7 @@ fn main(sys: System) {
 | `db.prepare(statement)` | a `SqliteStatement`: `parameters`, `execute(inout db, params:)`, `query(inout db, params:)` |
 | `db.last_insert_id()`, `db.close()` | |
 | `sqlite_code(error)` | SQLite's extended result code, e.g. 2067 |
-| `SqlitePool.new(ffi, clock:, path:, options:, size:)`, `.new_in(.., fs:, ..)`, `acquire()`, `close()` | connections shared between tasks (`sqlite.pool`) |
+| `SqlitePool.new(ffi, clock:, path:, options:, size:)`, `.new_in(.., fs:, ..)`, `acquire()`, `share()`, `close()` | connections shared between tasks (`sqlite.pool`) |
 
 ## Statements and values
 
@@ -99,8 +99,9 @@ further statements until `rollback`, so that they are not committed one by one. 
 back on `Err`; after a panic the connection closes, or goes back to its pool, rolled back.
 
 A connection has one owner and cannot be shared by tasks: give each task its own, or `acquire` one
-from a pool. A pool is for one database file; each `memory` database is separate. `close` the pool
-when done: connections left idle in a dropped pool stay open until the program ends.
+from a pool. A pool is for one database file; each `memory` database is separate. A `SqlitePool`
+has one owner; give closures and tasks `pool.share()`, which has `acquire` too. Dropping the pool
+closes its idle connections at once and the others when they come back; `close` waits for them.
 
 ## What SQL text can reach
 
