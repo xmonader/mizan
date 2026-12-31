@@ -55,3 +55,5 @@ int mzs_invoke(int slot, int arg);
 typedef long (*mzs_hook)(void *data, long x);
 void mzs_set_hook(mzs_hook h, void *data);
 long mzs_run_hook(long x);
+int mzs_remember(int (*f)(int));
+int mzs_replay(int (*f)(int));

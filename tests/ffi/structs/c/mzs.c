@@ -74,3 +74,8 @@ static mzs_hook hook;
 static void *hook_data;
 void mzs_set_hook(mzs_hook h, void *data) { hook = h; hook_data = data; }
 long mzs_run_hook(long x) { return hook(hook_data, x); }
+
+static int (*remembered)(int);
+int mzs_remember(int (*f)(int)) { remembered = f; return f(1); }
+/* A library that goes on calling the function it was given before. */
+int mzs_replay(int (*f)(int)) { (void)f; return remembered(1); }

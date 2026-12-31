@@ -388,7 +388,8 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     let mut ps = Vec::new();
     let mut args = Vec::new();
     let mut outs = Vec::new();
-    // The variables that callbacks of this call are found in, and where a struct result goes.
+    // What sets up the callbacks of this call, and the slots they are found in.
+    let mut arm = String::new();
     let mut slots: Vec<String> = Vec::new();
     let mut into = None;
     for (i, p) in sig.params.iter().enumerate() {
@@ -420,11 +421,11 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
                 if slot == cffi::SLOTS || wasm {
                     return Err((p.span, format!("the callback parameter `{}`", p.name)));
                 }
-                let (tramp, var) = cffi::during(&mut defs, cb, slot);
-                let _ = writeln!(code, "__typeof__({var}) mz_s{slot} = {var};\n{var}.f = {};\n{var}.site = site;\n{var}.on = 1;", arg(x));
-                slots.push(var);
+                let pool = cffi::during(&mut defs, cb);
+                let _ = writeln!(arm, "unsigned mz_k{slot} = {}(site);\n{}[mz_k{slot}] = (MzSlot){{{}, site, 1}};", pool.pick, pool.slots, arg(x));
+                slots.push(format!("{}[mz_k{slot}]", pool.slots));
                 ps.push(cffi::pointer_type(cb, ""));
-                args.push(tramp);
+                args.push(format!("{}[mz_k{slot}]", pool.table));
                 continue;
             }
             CShape::Kept(cb) => {
@@ -529,6 +530,8 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         format!("{ret_type} {alias}({params}) __asm__(MZ_SYM({}));", cstr(sym))
     };
     let call = format!("{alias}({})", args.join(", "));
+    // After every check of the arguments: a panic there leaves no callback armed.
+    code += &arm;
     let mut results = Vec::new();
     if let Some(into) = &into {
         let _ = writeln!(code, "{into} = {call};");
@@ -538,9 +541,8 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         let _ = writeln!(code, "{} mz_r = {call};", rk.c_name());
         results.push((rk, "mz_r".to_string(), String::new()));
     }
-    // The callbacks of an outer call of the same function are back in place.
-    for (slot, var) in slots.iter().enumerate().rev() {
-        let _ = writeln!(code, "{var} = mz_s{slot};");
+    for slot in &slots {
+        let _ = writeln!(code, "{slot}.on = 0;");
     }
     if !wasm {
         // A callback that ran during this call may have panicked.

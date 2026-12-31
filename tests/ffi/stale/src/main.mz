@@ -1,0 +1,25 @@
+// C keeps a callback that has no `user_data` and calls it during a later call: the program ends
+// with a message, and the closure of the later call does not run. Against ../structs/c.
+@trusted
+module main
+
+foreign "C" lib "mzs" {
+  callback Ask(x: CInt) -> CInt
+  fn mzs_remember(f: Ask) -> CInt
+  fn mzs_replay(f: Ask) -> CInt
+}
+
+fn main(sys: System) {
+  let ffi = sys.foreign
+  var sum = 0
+  // More calls than there are functions to give to C.
+  for i in 0..<1000 {
+    sum += remember(ffi, add: i)
+  }
+  sys.out.print_line("remembered ${sum}")
+  sys.out.print_line("replayed ${replay(ffi, out: sys.out)}")
+}
+
+fn remember(ffi: Foreign, add: Int) -> Int = mzs_remember(fn(x) => x + add)
+
+fn replay(ffi: Foreign, out: Out) -> Int = mzs_replay(fn(x) => x * 1000)

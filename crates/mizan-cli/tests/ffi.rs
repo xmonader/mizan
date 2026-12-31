@@ -289,6 +289,22 @@ fn structs_and_callbacks() {
         let (code, out, err) = with(&mut Command::new(&exe));
         assert_eq!((code, out.as_str(), err.as_str()), (1, expected.as_str(), run_err.as_str()), "{flags:?}");
     }
+    // A callback without `user_data` that C kept: fatal, never the closure of a later call.
+    let project = ffi("stale");
+    let exe = d.join("stale.bin");
+    let mut runs = vec![with(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&project))];
+    for flags in [&[] as &[&str], &["--backend", "llvm"]] {
+        if flags.is_empty() || have_llvm() {
+            let (code, _, err) = with(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").args(flags).arg(&project).arg("-o").arg(&exe));
+            assert_eq!(code, 0, "{flags:?}: {err}");
+            runs.push(with(&mut Command::new(&exe)));
+        }
+    }
+    for (code, out, err) in runs {
+        assert_ne!(code, 0);
+        assert_eq!(out, "remembered 500500\n", "{err}");
+        assert!(err.starts_with("fatal: C called a callback after the foreign call that passed it had returned"), "{err}");
+    }
     let (code, _, err) = mizan(&["build", ffi("badlayout").to_str().unwrap(), "-o", d.join("bad").to_str().unwrap()]);
     assert_ne!(code, 0);
     assert!(err.contains("struct Quotient, field rem: signed in the header") && err.contains("struct Short: its size is not that of `ldiv_t`"), "{err}");

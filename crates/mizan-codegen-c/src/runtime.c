@@ -1228,7 +1228,8 @@ static MZ_NORET void __attribute__((unused)) mz_cb_raise(void) {
     mz_die(&b);
 }
 static MZ_NORET void __attribute__((unused)) mz_cb_lost(void) {
-    fputs("fatal: C called a callback after the foreign call that passed it had returned, or from another thread\n", stderr);
+    fflush(stdout); /* what the program printed before this */
+    fputs("fatal: C called a callback after the foreign call that passed it had returned, or from another thread; a function that keeps a callback needs `user_data` (docs/ffi.md)\n", stderr);
     abort();
 }
 static MZ_NORET void mz_panic(const char *site, const char *msg) {

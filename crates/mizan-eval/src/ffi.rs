@@ -349,7 +349,7 @@ fn call_c<'a>(d: &FnDecl, args: &[Value<'a>], mut callbacks: callback::Call) -> 
                             return Err(format!("foreign function `{name}` takes more than {} callbacks", callback::SLOTS));
                         }
                         slot += 1;
-                        callbacks.pass(slot - 1, v, c) as i64
+                        callbacks.pass(slot - 1, v, c)? as i64
                     }
                     (CShape::Kept(c), _) => callback::kept_address(c, None)? as i64,
                     (CShape::Result(s), Value::Int(at)) => {

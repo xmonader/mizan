@@ -270,11 +270,24 @@ when the C function returns, with its own message and position. This keeps C's s
 program at once would not allow that. C must cope with the zeros it gets meanwhile; a comparison
 that always says "equal" or a step that says "continue" does.
 
-A callback that C calls after its call has returned, or from a thread other than the caller's,
-ends the program with a message. That check is by thread and call, not by pointer: a pointer that
-C stored and calls during a **later** call with another callback in the same position runs that
-later closure. So a callback without `user_data` is only for functions that use it before they
-return (`qsort`, `bsearch`, `nftw`). Callbacks from other threads are not supported.
+A callback without `user_data` lives only for its call. Calling it afterwards, or from another
+thread, ends the program with a message. This holds when C calls it during a later call too: each
+call gives C a different function, from 256 that are used in turn, so the closure of a later call
+does not run in its place. The one exception is a pointer that C kept for 256 further calls with
+callbacks and then calls while the 256th runs.
+
+So such a callback is only for functions that are done with it when they return (`qsort`,
+`bsearch`, `nftw`). A function that **keeps** the pointer needs a callback with `user_data`. No
+header says which is which; look for these signs, and read the documentation:
+
+- the callback type has no `void *` argument, and the function is called `atexit`, `on_exit`,
+  `signal`, `sigaction`, `pthread_key_create`, or starts with `set_`, `register_`, `add_`, `on_`;
+- the function returns the previous function (`signal`, `set_terminate`);
+- the documentation says "will be called when ..." or "until it is removed".
+
+`atexit` and `signal` cannot be given a Mizan closure at all: C calls it when no foreign call of
+this thread is running, and the program ends with that message. Callbacks from other threads are
+not supported.
 
 ## Drafting a block: `mizan bind`
 
@@ -314,8 +327,7 @@ undefined behaviour in every backend:
 - a callback whose parameters differ from C's function pointer type: nothing checks a `callback`
   against the header;
 - a struct declared without `header`, or for another platform: nothing checks its layout;
-- `keep`: dropping the resource while C still holds the function; a callback without `user_data`
-  that C stores;
+- `keep`: dropping the resource while C still holds the function;
 - a `Ptr` from C used with `_at` after C freed it, or a `Ptr[A]` that points to something else;
 - wrong types or a wrong number of parameters: garbage arguments, or C writing past a smaller
   `out` value (a `CInt` declared for `size_t *` overwrites 4 bytes that are not there);

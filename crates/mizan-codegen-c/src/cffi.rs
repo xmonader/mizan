@@ -13,6 +13,9 @@ use std::fmt::Write as _;
 /// The most callback parameters of one foreign function, as in the interpreter.
 pub(crate) const SLOTS: usize = 4;
 
+/// The functions there are for each callback that lives for a call, as in the interpreter.
+const POOL: usize = 256;
+
 /// The C name of struct `s`. It stands for the C type and what is declared of it, so two modules
 /// that declare one struct alike share the type, as a C function that both declare requires.
 pub(crate) fn struct_name(s: &CStruct) -> String {
@@ -276,21 +279,46 @@ fn signature(c: &CCallback) -> String {
     if ps.is_empty() { "void".to_string() } else { ps.join(", ") }
 }
 
-/// The function that C calls for the `slot`th callback of a foreign call, and the variable that
-/// holds the closure while the call runs.
-pub(crate) fn during(defs: &mut String, c: &CCallback, slot: usize) -> (String, String) {
-    let id = format!("{}_{slot}", ident(&c.name));
-    let (tramp, var) = (format!("mz_cb_{id}"), format!("mz_cbs_{id}"));
-    let lost = "if (!".to_string() + &var + ".on) mz_cb_lost();";
+/// The functions that C can be given for a callback that lives only for its foreign call, and
+/// what a call needs to take one of them: `table[k]` finds its closure in `slots[k]`, and `pick`
+/// gives a `k` that no running call holds.
+pub(crate) struct Pool {
+    pub table: String,
+    pub slots: String,
+    pub pick: String,
+}
+
+/// Every call takes the next function of the pool, so that one which C kept from an earlier call
+/// finds its own slot off and ends the program, instead of running the closure of a later call.
+pub(crate) fn during(defs: &mut String, c: &CCallback) -> Pool {
+    let id = ident(&c.name);
+    let pool = Pool { table: format!("mz_cbt_{id}"), slots: format!("mz_cbs_{id}"), pick: format!("mz_cbp_{id}") };
+    let Pool { table, slots, pick } = &pool;
     guarded(defs, "MZSLOT", "typedef struct { V f; const char *site; int on; } MzSlot;\n");
-    let body = format!(
-        "static _Thread_local MzSlot {var};\nstatic {} {tramp}({}) {{\n    {lost}\n{}}}\n",
-        result_type(c).c_name(),
-        signature(c),
-        trampoline_body(c, &format!("{var}.f"), &format!("{var}.site"))
+    let ret = result_type(c).c_name();
+    let params = signature(c);
+    let args: String = (0..c.params.len()).map(|i| format!(", a{i}")).collect();
+    let back = if result_type(c) == CType::Unit { "" } else { "return " };
+    let rest = if c.params.is_empty() { String::new() } else { format!(", {params}") };
+    let mut body = format!(
+        "static _Thread_local MzSlot {slots}[{POOL}];\nstatic _Thread_local unsigned mz_cbn_{id};\nstatic {ret} mz_cbb_{id}(MzSlot *mz_s{rest}) {{\n    if (!mz_s->on) mz_cb_lost();\n{}}}\n",
+        trampoline_body(c, "mz_s->f", "mz_s->site")
     );
-    guarded(defs, &tramp, &body);
-    (tramp, var)
+    for k in 0..POOL {
+        let _ = writeln!(body, "static {ret} mz_cb_{id}_{k}({params}) {{ {back}mz_cbb_{id}(&{slots}[{k}]{args}); }}");
+    }
+    let names: Vec<String> = (0..POOL).map(|k| format!("mz_cb_{id}_{k}")).collect();
+    let declared: Vec<&str> = param_types(c).into_iter().map(CType::c_name).collect();
+    let declared = if declared.is_empty() { "void".to_string() } else { declared.join(", ") };
+    // Through a `typedef`, so that a build in several units can read the table's name.
+    let _ = writeln!(body, "typedef {ret} (*mz_cbf_{id})({declared});\nstatic mz_cbf_{id} const {table}[{POOL}] = {{{}}};", names.join(", "));
+    let _ = writeln!(
+        body,
+        "static unsigned {pick}(const char *site) {{\n    for (unsigned mz_i = 0; mz_i < {POOL}; mz_i++) {{\n        unsigned k = mz_cbn_{id}++ % {POOL};\n        if (!{slots}[k].on) return k;\n    }}\n    mz_panic(site, {});\n}}",
+        cstr(&format!("more than {POOL} foreign calls with a `{}` callback inside one another", plain(&c.name)))
+    );
+    guarded(defs, table, &body);
+    pool
 }
 
 /// The function that C calls for a kept callback, which finds its closure from the `void *`.
