@@ -1,0 +1,72 @@
+// sqlite.pool: a fixed number of connections to one database file, shared between tasks. Each
+// connection is used by one task at a time.
+module pool
+
+import sql.error.{SqlError, SqlKind}
+import client.{SqliteConnection, SqliteOptions}
+import native.{Slots, SlotIdle, SlotEmpty, SlotTimeout, SlotClosed, sq_slots, sq_take, sq_give_back, sq_close_all}
+
+// Copies share the same connections, so a pool can be captured by closures and tasks.
+pub record SqlitePool {
+  ffi: Foreign
+  clock: Clock
+  path: String
+  options: SqliteOptions
+  // How long `acquire` waits for a free connection.
+  wait: Duration
+  slots: Slots
+}
+
+impl SqlitePool {
+  // Connections are opened when first needed.
+  pub fn new(ffi: Foreign, clock: Clock, path: String, options: SqliteOptions, size: Int) -> SqlitePool
+    requires size >= 1 and size <= 10_000
+  {
+    SqlitePool(
+      ffi: ffi,
+      clock: clock,
+      path: path,
+      options: options,
+      wait: 30.seconds,
+      slots: sq_slots(size),
+    )
+  }
+
+  pub fn with_wait(self, d: Duration) -> SqlitePool = self with { wait: d }
+
+  // A connection on loan. It goes back to the pool when it goes out of scope, also by `return`,
+  // `?` or a panic, and an open transaction is rolled back.
+  pub fn acquire(self) -> Result[SqliteConnection, SqlError] {
+    match sq_take(self.ffi, pool: self.slots, wait: self.wait) {
+      SlotIdle(db: db) => Ok(
+        SqliteConnection.adopt(self.ffi, clock: self.clock, db: db, options: self.options),
+      )
+      SlotEmpty => match SqliteConnection.open(
+        self.ffi,
+        clock: self.clock,
+        path: self.path,
+        options: self.options,
+      ) {
+        Ok(c) => {
+          var joined = c
+          joined.join(self.slots)
+          Ok(joined)
+        }
+        Err(e) => {
+          sq_give_back(self.slots)
+          Err(e)
+        }
+      }
+      SlotTimeout => Err(
+        SqlError.new(SqlUnreachable, message: "no connection of the pool became free in time"),
+      )
+      SlotClosed => Err(SqlError.usage("the pool is closed"))
+    }
+  }
+
+  // Waits for the connections on loan to come back, up to `wait` for each, and closes them
+  // all. The pool cannot be used afterwards.
+  pub fn close(self) -> Unit {
+    sq_close_all(self.ffi, pool: self.slots, wait: self.wait)
+  }
+}

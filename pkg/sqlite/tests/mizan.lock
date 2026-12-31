@@ -1,0 +1,16 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "sql"
+version = "0.1.0"
+source = "path+../../sql"
+hash = "sha256:22957bac5d28d87cb27261a408eecf2a597ed8f4163ffb8e537959e2b287fe1d"
+dependencies = []
+
+[[package]]
+name = "sqlite"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:4e11c5541cb2db3dbd7bea1dd4fdc944b6b110ea0d1f7366a546894907c0de05"
+dependencies = ["sql"]

@@ -1,0 +1,477 @@
+// `mizan run pkg/sqlite/tests` checks the package. With arguments it is the program that
+// `compare.py` runs against Python's `sqlite3` on the same files: `create`, `dump`, `write` and
+// `rows`.
+module main
+
+import sql.db.{Database, Migration, migrate, transact}
+import sql.error.{SqlError}
+import sql.value.{Value, Row, Rows}
+import sqlite.client.{SqliteConnection, SqliteOptions, sqlite_code}
+import sqlite.pool.{SqlitePool}
+import std.decimal.{Decimal}
+import std.encoding.{Hex}
+import std.fs.{Path}
+
+fn check(out: Out, name: String, ok: Bool) {
+  if ok { out.print_line("ok ${name}") } else { out.print_line("FAIL ${name}") }
+}
+
+fn code_of[T](r: Result[T, SqlError]) -> Int {
+  match r {
+    Ok(_) => 0
+    Err(e) => sqlite_code(e).or(-1)
+  }
+}
+
+fn message_of[T](r: Result[T, SqlError]) -> String {
+  match r {
+    Ok(_) => "no error"
+    Err(e) => e.message_text()
+  }
+}
+
+fn count(inout db: SqliteConnection, table: String) -> Result[Int, SqlError] {
+  db.query_one("SELECT count(*) AS n FROM " + table, params: [])?.int("n")
+}
+
+fn values(sys: System, inout db: SqliteConnection) -> Result[Unit, SqlError] {
+  let out = sys.out
+  let _ = db.execute(
+    "CREATE TABLE v (id INTEGER PRIMARY KEY, x, b BOOLEAN, t TIMESTAMP, j JSON TEXT, d DECIMAL TEXT)",
+    params: [],
+  )?
+  let nul = "a\u{0}b é 🦀"
+  let blob = Hex.decode("00ff0001").or(Bytes.empty())
+  let all: List[Value] = [
+    Value.null(),
+    Value.int(Int.MIN),
+    Value.int(Int.MAX),
+    Value.float(0.1),
+    Value.text(""),
+    Value.text(nul),
+    Value.bytes(Bytes.empty()),
+    Value.bytes(blob),
+    Value.text("x'); DROP TABLE v; --"),
+  ]
+  var insert = db.prepare("INSERT INTO v (x) VALUES ($1)")?
+  check(out, name: "one parameter", ok: insert.parameters == 1)
+  var changed = 0
+  for v in all {
+    changed += insert.execute(inout db, params: [v])?
+  }
+  check(out, name: "rows inserted", ok: changed == all.len() and db.last_insert_id() == all.len())
+  let rows = db.query("SELECT x FROM v ORDER BY id", params: [])?
+  var same = rows.len() == all.len()
+  for i in 0..<rows.len() {
+    if same and rows.row(i).get("x")? != all[i] {
+      out.print_line("differs at ${i}")
+      same = false
+    }
+  }
+  check(out, name: "every value comes back as it went", ok: same)
+
+  let _ = db.execute(
+    "UPDATE v SET b = $2, t = $1, j = $3, d = $4 WHERE id = 1",
+    params: [
+      Value.timestamp_micros(1_700_000_000_123_456),
+      Value.bool(true),
+      SqlJson(text: "[1,2]"),
+      Value.decimal(Decimal.parse("1.10").or(Decimal.from(0))),
+    ],
+  )?
+  let r = db.query_one("SELECT b, t, j, d FROM v WHERE id = ?", params: [Value.int(1)])?
+  check(out, name: "bool", ok: r.bool("b")?)
+  check(out, name: "timestamp", ok: r.timestamp_micros("t")? == 1_700_000_000_123_456)
+  check(out, name: "json", ok: r.json("j")?.stringify() == "[1,2]")
+  check(out, name: "decimal keeps its scale", ok: r.decimal("d")?.to_string() == "1.10")
+
+  let big = "é".repeat(2_000_000)
+  let got = db.query_one("SELECT $1 AS s, length($1) AS n", params: [Value.text(big)])?
+  check(out, name: "4 MB of text", ok: got.text("s")? == big and got.int("n")? == 2_000_000)
+
+  let nan = db.execute("SELECT $1", params: [Value.float(0.0 / 0.0)])
+  check(out, name: "NaN is refused", ok: nan.is_err())
+  let bad = db.query("SELECT CAST(x'ff' AS TEXT) AS s", params: [])
+  check(out, name: "text that is not UTF-8 is an error", ok: bad.is_err())
+  Ok(())
+}
+
+fn refusals(sys: System, inout db: SqliteConnection) -> Result[Unit, SqlError] {
+  let out = sys.out
+  let two = db.execute("DELETE FROM v; DROP TABLE v", params: [])
+  check(
+    out,
+    name: "two statements are refused",
+    ok: message_of(two).contains("only one statement") and count(inout db, table: "v")? > 0,
+  )
+  check(
+    out,
+    name: "a comment may follow",
+    ok: db.query("SELECT 1; -- done\n ; ", params: []).is_ok(),
+  )
+  check(out, name: "no statement", ok: db.execute("  -- nothing", params: []).is_err())
+  check(
+    out,
+    name: "NUL in a statement",
+    ok: db.execute("SELECT 1\u{0}; DROP TABLE v", params: []).is_err(),
+  )
+  check(
+    out,
+    name: "too few parameters",
+    ok: db.query("SELECT $1, $2", params: [Value.int(1)]).is_err(),
+  )
+  check(
+    out,
+    name: "a gap in the numbers",
+    ok: db.query("SELECT $1, $3", params: [Value.int(1), Value.int(2)]).is_err(),
+  )
+  check(out, name: "a named parameter", ok: db.query("SELECT :a", params: [Value.int(1)]).is_err())
+  let syntax = db.query("SELEC 1", params: [])
+  check(
+    out,
+    name: "syntax error",
+    ok: code_of(syntax) == 1 and message_of(syntax).contains("42000"),
+  )
+
+  let _ = db.execute(
+    "CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, n INT CHECK (n > 0))",
+    params: [],
+  )?
+  let _ = db.execute("CREATE TABLE c (p INTEGER REFERENCES p(id))", params: [])?
+  let add = "INSERT INTO p (name, n) VALUES ($1, $2)"
+  let _ = db.execute(add, params: [Value.text("a"), Value.int(1)])?
+  check(
+    out,
+    name: "unique",
+    ok: code_of(db.execute(add, params: [Value.text("a"), Value.int(1)])) == 2067,
+  )
+  check(
+    out,
+    name: "not null",
+    ok: code_of(db.execute(add, params: [Value.null(), Value.int(1)])) == 1299,
+  )
+  check(
+    out,
+    name: "check",
+    ok: code_of(db.execute(add, params: [Value.text("b"), Value.int(0)])) == 275,
+  )
+  check(
+    out,
+    name: "foreign keys are on",
+    ok: code_of(db.execute("INSERT INTO c (p) VALUES (99)", params: [])) == 787,
+  )
+  check(
+    out,
+    name: "nothing changed, nothing counted",
+    ok: db.execute("UPDATE p SET n = 5 WHERE id = 99", params: [])? == 0,
+  )
+  check(
+    out,
+    name: "a failed statement leaves the connection usable",
+    ok: count(inout db, table: "p")? == 1,
+  )
+  Ok(())
+}
+
+fn add_p(inout db: SqliteConnection, name: String) -> Result[Int, SqlError] = db.execute(
+  "INSERT INTO p (name, n) VALUES ($1, 1)",
+  params: [Value.text(name)],
+)
+
+fn transactions(sys: System, inout db: SqliteConnection) -> Result[Unit, SqlError] {
+  let out = sys.out
+  let done: Result[Unit, SqlError] = transact(inout db, work: fn(inout c) {
+    let _ = add_p(inout c, name: "t1")?
+    Ok(())
+  })
+  check(out, name: "commit", ok: done.is_ok() and count(inout db, table: "p")? == 2)
+  let undone: Result[Unit, SqlError] = transact(inout db, work: fn(inout c) {
+    let _ = add_p(inout c, name: "t2")?
+    let _ = add_p(inout c, name: "t1")?
+    Ok(())
+  })
+  check(
+    out,
+    name: "rollback on an error",
+    ok: undone.is_err() and count(inout db, table: "p")? == 2 and not db.in_transaction(),
+  )
+
+  // `ON CONFLICT ROLLBACK` ends the transaction inside SQLite: what follows must not be kept.
+  let ended: Result[Unit, SqlError] = transact(inout db, work: fn(inout c) {
+    let _ = c.execute("INSERT OR ROLLBACK INTO p (name, n) VALUES ('t1', 1)", params: [])
+    let _ = add_p(inout c, name: "after")?
+    Ok(())
+  })
+  check(
+    out,
+    name: "nothing runs after SQLite ended the transaction",
+    ok: ended.is_err() and count(inout db, table: "p")? == 2,
+  )
+  check(out, name: "and the connection works again", ok: add_p(inout db, name: "t3")? == 1)
+
+  let first = migrate(
+    inout db,
+    migrations: [Migration(version: 1, name: "m", statements: ["CREATE TABLE m (a)"])],
+  )?
+  let again = migrate(
+    inout db,
+    migrations: [Migration(version: 1, name: "m", statements: ["CREATE TABLE m (a)"])],
+  )?
+  check(out, name: "migrations", ok: first == [1] and again.is_empty())
+  Ok(())
+}
+
+fn opening(sys: System, dir: String) -> Result[Unit, SqlError] {
+  let out = sys.out
+  let ffi = sys.foreign
+  let clock = sys.clock
+  let path = dir + "/open.db"
+  var db = SqliteConnection.open(ffi, clock: clock, path: path, options: SqliteOptions())?
+  let _ = db.execute("CREATE TABLE IF NOT EXISTS t (a)", params: [])?
+  db.close()
+  var ro = SqliteConnection.open(
+    ffi,
+    clock: clock,
+    path: path,
+    options: SqliteOptions(read_only: true),
+  )?
+  let write = ro.execute("INSERT INTO t VALUES (1)", params: [])
+  check(out, name: "read only", ok: code_of(write) % 256 == 8 and count(inout ro, table: "t")? == 0)
+  let missing = SqliteConnection.open(
+    ffi,
+    clock: clock,
+    path: dir + "/no/such.db",
+    options: SqliteOptions(),
+  )
+  check(out, name: "a missing directory", ok: missing.is_err())
+  let empty = SqliteConnection.open(ffi, clock: clock, path: "", options: SqliteOptions())
+  check(out, name: "an empty path", ok: empty.is_err())
+
+  // A file that is no database is refused by its first query.
+  let junk = dir + "/junk.db"
+  match sys.fs.write_text(
+    Path.from(junk),
+    "this is not a database, but it is long enough to look like a header ".repeat(20),
+  ) {
+    Ok(_) => {}
+    Err(_) => return Err(SqlError.usage("cannot write the junk file"))
+  }
+  match SqliteConnection.open(ffi, clock: clock, path: junk, options: SqliteOptions()) {
+    Ok(c) => {
+      var bad = c
+      check(
+        out,
+        name: "a damaged file",
+        ok: code_of(bad.query("SELECT * FROM sqlite_master", params: [])) == 26,
+      )
+    }
+    Err(e) => check(out, name: "a damaged file", ok: sqlite_code(e) == Some(26))
+  }
+  Ok(())
+}
+
+fn writer(pool: SqlitePool, task: Int, rounds: Int) -> Result[Unit, SqlError] {
+  for i in 0..<rounds {
+    var db = pool.acquire()?
+    let done: Result[Unit, SqlError] = transact(inout db, work: fn(inout c) {
+      let n = c.query_one("SELECT n FROM total", params: [])?.int("n")?
+      let _ = c.execute("UPDATE total SET n = $1", params: [Value.int(n + 1)])?
+      let _ = c.execute("INSERT INTO log VALUES ($1, $2)", params: [Value.int(task), Value.int(i)])?
+      Ok(())
+    })
+    done?
+  }
+  Ok(())
+}
+
+fn panics(pool: SqlitePool) -> Int {
+  match pool.acquire() {
+    Ok(c) => {
+      var db = c
+      let done: Result[Int, SqlError] = transact(inout db, work: fn(inout t) {
+        let _ = t.execute("UPDATE total SET n = -1", params: [])?
+        let xs: List[Int] = []
+        Ok(xs[0])
+      })
+      done.or(0)
+    }
+    Err(_) => 0
+  }
+}
+
+fn pooled(sys: System, dir: String) -> Result[Unit, SqlError] {
+  let out = sys.out
+  let path = dir + "/pool.db"
+  let pool = SqlitePool.new(
+    sys.foreign,
+    clock: sys.clock,
+    path: path,
+    options: SqliteOptions(wal: true),
+    size: 3,
+  )
+  {
+    var db = pool.acquire()?
+    let _ = db.execute("CREATE TABLE total (n INT)", params: [])?
+    let _ = db.execute("CREATE TABLE log (task INT, i INT)", params: [])?
+    let _ = db.execute("INSERT INTO total VALUES (0)", params: [])?
+  }
+  scope(deadline: 120.seconds) { s =>
+    var tasks: List[Task[Result[Unit, SqlError]]] = []
+    for t in 0..<6 {
+      tasks.push(s.spawn(fn() => writer(pool, task: t, rounds: 25)))
+    }
+    for t in tasks {
+      match t.join() {
+        Ok(_) => {}
+        Err(e) => out.print_line("FAIL writer: ${e.message_text()}")
+      }
+    }
+  }
+  scope(deadline: 60.seconds) { s =>
+    let t = s.spawn_isolated(fn() => panics(pool))
+    check(out, name: "a task panics in a transaction", ok: t.join().is_err())
+  }
+  var db = pool.acquire()?
+  let n = db.query_one("SELECT n FROM total", params: [])?.int("n")?
+  check(
+    out,
+    name: "no update was lost, and the panic changed nothing",
+    ok: n == 150 and count(inout db, table: "log")? == 150,
+  )
+
+  // Another connection holds the write lock for longer than this one waits.
+  let _ = db.execute("BEGIN IMMEDIATE", params: [])?
+  var quick = SqliteConnection.open(
+    sys.foreign,
+    clock: sys.clock,
+    path: path,
+    options: SqliteOptions(busy_timeout: 100.millis),
+  )?
+  let busy = quick.execute("UPDATE total SET n = 0", params: [])
+  check(
+    out,
+    name: "busy after the timeout",
+    ok: code_of(busy) % 256 == 5 and message_of(busy).contains("55P03"),
+  )
+  db.rollback()?
+  check(
+    out,
+    name: "and free afterwards",
+    ok: quick.execute("UPDATE total SET n = n", params: []).is_ok(),
+  )
+  db.close()
+  pool.close()
+  let closed = pool.acquire()
+  check(out, name: "a closed pool", ok: closed.is_err())
+  Ok(())
+}
+
+fn run_checks(sys: System, dir: String) -> Result[Unit, SqlError] {
+  var db = SqliteConnection.memory(sys.foreign, clock: sys.clock, options: SqliteOptions())?
+  values(sys, db: inout db)?
+  refusals(sys, db: inout db)?
+  transactions(sys, db: inout db)?
+  opening(sys, dir: dir)?
+  pooled(sys, dir: dir)
+}
+
+// One value as `compare.py` writes it too: its kind and its exact content.
+fn show(v: Value) -> String {
+  match v {
+    SqlNull => "null"
+    SqlInt(n: n) => "int ${n}"
+    SqlFloat(x: x) => "float ${x}"
+    SqlText(s: s) => "text ${Hex.encode(Bytes.from_text(s))}"
+    SqlBytes(data: data) => "blob ${Hex.encode(data)}"
+    _ => "other ${v.kind_name()}"
+  }
+}
+
+fn dump(sys: System, inout db: SqliteConnection) -> Result[Unit, SqlError] {
+  let rows = db.query("SELECT x FROM v ORDER BY id", params: [])?
+  for r in rows.all() {
+    sys.out.print_line(show(r.get("x")?))
+  }
+  Ok(())
+}
+
+fn create(inout db: SqliteConnection) -> Result[Unit, SqlError] {
+  let _ = db.execute("CREATE TABLE v (id INTEGER PRIMARY KEY, x)", params: [])?
+  let values: List[Value] = [
+    Value.null(),
+    Value.int(0),
+    Value.int(Int.MIN),
+    Value.int(Int.MAX),
+    Value.float(0.1),
+    Value.float(-2.5e300),
+    Value.float(1.0),
+    Value.text(""),
+    Value.text("a\u{0}b é 🦀"),
+    Value.bytes(Bytes.empty()),
+    Value.bytes(Hex.decode("00ff0000017f80").or(Bytes.empty())),
+    Value.text("long ".repeat(300_000)),
+    Value.bytes(Bytes.from_text("\u{0}".repeat(1_000_000))),
+  ]
+  for v in values {
+    let _ = db.execute("INSERT INTO v (x) VALUES ($1)", params: [v])?
+  }
+  Ok(())
+}
+
+// Adds `rows` rows to `w`, in transactions of ten, printing the number committed after each.
+fn write(sys: System, inout db: SqliteConnection, who: Int, rows: Int) -> Result[Unit, SqlError] {
+  var done = 0
+  while done < rows {
+    let ten: Result[Unit, SqlError] = transact(inout db, work: fn(inout c) {
+      for i in 0..<10 {
+        let _ = c.execute(
+          "INSERT INTO w (who, i, pad) VALUES ($1, $2, $3)",
+          params: [Value.int(who), Value.int(done + i), Value.text("x".repeat(500))],
+        )?
+      }
+      Ok(())
+    })
+    ten?
+    done += 10
+    sys.out.print_line("committed ${done}")
+    let _ = sys.out.flush()
+  }
+  Ok(())
+}
+
+fn tool(sys: System, args: List[String]) -> Result[Unit, SqlError] {
+  var db = SqliteConnection.open(
+    sys.foreign,
+    clock: sys.clock,
+    path: args[1],
+    options: SqliteOptions(),
+  )?
+  if args[0] == "create" {
+    create(inout db)
+  } else if args[0] == "dump" {
+    dump(sys, db: inout db)
+  } else if args[0] == "write" {
+    write(sys, db: inout db, who: Int.parse(args[2]).or(0), rows: Int.parse(args[3]).or(0))
+  } else {
+    Err(SqlError.usage("unknown command ${args[0]}"))
+  }
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  let done = if args.is_empty() {
+    // The files of the checks, under the current directory.
+    let dir = "sqlite-test-files"
+    for name in ["open.db", "junk.db", "pool.db", "pool.db-wal", "pool.db-shm"] {
+      let _ = sys.fs.remove_file(Path.from(dir + "/" + name))
+    }
+    let _ = sys.fs.create_dir_all(Path.from(dir))
+    run_checks(sys, dir: dir)
+  } else {
+    tool(sys, args: args)
+  }
+  match done {
+    Ok(_) => {}
+    Err(e) => { sys.out.print_line("FAIL ${e.message_text()}") }
+  }
+}

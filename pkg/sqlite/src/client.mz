@@ -1,0 +1,404 @@
+// sqlite.client: a connection to an SQLite database as a `sql.db.Database`.
+module client
+
+import sql.error.{SqlError, SqlKind}
+import sql.value.{Value, Row, Rows}
+import sql.db.{Database, Isolation}
+import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool}
+import std.decimal.{Decimal}
+
+pub record SqliteOptions {
+  // How long a statement waits for another writer before it fails with SQLITE_BUSY.
+  pub busy_timeout: Duration = 5.seconds
+  pub foreign_keys: Bool = true
+  pub read_only: Bool = false
+  // Switches the database file to write-ahead logging, in which readers do not block a writer.
+  pub wal: Bool = false
+}
+
+// One connection. It is closed when its owner goes away. A statement that finds the database
+// locked is tried again, letting other tasks run meanwhile.
+pub record SqliteConnection {
+  db: Db
+  ffi: Foreign
+  clock: Clock
+  timeout: Duration
+  read_only: Bool
+  // Inside a transaction opened with `begin`.
+  tx: Bool
+  abort_put: Sender[Unit]
+  abort_take: Receiver[Unit]
+}
+
+// A checked statement, to run with different parameters on any connection. The connection keeps
+// the compiled form of the statements it has run, so running one again does not compile it.
+pub record SqliteStatement {
+  sql: String
+  // How many parameters it takes.
+  pub parameters: Int
+}
+
+// The extended result code of SQLite in an error of this package, such as 2067 for a broken
+// UNIQUE constraint.
+pub fn sqlite_code(e: SqlError) -> Option[Int] {
+  let text = e.message_text()
+  let parts = text.split("sqlite error ")
+  if parts.len() < 2 { return None }
+  match Int.parse(parts[parts.len() - 1]) {
+    Ok(n) => Some(n)
+    Err(_) => None
+  }
+}
+
+fn sc_state(code: Int) -> String {
+  if code == 2067 or code == 1555 { return "23505" }
+  if code == 787 { return "23503" }
+  if code == 1299 { return "23502" }
+  if code == 275 { return "23514" }
+  match code % 256 {
+    5 => "55P03"
+    6 => "55P03"
+    8 => "25006"
+    11 => "XX001"
+    13 => "53100"
+    14 => "08001"
+    18 => "54000"
+    19 => "23000"
+    26 => "XX001"
+    1 => "42000"
+    _ => "HY000"
+  }
+}
+
+fn sc_error(f: Failure) -> SqlError {
+  if f.code == 0 { return SqlError.usage(f.message) }
+  SqlError.server(sc_state(f.code), message: f.message, detail: "sqlite error ${f.code}")
+}
+
+// SQLITE_BUSY, but not SQLITE_BUSY_SNAPSHOT (517), which waiting does not cure.
+fn sc_busy(code: Int) -> Bool = code % 256 == 5 and code != 517
+
+fn sc_cell(v: Value) -> Result[Cell, SqlError] {
+  match v {
+    SqlNull => Ok(CellNull)
+    SqlBool(b: b) => Ok(CellInt(n: if b { 1 } else { 0 }))
+    SqlInt(n: n) => Ok(CellInt(n: n))
+    SqlFloat(x: x) => {
+      // SQLite would store NULL.
+      if x.is_nan() { return Err(SqlError.usage("SQLite cannot store NaN")) }
+      Ok(CellFloat(x: x))
+    }
+    SqlDecimal(d: d) => Ok(CellText(data: Bytes.from_text(d.to_string())))
+    SqlText(s: s) => Ok(CellText(data: Bytes.from_text(s)))
+    SqlBytes(data: data) => Ok(CellBlob(data: data))
+    SqlTimestamp(micros: t) => Ok(CellInt(n: t))
+    SqlJson(text: s) => Ok(CellText(data: Bytes.from_text(s)))
+  }
+}
+
+// A stored value as `sql.value.Value`, helped by the first word of the column's declared type.
+fn sc_value(cell: Cell, kind: String, column: String) -> Result[Value, SqlError] {
+  match cell {
+    CellNull => Ok(SqlNull)
+    CellInt(n: n) => {
+      if (kind == "BOOLEAN" or kind == "BOOL") and (n == 0 or n == 1) {
+        return Ok(SqlBool(b: n == 1))
+      }
+      if kind == "TIMESTAMP" or kind == "TIMESTAMPTZ" or kind == "DATETIME" {
+        return Ok(SqlTimestamp(micros: n))
+      }
+      Ok(SqlInt(n: n))
+    }
+    CellFloat(x: x) => Ok(SqlFloat(x: x))
+    CellText(data: data) => match data.to_text() {
+      Ok(s) => {
+        if kind == "JSON" or kind == "JSONB" { return Ok(SqlJson(text: s)) }
+        if kind == "DECIMAL" or kind == "NUMERIC" {
+          match Decimal.parse(s) {
+            Ok(d) => return Ok(SqlDecimal(d: d))
+            Err(_) => {}
+          }
+        }
+        Ok(SqlText(s: s))
+      }
+      Err(_) => Err(
+        SqlError.usage("column `${column}` holds text that is not UTF-8; select CAST(.. AS BLOB)"),
+      )
+    }
+    CellBlob(data: data) => Ok(SqlBytes(data: data))
+  }
+}
+
+fn sc_kind(declared: String) -> String {
+  let words = declared.to_upper().replace("(", " ").words()
+  if words.is_empty() { "" } else { words[0] }
+}
+
+impl SqliteConnection {
+  // Opens the database file, creating it unless `options.read_only`. The path is a file path,
+  // not an URI.
+  pub fn open(ffi: Foreign, clock: Clock, path: String, options: SqliteOptions) -> Result[SqliteConnection, SqlError] {
+    if path == "" or path == ":memory:" {
+      return Err(
+        SqlError.usage("`open` takes the path of a file; `memory` opens a database in memory"),
+      )
+    }
+    if path.contains("\u{0}") { return Err(SqlError.usage("the path has a NUL character")) }
+    SqliteConnection.connect(ffi, clock: clock, path: path, options: options)
+  }
+
+  // A new database in memory, seen by this connection only.
+  pub fn memory(ffi: Foreign, clock: Clock, options: SqliteOptions) -> Result[SqliteConnection, SqlError] = SqliteConnection.connect(
+    ffi,
+    clock: clock,
+    path: ":memory:",
+    options: options,
+  )
+
+  fn connect(ffi: Foreign, clock: Clock, path: String, options: SqliteOptions) -> Result[SqliteConnection, SqlError] {
+    let db = match sq_open(ffi, path: path, read_only: options.read_only) {
+      Ok(d) => d
+      Err(f) => return Err(sc_error(f))
+    }
+    var c = SqliteConnection.wrap(ffi, clock: clock, db: db, options: options)
+    c.setup(options)?
+    Ok(c)
+  }
+
+  fn wrap(ffi: Foreign, clock: Clock, sink db: Db, options: SqliteOptions) -> SqliteConnection {
+    let (put, take) = channel[Unit](capacity: 1)
+    SqliteConnection(
+      db: db,
+      ffi: ffi,
+      clock: clock,
+      timeout: options.busy_timeout,
+      read_only: options.read_only,
+      tx: false,
+      abort_put: put,
+      abort_take: take,
+    )
+  }
+
+  fn setup(inout self, options: SqliteOptions) -> Result[Unit, SqlError] {
+    let keys = if options.foreign_keys { "ON" } else { "OFF" }
+    let _ = self.run("PRAGMA foreign_keys = " + keys, params: [], rows: false)?
+    if options.wal and not options.read_only {
+      let _ = self.run("PRAGMA journal_mode = WAL", params: [], rows: false)?
+    }
+    Ok(())
+  }
+
+  // A connection that the pool of this package kept open: it is already set up.
+  pub fn adopt(ffi: Foreign, clock: Clock, sink db: Db, options: SqliteOptions) -> SqliteConnection = SqliteConnection.wrap(
+    ffi,
+    clock: clock,
+    db: db,
+    options: options,
+  )
+
+  pub fn join(inout self, pool: Slots) -> Unit {
+    sq_join_pool(pool, db: inout self.db)
+  }
+
+  // Compiles a statement and checks that it is exactly one.
+  pub fn prepare(inout self, statement: String) -> Result[SqliteStatement, SqlError] {
+    let slot = self.compile(statement)?
+    Ok(
+      SqliteStatement(
+        sql: statement,
+        parameters: sq_parameter_count(self.ffi, db: self.db, slot: slot),
+      ),
+    )
+  }
+
+  // The rowid of the last row this connection inserted.
+  pub fn last_insert_id(self) -> Int = sq_last_insert_rowid(self.ffi, db: self.db)
+
+  // Closes the connection, or gives it back to its pool. Dropping it does the same.
+  pub fn close(sink self) -> Unit {}
+
+  // Waits a little before trying again; false when `busy_timeout` has passed.
+  fn pause(self, since: Duration, delay: Int) -> Bool {
+    if self.clock.ticks().sub(since).to_millis() >= self.timeout.to_millis() { return false }
+    self.clock.sleep(delay.millis)
+    true
+  }
+
+  fn compile(inout self, statement: String) -> Result[Int, SqlError] {
+    let since = self.clock.ticks()
+    var delay = 1
+    while true {
+      match sq_prepare(self.ffi, db: inout self.db, sql: statement) {
+        Ok(slot) => return Ok(slot)
+        Err(f) => {
+          if not sc_busy(f.code) or not self.pause(since, delay: delay) { return Err(sc_error(f)) }
+          delay = (delay * 2).min(50)
+        }
+      }
+    }
+    Err(SqlError.usage("unreachable"))
+  }
+
+  fn bind_all(inout self, slot: Int, params: List[Value]) -> Result[Unit, SqlError] {
+    let count = sq_parameter_count(self.ffi, db: self.db, slot: slot)
+    if count != params.len() {
+      return Err(SqlError.usage("the statement takes ${count} parameters, not ${params.len()}"))
+    }
+    for i in 1..=count {
+      // `$n` is the n-th of `params`, wherever it stands; `?` counts from left to right.
+      let at = match sq_parameter_name(self.ffi, db: self.db, slot: slot, i: i) {
+        None => i
+        Some(name) => match Int.parse(name.slice(1, name.len())) {
+          Ok(n) => if name.starts_with("$") and n >= 1 and n <= count { n } else { 0 }
+          Err(_) => 0
+        }
+      }
+      if at == 0 {
+        return Err(SqlError.usage("parameters are written `$1`, `$2`, ... without gaps, or `?`"))
+      }
+      let cell = sc_cell(params[at - 1])?
+      let status = sq_bind(self.ffi, db: self.db, slot: slot, i: i, value: cell)
+      if status != 0 { return Err(sc_error(sq_last_failure(self.ffi, db: self.db, code: status))) }
+    }
+    Ok(())
+  }
+
+  fn collect(inout self, slot: Int, keep: Bool) -> Result[Rows, SqlError] {
+    var columns: List[String] = []
+    var kinds: List[String] = []
+    var items: List[List[Value]] = []
+    var status = sq_step(self.ffi, db: self.db, slot: slot)
+    if keep {
+      for i in 0..<sq_column_count(self.ffi, db: self.db, slot: slot) {
+        columns.push(sq_column_name(self.ffi, db: self.db, slot: slot, i: i))
+        kinds.push(sc_kind(sq_column_decltype(self.ffi, db: self.db, slot: slot, i: i)))
+      }
+    }
+    while status == 100 {
+      if keep {
+        var row: List[Value] = []
+        for i in columns.indices {
+          let cell = sq_column(self.ffi, db: self.db, slot: slot, i: i)
+          row.push(sc_value(cell, kind: kinds[i], column: columns[i])?)
+        }
+        items.push(row)
+      }
+      status = sq_step(self.ffi, db: self.db, slot: slot)
+    }
+    if status != 101 { return Err(sc_error(sq_last_failure(self.ffi, db: self.db, code: status))) }
+    Ok(Rows(columns: columns, items: items))
+  }
+
+  // Runs one statement, again while the database is locked. A statement that fails is undone by
+  // SQLite, so running it again is safe.
+  fn run(inout self, statement: String, params: List[Value], rows: Bool) -> Result[Rows, SqlError] {
+    let since = self.clock.ticks()
+    var delay = 1
+    while true {
+      let slot = self.compile(statement)?
+      let bound = self.bind_all(slot, params: params)
+      let result = match bound {
+        Ok(_) => self.collect(slot, keep: rows)
+        Err(e) => Err(e)
+      }
+      sq_reset(self.ffi, db: self.db, slot: slot)
+      match result {
+        Ok(r) => return Ok(r)
+        Err(e) => {
+          let busy = match sqlite_code(e) {
+            Some(code) => sc_busy(code)
+            None => false
+          }
+          if not busy or not self.pause(since, delay: delay) { return Err(e) }
+          delay = (delay * 2).min(50)
+        }
+      }
+    }
+    Err(SqlError.usage("unreachable"))
+  }
+
+  // Rolls back a transaction that a panic left behind, and refuses to go on in one that SQLite
+  // itself ended: what follows would be committed statement by statement.
+  fn usable(inout self) -> Result[Unit, SqlError] {
+    let aborted = select {
+      _ from self.abort_take => true
+      after 0.millis => false
+    }
+    if aborted { let _ = self.rollback() }
+    if self.tx and sq_autocommit(self.ffi, db: self.db) {
+      return Err(
+        SqlError.server("25P02", message: "the transaction has ended; roll it back", detail: ""),
+      )
+    }
+    Ok(())
+  }
+}
+
+impl Database for SqliteConnection {
+  fn execute(inout self, statement: String, params: List[Value]) -> Result[Int, SqlError] {
+    self.usable()?
+    let before = sq_total_changes(self.ffi, db: self.db)
+    let _ = self.run(statement, params: params, rows: false)?
+    if sq_total_changes(self.ffi, db: self.db) == before { return Ok(0) }
+    Ok(sq_changes(self.ffi, db: self.db))
+  }
+
+  fn query(inout self, statement: String, params: List[Value]) -> Result[Rows, SqlError] {
+    self.usable()?
+    self.run(statement, params: params, rows: true)
+  }
+
+  // SQLite transactions are serializable whatever is asked for. A connection that may write
+  // takes the write lock at once, so that it cannot fail later for having read first.
+  fn begin(inout self, isolation: Isolation) -> Result[Unit, SqlError] {
+    self.usable()?
+    if self.tx { return Err(SqlError.usage("a transaction is already open")) }
+    let statement = if self.read_only { "BEGIN" } else { "BEGIN IMMEDIATE" }
+    let _ = self.run(statement, params: [], rows: false)?
+    self.tx = true
+    Ok(())
+  }
+
+  fn commit(inout self) -> Result[Unit, SqlError] {
+    self.usable()?
+    if not self.tx { return Err(SqlError.usage("no transaction is open")) }
+    match self.run("COMMIT", params: [], rows: false) {
+      Ok(_) => {
+        self.tx = false
+        Ok(())
+      }
+      Err(e) => {
+        // A transaction that did not commit is given up.
+        let _ = self.rollback()
+        Err(e)
+      }
+    }
+  }
+
+  fn rollback(inout self) -> Result[Unit, SqlError] {
+    self.tx = false
+    if sq_autocommit(self.ffi, db: self.db) { return Ok(()) }
+    let _ = self.run("ROLLBACK", params: [], rows: false)?
+    Ok(())
+  }
+
+  fn in_transaction(self) -> Bool = self.tx or not sq_autocommit(self.ffi, db: self.db)
+
+  // The connection rolls the transaction back before its next statement, or when it closes.
+  fn aborter(self) -> fn() -> Unit {
+    let put = self.abort_put
+    fn() { let _ = put.try_send(()) }
+  }
+}
+
+impl SqliteStatement {
+  pub fn execute(self, inout db: SqliteConnection, params: List[Value]) -> Result[Int, SqlError] = db.execute(
+    self.sql,
+    params: params,
+  )
+
+  pub fn query(self, inout db: SqliteConnection, params: List[Value]) -> Result[Rows, SqlError] = db.query(
+    self.sql,
+    params: params,
+  )
+}

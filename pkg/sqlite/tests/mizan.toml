@@ -1,0 +1,7 @@
+[package]
+name = "sqlite_tests"
+version = "0.1.0"
+
+[dependencies]
+sql = { path = "../../sql" }
+sqlite = { path = "..", allow = ["Clock", "Foreign"] }
