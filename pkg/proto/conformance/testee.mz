@@ -1,0 +1,91 @@
+// The program that the conformance runner of protobuf talks to: a length of four bytes and a
+// ConformanceRequest on standard input, the same with a ConformanceResponse back.
+module main
+
+import proto.message.{ProtoJsonOptions, ProtoMessage, ProtoTypes}
+import proto.wkt.{proto_add_well_known}
+import pb.conformance.conformance_pb.{ConformanceRequest, ConformanceResponse, ConformanceRequest_payload, ConformanceResponse_result, FailureSet, WireFormat, TestCategory}
+import pb.google.protobuf.test_messages_proto3_pb.{TestAllTypesProto3, add_test_messages_proto3_pb_types}
+import pb.google.protobuf.test_messages_proto2_pb.{TestAllTypesProto2}
+
+fn answer[T: ProtoMessage](request: ConformanceRequest, witness: T, types: ProtoTypes) -> ConformanceResponse_result {
+  let options = ProtoJsonOptions(
+    types: types,
+    ignore_unknown: request.test_category == TestCategory_JSON_IGNORE_UNKNOWN_PARSING_TEST,
+  )
+  var message = T.proto_new()
+  match request.payload {
+    Some(ConformanceRequest_payload_protobuf_payload(value: data)) => match T.decode(data) {
+      Ok(got) => message = got
+      Err(e) => return ConformanceResponse_result_parse_error(value: e.message)
+    }
+    Some(ConformanceRequest_payload_json_payload(value: text)) => match T.from_json(text, options: options) {
+      Ok(got) => message = got
+      Err(e) => return ConformanceResponse_result_parse_error(value: e)
+    }
+    _ => return ConformanceResponse_result_skipped(value: "no text format or JSPB")
+  }
+  match request.requested_output_format {
+    WireFormat_PROTOBUF => ConformanceResponse_result_protobuf_payload(value: message.encode())
+    WireFormat_JSON => match message.to_json(options: options) {
+      Ok(text) => ConformanceResponse_result_json_payload(value: text)
+      Err(e) => ConformanceResponse_result_serialize_error(value: e)
+    }
+    _ => ConformanceResponse_result_skipped(value: "no text format or JSPB")
+  }
+}
+
+fn handle(data: Bytes, types: ProtoTypes) -> ConformanceResponse_result {
+  match ConformanceRequest.decode(data) {
+    Ok(request) => {
+      if request.message_type == "conformance.FailureSet" {
+        ConformanceResponse_result_protobuf_payload(value: FailureSet().encode())
+      } else if request.message_type == "protobuf_test_messages.proto3.TestAllTypesProto3" {
+        answer(request, witness: TestAllTypesProto3(), types: types)
+      } else if request.message_type == "protobuf_test_messages.proto2.TestAllTypesProto2" {
+        answer(request, witness: TestAllTypesProto2(), types: types)
+      } else {
+        ConformanceResponse_result_runtime_error(value: "no type ${request.message_type}")
+      }
+    }
+    Err(e) => ConformanceResponse_result_runtime_error(value: e.message)
+  }
+}
+
+fn take(input: In, inout buffer: Bytes, count: Int) -> Option[Bytes] {
+  while buffer.len() < count {
+    match input.read_some() {
+      Ok(more) => {
+        if more.is_empty() { return None }
+        buffer.append(more)
+      }
+      Err(_) => return None
+    }
+  }
+  let out = buffer.slice(0, count)
+  buffer = buffer.slice(count, buffer.len())
+  Some(out)
+}
+
+fn main(sys: System) {
+  var types = ProtoTypes()
+  proto_add_well_known(inout types)
+  add_test_messages_proto3_pb_types(inout types)
+  var buffer = Bytes.empty()
+  loop {
+    let head = match take(sys.stdin, buffer: inout buffer, count: 4) {
+      Some(h) => h
+      None => break
+    }
+    let body = match take(sys.stdin, buffer: inout buffer, count: head.u32_le(0).or(0)) {
+      Some(b) => b
+      None => break
+    }
+    let reply = ConformanceResponse(result: Some(handle(body, types: types))).encode()
+    var out = Bytes.empty()
+    out.push_u32_le(reply.len())
+    out.append(reply)
+    sys.out.write_bytes(out)
+    let _ = sys.out.flush()
+  }
+}

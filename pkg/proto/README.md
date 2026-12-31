@@ -104,4 +104,8 @@ library `protobuf` (`tests/src/vectors.mz`, written by `tests/vectors.py`) are r
 back byte for byte and through JSON; the rules of both formats; damaged bytes, JSON and `.proto`
 files. The modules in `tests/src/pb` are generated from `tests/proto`.
 
-`tests/conformance` has the program for the conformance runner of protobuf.
+`conformance/run.sh PROTOBUF_SOURCE RUNNER WORKDIR` generates the test messages of a protobuf
+release and runs its conformance runner against them. With the runner of 21.12 all 2014 tests of
+the binary and JSON formats pass, and the 120 of the text format, which there is none of, are skipped.
+Three recommended ones give warnings: Base64 with non-zero trailing bits is refused (two tests),
+and extensions have no JSON form.
