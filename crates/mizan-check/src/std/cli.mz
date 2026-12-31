@@ -400,6 +400,7 @@ fn cli_help_text(spec: CliSpec, path: String) -> String {
 }
 
 impl CliSpec {
+  // A command called `name`, with no options yet; `about` is the line its help begins with.
   fn new(name: String, about: String) -> CliSpec = CliSpec(
     name: name,
     about: about,
@@ -467,6 +468,7 @@ impl CliSpec {
     CliSpec(name: self.name, about: self.about, args: self.args, commands: commands)
   }
 
+  // The help text: usage, arguments, options and subcommands.
   fn help(self) -> String = cli_help_text(self, path: self.name)
 
   // `argv` holds the arguments only, without the program name.
@@ -538,6 +540,8 @@ impl CliMatches {
     }
   }
 
+  // The value of the option `name` as an integer; `Ok(None)` when it was not given, an `Err` when
+  // it is no integer.
   fn get_int(self, name: String) -> Result[Option[Int], CliError]
     requires self.declared.contains(name)
   {
@@ -550,6 +554,8 @@ impl CliMatches {
     }
   }
 
+  // The value of the option `name` as a number; `Ok(None)` when it was not given, an `Err` when it
+  // is no number.
   fn get_float(self, name: String) -> Result[Option[Float64], CliError]
     requires self.declared.contains(name)
   {

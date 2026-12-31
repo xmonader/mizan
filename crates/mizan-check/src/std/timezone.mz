@@ -663,6 +663,7 @@ fn tz_fixed(name: String, offset: ZoneOffset) -> Timezone = Timezone(
 )
 
 impl Timezone {
+  // The zone of UTC itself.
   fn utc() -> Timezone = tz_fixed(
     "UTC",
     offset: ZoneOffset(seconds: 0, dst: false, abbreviation: "UTC"),
@@ -687,6 +688,7 @@ impl Timezone {
   // The same from the directory `fs` is rooted at.
   fn load_under(fs: FsRead, name: String) -> Result[Timezone, TzError] = tz_read(fs, name: name)
 
+  // How the zone stands to UTC at the instant `t`.
   fn offset_at(self, t: Instant) -> ZoneOffset = tz_at(self, s: tz_fdiv(t.unix_millis, b: 1000))
 
   // The local time of an instant.
@@ -754,6 +756,7 @@ impl ZonedTime {
     utc_form.slice(0, utc_form.len() - 1) + tz_offset_text(self.offset.seconds, colon: true)
   }
 
+  // The local time written after `pattern`, in which `%` starts a field.
   fn format(self, pattern: String) -> Result[String, TzError] = tz_format(self, pattern: pattern)
 }
 
@@ -768,6 +771,7 @@ impl ParsedTime {
 }
 
 impl TimeFormat {
+  // The parts of a time that `text` holds, read by `pattern`, in which `%` starts a field.
   fn parse(text: String, pattern: String) -> Result[ParsedTime, TzError] = tz_parse(
     text,
     pattern: pattern,

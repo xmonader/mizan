@@ -960,6 +960,7 @@ fn tom_write_section(fields: List[(String, Toml)], name: String) -> String {
 }
 
 impl Toml {
+  // The table that a TOML document describes; the error has its line and column.
   fn parse(text: String) -> Result[Toml, TomlError] {
     var p = TomCur(cs: text.codes(), pos: 0)
     match tom_document(inout p) {
@@ -983,6 +984,7 @@ impl Toml {
     }
   }
 
+  // The value of `key` in a table; `None` for a missing key or a value that is not a table.
   fn get(self, key: String) -> Option[Toml] {
     match self {
       TomlTable(fields: fs) => {
@@ -995,6 +997,7 @@ impl Toml {
     }
   }
 
+  // The element at `index` of an array; `None` out of range or for a value that is not an array.
   fn at(self, index: Int) -> Option[Toml] {
     match self {
       TomlArr(items: xs) => xs.get(index)
@@ -1016,6 +1019,7 @@ impl Toml {
     Some(v)
   }
 
+  // The text of a string; `None` for any other value.
   fn as_string(self) -> Option[String] {
     match self {
       TomlStr(s: s) => Some(s)
@@ -1023,6 +1027,7 @@ impl Toml {
     }
   }
 
+  // The number of an integer; `None` for any other value.
   fn as_int(self) -> Option[Int] {
     match self {
       TomlInt(n: n) => Some(n)
@@ -1030,6 +1035,7 @@ impl Toml {
     }
   }
 
+  // The number of a float or an integer; `None` for any other value.
   fn as_float(self) -> Option[Float64] {
     match self {
       TomlFloat(x: x) => Some(x)
@@ -1038,6 +1044,7 @@ impl Toml {
     }
   }
 
+  // The value of a boolean; `None` for any other value.
   fn as_bool(self) -> Option[Bool] {
     match self {
       TomlBool(b: b) => Some(b)
@@ -1045,6 +1052,7 @@ impl Toml {
     }
   }
 
+  // The elements of an array; `None` for any other value.
   fn as_list(self) -> Option[List[Toml]] {
     match self {
       TomlArr(items: xs) => Some(xs)
@@ -1052,6 +1060,7 @@ impl Toml {
     }
   }
 
+  // The keys and values of a table, in order; `None` for any other value.
   fn as_table(self) -> Option[List[(String, Toml)]] {
     match self {
       TomlTable(fields: fs) => Some(fs)
@@ -1079,6 +1088,7 @@ impl Toml {
     }
   }
 
+  // The offset from UTC of a date-time that has one, in minutes.
   fn offset_minutes(self) -> Option[Int] {
     match self {
       TomlOffsetDateTime(offset_minutes: o, ..) => Some(o)

@@ -1258,8 +1258,10 @@ fn cz_gzip_compress(data: Bytes, level: CompressLevel, mtime: Int) -> Bytes {
 // ---- the public functions ----
 
 impl Deflate {
+  // `data` as a raw DEFLATE stream (RFC 1951), at the default level.
   fn compress(data: Bytes) -> Bytes = cz_deflate(data, level: CompressDefault, start: Bytes.empty())
 
+  // `data` as a raw DEFLATE stream at this level.
   fn compress_with(data: Bytes, level: CompressLevel) -> Bytes = cz_deflate(
     data,
     level: level,
@@ -1275,13 +1277,16 @@ impl Deflate {
 }
 
 impl Zlib {
+  // `data` in the zlib format (RFC 1950), at the default level.
   fn compress(data: Bytes) -> Bytes = cz_zlib_compress(data, level: CompressDefault)
 
+  // `data` in the zlib format at this level.
   fn compress_with(data: Bytes, level: CompressLevel) -> Bytes = cz_zlib_compress(
     data,
     level: level,
   )
 
+  // The data of a zlib stream. An `Err` when it is damaged or would be longer than `max_size`.
   fn decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError]
     requires max_size >= 0
   {
@@ -1293,6 +1298,7 @@ impl Gzip {
   // Modification time 0, no name.
   fn compress(data: Bytes) -> Bytes = cz_gzip_compress(data, level: CompressDefault, mtime: 0)
 
+  // `data` as a gzip file at this level, with `mtime` (seconds since 1970) in its header.
   fn compress_with(data: Bytes, level: CompressLevel, mtime: Int) -> Bytes
     requires mtime >= 0 and mtime <= 4294967295
   {

@@ -487,12 +487,16 @@ impl Text {
   // The words of an identifier or a phrase, the split the case conversions use.
   fn case_words(s: String) -> List[String] = tx_words(s)
 
+  // The words of `s` in lower case, joined with `_`.
   fn snake_case(s: String) -> String = tx_words(s).map(fn(w) => w.to_lower()).join("_")
 
+  // The words of `s` in lower case, joined with `-`.
   fn kebab_case(s: String) -> String = tx_words(s).map(fn(w) => w.to_lower()).join("-")
 
+  // The words of `s`, each with a capital, joined without spaces.
   fn pascal_case(s: String) -> String = tx_words(s).map(fn(w) => tx_capital(w)).join("")
 
+  // As `pascal_case`, with the first word in lower case.
   fn camel_case(s: String) -> String {
     var parts: List[String] = []
     for w in tx_words(s) {
@@ -501,6 +505,7 @@ impl Text {
     parts.join("")
   }
 
+  // The words of `s`, each with a capital, separated by spaces.
   fn title_case(s: String) -> String = tx_words(s).map(fn(w) => tx_capital(w)).join(" ")
 
   // Lower-case ASCII letters and digits joined by `-`, for URLs and file names. Latin letters

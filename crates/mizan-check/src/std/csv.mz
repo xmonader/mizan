@@ -217,6 +217,7 @@ impl Csv {
     cv_rows(cv_text(text), delim: 44, same_width: false)
   }
 
+  // The rows of a CSV text, with another delimiter or without the check that all rows are as wide.
   fn parse_with(text: String, opts: CsvOptions) -> Result[List[List[String]], CsvError]
     requires cv_good_delim(opts.delimiter)
   {
@@ -228,6 +229,7 @@ impl Csv {
     cv_maps(cv_text(text), delim: 44)
   }
 
+  // Each row after the first as a map from the names in the first, with these options.
   fn parse_maps_with(text: String, opts: CsvOptions) -> Result[List[Map[String, String]], CsvError]
     requires cv_good_delim(opts.delimiter)
   {
@@ -241,6 +243,7 @@ impl Csv {
     cv_write(rows, delim: ",")
   }
 
+  // The rows as CSV text with these options.
   fn stringify_with(rows: List[List[String]], opts: CsvOptions) -> String
     requires rows.all(fn(r) => r.len() > 0) and cv_good_delim(opts.delimiter)
   {

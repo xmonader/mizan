@@ -45,8 +45,10 @@ impl File {
     data,
   )
 
+  // The size of the file in bytes.
   pub fn len(self) -> Result[Int, FsError] = self.handle.len()
 
+  // Cuts the file to `length` bytes, or extends it with zeros.
   pub fn set_len(self, length: Int) -> Result[Unit, FsError] = self.handle.set_len(length)
 
   // Contents and metadata to the disk. A new name is durable only after `Fs.sync_dir`.
@@ -58,6 +60,8 @@ impl File {
   // The advisory lock on the whole file, without waiting: `false` when another open file holds it.
   pub fn try_lock(self) -> Result[Bool, FsError] = self.handle.try_lock(true)
 
+  // Takes a shared lock if that is possible at once; `Ok(false)` when someone holds an exclusive
+  // one.
   pub fn try_lock_shared(self) -> Result[Bool, FsError] = self.handle.try_lock(false)
 
   // Waiting up to `timeout` while other tasks run: `false` when it passed.
@@ -66,11 +70,13 @@ impl File {
     timeout,
   )
 
+  // Takes a shared lock, waiting at most `timeout`; `Ok(false)` when it did not get it.
   pub fn lock_shared(self, timeout: Duration) -> Result[Bool, FsError] = self.handle.lock_wait(
     false,
     timeout,
   )
 
+  // Gives up the lock on the file.
   pub fn unlock(self) -> Result[Unit, FsError] = self.handle.unlock()
 
   // Closes the file now instead of at the end of its owner's scope.
@@ -117,6 +123,7 @@ pub resource record TempFile {
 }
 
 impl TempFile {
+  // Creates a new empty file with a random name in `dir`. It is removed when its owner goes away.
   pub fn new(fs: Fs, dir: Path, random: SecureRandom) -> Result[TempFile, FsError] {
     var path = dir.join("tmp-${random.token_hex(8)}")
     var made = tf_create(fs, path: path)
@@ -131,6 +138,7 @@ impl TempFile {
     Ok(TempFile(fs: fs, path: path))
   }
 
+  // Where the file is.
   pub fn path(self) -> Path = self.path
 }
 
@@ -145,6 +153,8 @@ pub resource record TempDir {
 }
 
 impl TempDir {
+  // Creates a new directory with a random name in `dir`. It is removed, with all in it, when its
+  // owner goes away.
   pub fn new(fs: Fs, dir: Path, random: SecureRandom) -> Result[TempDir, FsError] {
     var path = dir.join("tmp-${random.token_hex(8)}")
     var made = fs.create_dir(path)
@@ -159,5 +169,6 @@ impl TempDir {
     Ok(TempDir(fs: fs, path: path))
   }
 
+  // Where the directory is.
   pub fn path(self) -> Path = self.path
 }

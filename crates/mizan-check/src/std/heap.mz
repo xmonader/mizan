@@ -103,8 +103,10 @@ impl[T: Ord] Heap[T] {
   // The element that comes out first, without removing it. O(1).
   fn peek(self) -> Option[T] = if self.items.len() == 0 { None } else { Some(self.items[0]) }
 
+  // The number of elements.
   fn len(self) -> Int = self.items.len()
 
+  // Whether there are none.
   fn is_empty(self) -> Bool = self.items.len() == 0
 
   // All elements in the order `pop` gives them. O(n log n); `self` is not changed.

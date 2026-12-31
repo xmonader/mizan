@@ -134,6 +134,7 @@ fn dc_div_round(n: BigInt, d: BigInt, mode: Rounding) -> BigInt {
 }
 
 impl Decimal {
+  // The decimal equal to `x`, with scale 0.
   fn from(x: Int) -> Decimal = Decimal(unscaled: BigInt.from(x), scale: 0)
 
   // `[+-]digits[.digits]`, at most 38 digits after the point.
@@ -197,6 +198,7 @@ impl Decimal {
     Ok(Decimal(unscaled: u, scale: s))
   }
 
+  // The number in decimal, with as many digits after the point as its scale.
   fn to_string(self) -> String {
     let mag = self.unscaled.abs().to_string()
     let sign = if self.unscaled.negative { "-" } else { "" }
@@ -206,10 +208,12 @@ impl Decimal {
     sign + padded.slice(0, n - self.scale) + "." + padded.slice(n - self.scale, n)
   }
 
+  // Whether the value is 0, at any scale.
   @proved fn is_zero(self) -> Bool
     ensures dc_zero_is(result, d: self)
   = self.unscaled.is_zero()
 
+  // The number with the opposite sign, at the same scale.
   @proved fn neg(self) -> Decimal
     requires decimal_wf(self)
     ensures dc_result(result, scale: self.scale)
@@ -225,6 +229,7 @@ impl Decimal {
     Decimal(unscaled: dc_rescale(self, scale: s).add(dc_rescale(other, scale: s)), scale: s)
   }
 
+  // `self` minus `other`, at the larger of the two scales.
   @proved fn sub(self, other: Decimal) -> Decimal
     requires decimal_wf(self) and decimal_wf(other)
     ensures dc_result(result, scale: dc_larger(self.scale, b: other.scale))
@@ -252,6 +257,7 @@ impl Decimal {
     Ok(Decimal(unscaled: dc_div_round(n, d: d, mode: mode), scale: scale))
   }
 
+  // The number with `scale` digits after the point, rounded as `mode` says when digits are dropped.
   fn round(self, scale: Int, mode: Rounding) -> Decimal
     requires scale >= 0 and scale <= 38
   {

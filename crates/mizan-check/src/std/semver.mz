@@ -102,6 +102,7 @@ impl Ord for Semver {
 }
 
 impl Semver {
+  // Reads a version such as `1.2.3-rc.1+build`.
   fn parse(text: String) -> Result[Semver, SemverError] = sv_parse(text)
 
   // A release without pre-release or build identifiers.
@@ -111,6 +112,7 @@ impl Semver {
     Semver(major: major, minor: minor, patch: patch, pre: [], build: [])
   }
 
+  // The version written as text.
   fn to_string(self) -> String {
     var s = "${self.major}.${self.minor}.${self.patch}"
     if not self.pre.is_empty() { s = s + "-" + self.pre.join(".") }

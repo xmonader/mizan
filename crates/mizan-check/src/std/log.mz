@@ -35,16 +35,20 @@ fn lg_name(l: LogLevel) -> String {
 }
 
 impl Logger {
+  // A logger that writes to `out` the messages of `level` and above, without timestamps.
   fn new(out: Out, level: LogLevel) -> Logger = Logger(out: out, min: lg_rank(level), clock: None)
 
+  // The same logger, putting the time of `clock` before every line.
   fn with_clock(self, clock: Clock) -> Logger = Logger(
     out: self.out,
     min: self.min,
     clock: Some(clock),
   )
 
+  // Whether a message of `level` would be written; ask before building an expensive one.
   fn is_enabled(self, level: LogLevel) -> Bool = lg_rank(level) >= self.min
 
+  // Writes one line with the level and `message`, if `level` is enabled.
   fn log(self, level: LogLevel, message: String) -> Unit {
     if lg_rank(level) < self.min { return }
     let line = match self.clock {
@@ -54,11 +58,15 @@ impl Logger {
     self.out.print_line(line)
   }
 
+  // Logs `message` at `LogDebug`.
   fn debug(self, message: String) -> Unit = self.log(LogDebug, message: message)
 
+  // Logs `message` at `LogInfo`.
   fn info(self, message: String) -> Unit = self.log(LogInfo, message: message)
 
+  // Logs `message` at `LogWarn`.
   fn warn(self, message: String) -> Unit = self.log(LogWarn, message: message)
 
+  // Logs `message` at `LogError`.
   fn error(self, message: String) -> Unit = self.log(LogError, message: message)
 }

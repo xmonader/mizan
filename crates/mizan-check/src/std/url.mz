@@ -386,6 +386,7 @@ impl Url {
   // The text of the URL.
   fn stringify(self) -> String = ur_stringify(self)
 
+  // The URL with this port.
   fn with_port(self, port: Int) -> Url
     requires port >= 0 and port <= 65535
   {
@@ -415,6 +416,7 @@ impl Url {
     Ok(out)
   }
 
+  // Whether the URL has a scheme.
   fn is_absolute(self) -> Bool = not self.scheme.is_empty()
 
   // The port written in the URL, else the scheme's own (http, https, ws, wss, ftp).
@@ -457,6 +459,7 @@ impl Url {
     None
   }
 
+  // The decoded values of every query parameter called `name`, in order.
   fn get_all(self, name: String) -> List[String] {
     var out: List[String] = []
     for piece in ur_pieces(self.query) {

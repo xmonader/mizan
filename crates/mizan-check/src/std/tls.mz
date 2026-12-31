@@ -23,6 +23,7 @@ pub enum TlsError {
 }
 
 impl TlsError {
+  // A stable code for each kind of error, such as `tls.certificate`.
   fn code(self) -> String = match self {
     TlsNet(..) => "tls.net"
     TlsCertificate(..) => "tls.certificate"
@@ -32,6 +33,7 @@ impl TlsError {
     TlsClientFailed(..) => "tls.client_failed"
   }
 
+  // What went wrong, for a person.
   fn message(self) -> String = match self {
     TlsNet(error: e) => e.message()
     TlsCertificate(kind: k, detail: d) => "certificate rejected (" + k + "): " + d
@@ -54,6 +56,7 @@ pub record TlsClientConfig {
 }
 
 impl TlsClientConfig {
+  // Trusts the certificate authorities of the operating system.
   fn system() -> TlsClientConfig = TlsClientConfig(
     ca_pem: None,
     server_name: None,
@@ -61,6 +64,7 @@ impl TlsClientConfig {
     handshake_timeout: None,
   )
 
+  // Trusts the authorities in `ca_pem`.
   fn trusting(ca_pem: String) -> TlsClientConfig = TlsClientConfig(
     ca_pem: Some(ca_pem),
     server_name: None,
@@ -68,6 +72,7 @@ impl TlsClientConfig {
     handshake_timeout: None,
   )
 
+  // Checks the certificate against `name` instead of the host of the address.
   fn with_server_name(self, name: String) -> TlsClientConfig = TlsClientConfig(
     ca_pem: self.ca_pem,
     server_name: Some(name),
@@ -75,6 +80,7 @@ impl TlsClientConfig {
     handshake_timeout: self.handshake_timeout,
   )
 
+  // Offers these application protocols, the preferred one first.
   fn with_alpn(self, protocols: List[String]) -> TlsClientConfig = TlsClientConfig(
     ca_pem: self.ca_pem,
     server_name: self.server_name,
@@ -82,6 +88,7 @@ impl TlsClientConfig {
     handshake_timeout: self.handshake_timeout,
   )
 
+  // Gives up when the handshake takes longer than `d`.
   fn with_handshake_timeout(self, d: Duration) -> TlsClientConfig = TlsClientConfig(
     ca_pem: self.ca_pem,
     server_name: self.server_name,
@@ -99,12 +106,14 @@ pub record TlsServerConfig {
 }
 
 impl TlsServerConfig {
+  // A server with this certificate chain and private key, both as PEM.
   fn new(cert_chain_pem: String, key_pem: String) -> TlsServerConfig = TlsServerConfig(
     cert_chain_pem: cert_chain_pem,
     key_pem: Secret.new(key_pem),
     alpn: [],
   )
 
+  // Accepts these application protocols, the preferred one first.
   fn with_alpn(self, protocols: List[String]) -> TlsServerConfig = TlsServerConfig(
     cert_chain_pem: self.cert_chain_pem,
     key_pem: self.key_pem,

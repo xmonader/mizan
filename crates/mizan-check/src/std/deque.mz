@@ -30,6 +30,7 @@ fn dq_grow[T](inout d: Deque[T]) {
 }
 
 impl[T] Deque[T] {
+  // A deque with nothing in it.
   fn empty() -> Deque[T] = Deque(slots: [], head: 0, count: 0)
 
   // A deque holding `xs` in order, built in O(n).
@@ -39,6 +40,7 @@ impl[T] Deque[T] {
     count: xs.len(),
   )
 
+  // Adds `x` behind the last element, in constant time on average.
   fn push_back(inout self, x: T) {
     if self.count == self.slots.len() { dq_grow(inout self) }
     let i = dq_at(self, i: self.count)
@@ -46,6 +48,7 @@ impl[T] Deque[T] {
     self.count += 1
   }
 
+  // Adds `x` before the first element, in constant time on average.
   fn push_front(inout self, x: T) {
     if self.count == self.slots.len() { dq_grow(inout self) }
     self.head = (self.head + self.slots.len() - 1) % self.slots.len()
@@ -73,8 +76,10 @@ impl[T] Deque[T] {
     x
   }
 
+  // The first element, `None` when empty.
   fn front(self) -> Option[T] = self.get(0)
 
+  // The last element, `None` when empty.
   fn back(self) -> Option[T] = if self.count == 0 { None } else { self.get(self.count - 1) }
 
   // The element `i` places from the front, or `None` when `i` is out of range. O(1).
@@ -82,8 +87,10 @@ impl[T] Deque[T] {
     if i < 0 or i >= self.count { None } else { self.slots[dq_at(self, i: i)] }
   }
 
+  // The number of elements.
   fn len(self) -> Int = self.count
 
+  // Whether there are none.
   fn is_empty(self) -> Bool = self.count == 0
 
   // The elements from front to back. O(capacity): the buffer is read from the front position

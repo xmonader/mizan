@@ -85,6 +85,7 @@ impl Uuid {
     Ok(uu_join(data))
   }
 
+  // The 16 bytes of the UUID, in the order of its text form.
   fn to_bytes(self) -> Bytes {
     var out = Bytes.empty()
     for i in 0..<8 {

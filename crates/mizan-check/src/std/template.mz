@@ -940,6 +940,7 @@ impl Template {
     tm_compile(text, includes: includes, html: html)
   }
 
+  // The text of the template with the values of `data` filled in.
   fn render(self, data: Json) -> Result[String, TemplateError] {
     var run = TmRun(data: data, vars: [], out: [], size: 0, steps: 0, name: "", line: 1, column: 1)
     tm_render(self, run: inout run, nodes: self.nodes)?

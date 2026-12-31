@@ -450,6 +450,7 @@ fn rx_expand(rep: String, caps: List[Int], text: String) -> String {
 }
 
 impl Regex {
+  // Compiles `pattern`; the error says what is wrong and where.
   fn compile(pattern: String) -> Result[Regex, RegexError] {
     var p = RxP(cs: pattern.codes(), pos: 0, groups: 0)
     let node = rx_alt(inout p, depth: 0)?
@@ -460,8 +461,10 @@ impl Regex {
     Ok(Regex(pattern: pattern, prog: prog, groups: p.groups))
   }
 
+  // Whether the pattern occurs anywhere in `text`.
   fn is_match(self, text: String) -> Bool = rx_run(self, cs: text.codes(), from: 0).is_some()
 
+  // The first match in `text`.
   fn find(self, text: String) -> Option[Match] {
     match rx_run(self, cs: text.codes(), from: 0) {
       Some(c) => Some(Match(start: c[0], end: c[1], text: text.slice(c[0], c[1])))
@@ -469,6 +472,7 @@ impl Regex {
     }
   }
 
+  // The matches from left to right that do not overlap.
   fn find_all(self, text: String) -> List[Match] {
     let cs = text.codes()
     var out: List[Match] = []
@@ -522,6 +526,7 @@ impl Regex {
     out + text.slice(last, cs.len())
   }
 
+  // The pieces of `text` between the matches; empty matches do not split.
   fn split(self, text: String) -> List[String] {
     var out: List[String] = []
     var last = 0
