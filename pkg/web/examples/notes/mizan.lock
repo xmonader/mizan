@@ -33,5 +33,5 @@ dependencies = []
 name = "web"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:9d9978691535a400a9f43fa0ccd3df724c6e0772d0b6eb4f2bb6e00aba5b0ff3"
+hash = "sha256:277a672096b76e61760153d5b007c3d374242d3e3b6ed5ee76b28bdeed8d0333"
 dependencies = ["brotli"]

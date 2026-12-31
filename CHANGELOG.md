@@ -11,6 +11,9 @@ the README.
   layout, keys, mouse, lists, tables and text fields, and a log viewer as its example.
 - `pkg/http2`: HTTP/2 servers and clients, over TLS by ALPN or in clear text, with streams that run
   at once, flow control, trailers, graceful stop and limits against the known attacks.
+- One port serves HTTP/2 and HTTP/1.1 (`serve_tls_with_http1`), and `pkg/webh2` does so for a
+  `pkg/web` App. For programs with their own accept loop, `HttpServer.serve_connection` serves one
+  accepted connection.
 - For full-screen terminal programs: `In.ready(within)`, `Out.height()`, and `Out.set_screen`, which
   restores the terminal at exit, panic, signals and stop. Raw mode is now also undone when a signal
   ends the program.

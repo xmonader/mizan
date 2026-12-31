@@ -1,0 +1,124 @@
+// webh2: a `pkg/web` App served over HTTP/2 and HTTP/1.1 on one port.
+//
+// ```
+// webh2_serve_tls(app, l: listener, clock: sys.clock)
+// ```
+module main
+
+import std.http.{HttpServer, HttpHeaders, Response}
+import std.net.{TcpListener}
+import std.tls.{TlsListener}
+import http2.server.{Http2Server, Http2Exchange, Http2Handler, http2_server}
+import http2.types.{Http2Error}
+import web.app.{App, EventAnswer}
+
+record H2App {
+  app: App
+}
+
+impl Http2Handler for H2App {
+  fn handle(self, inout exchange: Http2Exchange) {
+    match exchange.body() {
+      Ok(body) => {
+        var req = exchange.request
+        req.body = body
+        // `params` never comes from the client, so this cannot be forged.
+        req.params["@peer"] = exchange.peer
+        let app = self.app
+        match app.event_answer(req) {
+          Some(answer) => wh_events(answer, exchange: inout exchange)
+          None => {
+            let handler = app.handler
+            let _sent = exchange.respond(handler(req))
+          }
+        }
+      }
+      Err(H2TooLarge(message: _)) => {
+        let _sent = exchange.respond(Response.text(413, body: "the body is too large\n"))
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+fn wh_events(answer: EventAnswer, inout exchange: Http2Exchange) {
+  if answer.guard.status != 200 {
+    let _sent = exchange.respond(answer.guard)
+    return
+  }
+  var headers = answer.guard.headers.without("content-length").without("content-type")
+  headers = headers.without("cache-control")
+  var items = headers.items
+  items.push(("content-type", "text/event-stream"))
+  items.push(("cache-control", "no-cache"))
+  headers = HttpHeaders(items: items)
+  if exchange.start(200, headers: headers).is_err() { return }
+  match answer.events {
+    Some(events) => {
+      var more = true
+      while more {
+        select {
+          event from events => match event.encode() {
+            Ok(data) => { if exchange.write(data).is_err() { return } }
+            // A line break in an event's name or id: the stream is cut short.
+            Err(_) => return
+          }
+          closed => { more = false }
+          after answer.heartbeat => {
+            if exchange.write(Bytes.from_text(": \n\n")).is_err() { return }
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  let _ended = exchange.finish(HttpHeaders.empty())
+}
+
+// Serve `app` over TLS to clients of HTTP/2 and HTTP/1.1. The listener offers both:
+// `TlsServerConfig.with_alpn(["h2", "http/1.1"])`.
+pub fn webh2_serve_tls(app: App, l: TlsListener, clock: Clock) -> Result[Unit, Http2Error] = webh2_serve_tls_with(
+  app,
+  l: l,
+  clock: clock,
+  server: http2_server(),
+  http1: HttpServer.new(),
+)
+
+// The same in clear text: HTTP/2 for clients that begin with its preface.
+pub fn webh2_serve(app: App, l: TcpListener, clock: Clock) -> Result[Unit, Http2Error] = webh2_serve_with(
+  app,
+  l: l,
+  clock: clock,
+  server: http2_server(),
+  http1: HttpServer.new(),
+)
+
+// With the limits and the graceful stop of `server`, and the HTTP/1.1 limits of `http1`.
+pub fn webh2_serve_tls_with(
+  app: App,
+  l: TlsListener,
+  clock: Clock,
+  server: Http2Server,
+  http1: HttpServer,
+) -> Result[Unit, Http2Error] = server.serve_stream_tls_with_http1(
+  l,
+  clock: clock,
+  handler: H2App(app: app),
+  http1: http1,
+  http1_handler: app,
+)
+
+pub fn webh2_serve_with(
+  app: App,
+  l: TcpListener,
+  clock: Clock,
+  server: Http2Server,
+  http1: HttpServer,
+) -> Result[Unit, Http2Error] = server.serve_stream_with_http1(
+  l,
+  clock: clock,
+  handler: H2App(app: app),
+  http1: http1,
+  http1_handler: app,
+)

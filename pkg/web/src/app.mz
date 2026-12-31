@@ -57,6 +57,35 @@ impl App {
   }
 }
 
+// What an event route answers to one request, for a server other than `std.http`'s to send.
+pub record EventAnswer {
+  // What the middleware said: a status other than 200 is the whole answer.
+  pub guard: Response
+  // The events that follow the head of a 200.
+  pub events: Option[Receiver[SseEvent]]
+  pub heartbeat: Duration
+}
+
+impl App {
+  // `None` when no event route matches the request.
+  pub fn event_answer(self, req: Request) -> Option[EventAnswer] {
+    if req.method != "GET" and req.method != "HEAD" { return None }
+    for route in self.events {
+      if route.path == req.path {
+        let guard = route.guard
+        let gate = guard(req)
+        var events: Option[Receiver[SseEvent]] = None
+        if gate.status == 200 and req.method == "GET" {
+          let open = route.open
+          events = Some(open(req))
+        }
+        return Some(EventAnswer(guard: gate, events: events, heartbeat: route.heartbeat))
+      }
+    }
+    None
+  }
+}
+
 // The answer of the middleware and, when it allows it, the events.
 fn stream(route: EventRoute, req: Request, inout exchange: HttpExchange) {
   let guard = route.guard

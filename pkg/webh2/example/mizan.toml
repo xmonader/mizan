@@ -1,0 +1,8 @@
+[package]
+name = "webh2_example"
+version = "0.1.0"
+
+[dependencies]
+webh2 = { path = "..", allow = ["Net", "Clock"] }
+http2 = { path = "../../http2", allow = ["Net", "Clock"] }
+web = { path = "../../web", allow = ["Out", "Clock", "SecureRandom", "Fs"] }

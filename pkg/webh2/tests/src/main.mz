@@ -1,0 +1,79 @@
+// One App, both protocols: a route, the peer's address, an event route and its guard.
+//
+//   mizan pkg lock pkg/webh2/tests && mizan run pkg/webh2/tests
+module main
+
+import std.http.{Request, Response, HttpServer, HttpClient, HttpCall, SseEvent}
+import std.net.{Net}
+import webh2.main.{webh2_serve_with}
+import web.app.{App, client_ip}
+import http2.server.{http2_server}
+import http2.client.{Http2Connection, http2_client}
+
+fn pages(req: Request) -> Response = Response.text(200, body: "${req.path} for ${client_ip(req)}")
+
+fn ticks(req: Request) -> Receiver[SseEvent] {
+  let (tx, rx) = channel[SseEvent](capacity: 4)
+  let _ = tx.try_send(SseEvent(data: "one"))
+  let _ = tx.try_send(SseEvent(data: "two", event: Some("tick")))
+  rx
+}
+
+fn login(next: fn(Request) -> Response) -> fn(Request) -> Response = fn(req) {
+  if req.query_param("who") == None { return Response.text(401, body: "who?") }
+  next(req)
+}
+
+fn h2(conn: Http2Connection, path: String) -> String = match conn.get(path) {
+  Ok(r) => "${r.status} ${r.headers.get("content-type").or("-")} ${r.body.to_text().or("?")}"
+  Err(e) => "error: " + e.message()
+}
+
+fn h1(net: Net, url: String) -> String = match HttpClient.new().send(net, call: HttpCall.get(url)) {
+  Ok(r) => "${r.status} ${r.headers.get("content-type").or("-")} ${r.body_text().or("?")}"
+  Err(e) => "error: " + e.message()
+}
+
+fn check(out: Out, got: String, want: String) -> Int {
+  if got == want { return 0 }
+  out.print_line("FAIL: got ${got}, want ${want}")
+  1
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let net = Net.fake()
+  let clock = sys.clock
+  let out = sys.out
+  let l = net.listen("127.0.0.1:0").map_err(fn(e) => e.message())?
+  let url = "http://127.0.0.1:${l.port()}"
+  let app = App(handler: pages).with_events("/ticks", open: ticks, layers: [login])
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  let failed = scope(deadline: 30.seconds) { s =>
+    let server = http2_server().with_stop(stopped, grace: 1.seconds)
+    let serving = s.spawn(
+      fn() => webh2_serve_with(app, l: l, clock: clock, server: server, http1: HttpServer.new()).is_ok(),
+    )
+    let plain = "text/plain; charset=utf-8"
+    let events = "200 text/event-stream data: one\n\nevent: tick\ndata: two\n\n"
+    var bad = check(out, got: h1(net, url: url + "/a"), want: "200 ${plain} /a for 127.0.0.1")
+    bad += check(out, got: h1(net, url: url + "/ticks?who=me"), want: events)
+    match http2_client().connect(s, net: net, url: url, clock: clock) {
+      Ok(conn) => {
+        bad += check(out, got: h2(conn, path: "/b"), want: "200 ${plain} /b for 127.0.0.1")
+        bad += check(out, got: h2(conn, path: "/ticks?who=me"), want: events)
+        bad += check(out, got: h2(conn, path: "/ticks"), want: "401 ${plain} who?")
+        conn.close()
+      }
+      Err(e) => {
+        out.print_line("FAIL: " + e.message())
+        bad += 1
+      }
+    }
+    stop.send(true)
+    bad += check(out, got: "${serving.join()}", want: "true")
+    bad
+  }
+  out.print_line("webh2: ${failed} failed")
+  assert failed == 0
+  Ok(())
+}

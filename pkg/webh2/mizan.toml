@@ -1,0 +1,12 @@
+[package]
+name = "webh2"
+version = "0.1.0"
+authors = ["xmonader"]
+license = "Apache-2.0"
+
+[capabilities]
+uses = ["Net", "Clock"]
+
+[dependencies]
+http2 = { path = "../http2", allow = ["Net", "Clock"] }
+web = { path = "../web", allow = ["Out", "Clock", "SecureRandom", "Fs"] }

@@ -1,0 +1,23 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "brotli"
+version = "0.1.0"
+source = "path+../brotli"
+hash = "sha256:88dd0a06049c9fd6b3378379aacbf3754361688dcaeb0a154663666218b44006"
+dependencies = []
+
+[[package]]
+name = "http2"
+version = "0.1.0"
+source = "path+../http2"
+hash = "sha256:94438b642bca047410014afbb1585a01e843634394c7ab5ce213ee93fc27ad65"
+dependencies = []
+
+[[package]]
+name = "web"
+version = "0.1.0"
+source = "path+../web"
+hash = "sha256:277a672096b76e61760153d5b007c3d374242d3e3b6ed5ee76b28bdeed8d0333"
+dependencies = ["brotli"]

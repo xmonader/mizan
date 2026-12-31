@@ -1,0 +1,40 @@
+// One App on one port, asked over HTTP/1.1.
+//
+//   mizan pkg lock pkg/webh2/example && mizan run pkg/webh2/example
+module main
+
+import std.http.{Request, Response, HttpServer, HttpClient, HttpCall}
+import std.net.{Net}
+import http2.server.{http2_server}
+import web.app.{App}
+import webh2.main.{webh2_serve_with}
+
+fn hello(req: Request) -> Response = Response.text(200, body: "hello ${req.path}")
+
+fn main(sys: System) -> Result[Unit, String] {
+  let net = Net.fake()
+  let clock = sys.clock
+  let listener = net.listen("127.0.0.1:0").map_err(fn(e) => e.message())?
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  scope(deadline: 30.seconds) { s =>
+    let server = http2_server().with_stop(stopped, grace: 1.seconds)
+    let app = App(handler: hello)
+    let serving = s.spawn(
+      fn() => webh2_serve_with(
+        app,
+        l: listener,
+        clock: clock,
+        server: server,
+        http1: HttpServer.new(),
+      ).is_ok(),
+    )
+    let call = HttpCall.get("http://127.0.0.1:${listener.port()}/there")
+    match HttpClient.new().send(net, call: call) {
+      Ok(r) => sys.out.print_line(r.body_text().or("?"))
+      Err(e) => sys.out.print_line(e.message())
+    }
+    stop.send(true)
+    sys.out.print_line("served: ${serving.join()}")
+  }
+  Ok(())
+}
