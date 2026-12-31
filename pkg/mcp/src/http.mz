@@ -18,6 +18,9 @@ pub record McpHttpOptions {
   // The `Origin`s that may call, as `http://localhost:5173`. Only a browser sends one, and none
   // may unless it is listed: a web page must not reach a server on this machine.
   pub origins: List[String] = []
+  // What else the `Host` header may say, as `mcp.example.org` or `box.local:8080`: a server
+  // behind a proxy, or one that is called by another name.
+  pub hosts: List[String] = []
   // How often an open stream is written to, which finds out that a caller has gone.
   pub heartbeat: Duration = 5.seconds
 }
@@ -27,11 +30,32 @@ record McpHttp {
   random: SecureRandom
   options: McpHttpOptions
   book: McpBook
+  // What `Host` may say; `None` when anything may.
+  hosts: Option[List[String]]
 }
 
 enum McpSse {
   McpSseNote(text: String)
   McpSseDone(text: Option[String])
+}
+
+// The names a server on `address` answers to. A web page can point a name of its own at
+// 127.0.0.1 (DNS rebinding): its requests then need no foreign `Origin`, but they do carry that
+// name in `Host`. So a server on the loopback interface answers only to the names of this machine
+// and to the listed ones, with its port.
+fn mh_hosts(address: String, listed: List[String]) -> Option[List[String]] {
+  var allowed = listed.map(fn(h) => h.to_lower())
+  if not address.starts_with("127.") and not address.starts_with("[::1]:") {
+    return if listed.is_empty() { None } else { Some(allowed) }
+  }
+  let parts = address.split(":")
+  let port = parts[parts.len() - 1]
+  let own = address.slice(0, address.len() - port.len() - 1)
+  for name in ["localhost", "127.0.0.1", "[::1]", own] {
+    allowed.push("${name}:${port}")
+    if port == "80" { allowed.push(name) }
+  }
+  Some(allowed)
 }
 
 fn mh_reply(status: Int, message: RpcMessage) -> Response = Response.bytes(
@@ -97,6 +121,14 @@ fn mh_headers_wrong(x: HttpHeaders, method: String, params: Option[Json]) -> Opt
 }
 
 impl McpHttp {
+  fn host_allowed(self, host: Option[String]) -> Bool = match self.hosts {
+    Some(allowed) => match host {
+      Some(h) => allowed.contains(h.to_lower())
+      None => false
+    }
+    None => true
+  }
+
   fn origin_allowed(self, exchange_origin: Option[String]) -> Bool = match exchange_origin {
     Some(o) => self.options.origins.contains(o)
     None => true
@@ -281,7 +313,7 @@ impl HttpStreamHandler for McpHttp {
       let _ = exchange.respond(Response.empty(404))
       return
     }
-    if not self.origin_allowed(req.header("origin")) {
+    if not self.origin_allowed(req.header("origin")) or not self.host_allowed(req.header("host")) {
       let _ = exchange.respond(Response.empty(403))
       return
     }
@@ -366,9 +398,10 @@ pub fn serve_http(
 ) -> Result[Unit, HttpError] {
   scope(deadline: none) { tasks =>
     let book = tasks.start(McpBook())
+    let hosts = mh_hosts(listener.local_addr(), listed: options.hosts)
     http.serve_stream(
       listener,
-      handler: McpHttp(server: server, random: random, options: options, book: book),
+      handler: McpHttp(server: server, random: random, options: options, book: book, hosts: hosts),
     )
   }
 }

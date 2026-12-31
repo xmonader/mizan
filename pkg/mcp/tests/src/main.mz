@@ -762,6 +762,24 @@ fn raw_http(before: Checks, net: Net) -> Checks {
     want: "200 7=ok",
     what: "a listed site",
   )
+  // A name a web page pointed at this machine (DNS rebinding), with no `Origin` to give it away.
+  let hosted = fn(host: String) => status_of(
+    net,
+    body: request(20, method: "tools/list"),
+    headers: [("mcp-protocol-version", "2026-07-28"), ("mcp-method", "tools/list"), ("host", host)],
+  )
+  for host in [
+    "evil.example",
+    "evil.example:80",
+    "127.0.0.1.evil.example",
+    "localhost:8080",
+    "[::2]",
+  ] {
+    t.eq(hosted(host), want: "403", what: "Host ${host}")
+  }
+  for host in ["localhost", "LOCALHOST:80", "127.0.0.1:80", "[::1]", "[::1]:80", "mcp.test:81"] {
+    t.eq(hosted(host), want: "200 20=ok", what: "Host ${host}")
+  }
   t.eq(status_of(net, body: "{", headers: []), want: "400 null!-32700", what: "not json")
   t.eq(status_of(net, body: "[]", headers: []), want: "400 null!-32600", what: "a batch")
   t.eq(
@@ -908,7 +926,11 @@ fn over_http(before: Checks, random: SecureRandom) -> Checks {
       t = scope(deadline: 60.seconds) { tasks =>
         let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
         let http = HttpServer.new().with_stop(stop_rx, limit: 1.seconds)
-        let options = McpHttpOptions(origins: ["http://localhost:5173"], heartbeat: 20.millis)
+        let options = McpHttpOptions(
+          origins: ["http://localhost:5173"],
+          hosts: ["mcp.test:81"],
+          heartbeat: 20.millis,
+        )
         let s = tasks.spawn(
           fn() => serve_http(
             server,

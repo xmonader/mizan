@@ -72,7 +72,11 @@ serve_http(server, listener: listener, random: sys.random, http: HttpServer.new(
 ```
 
 One endpoint, `/mcp`. A request with an `Origin` header is refused with 403 unless the origin is in
-`McpHttpOptions(origins: [...])`, so a web page cannot reach a local server. For clients of before
+`McpHttpOptions(origins: [...])`, so a web page cannot reach a local server. A listener on the
+loopback interface also refuses a `Host` other than `localhost`, `127.0.0.1` or `[::1]` with its
+port and those in `McpHttpOptions(hosts: [...])`, which stops a name that was pointed at this
+machine (DNS rebinding); list the public name of a proxy there. A listener on another interface
+takes any `Host` unless `hosts` lists some. For clients of before
 2026-07-28 there are sessions (`Mcp-Session-Id`, at most 1000, ended with DELETE). A call is
 answered on a stream of events, which the server also writes to every `heartbeat` to find out that
 a caller has gone, which cancels the call. `HttpServer.with_stop` and `with_signals` stop it.
