@@ -19,6 +19,7 @@ the README.
   data, made once and shared.
 - `pkg/jsonrpc`: JSON-RPC 2.0 server and client with batches, limits, two framings and HTTP.
 - `pkg/mcp`: Model Context Protocol 2026-07-28 server and client, also speaking 2025-11-25, over standard input and streamable HTTP.
+- `pkg/cbor`: CBOR (RFC 8949): every form of the wire, preferred and deterministic encoding, limits, JSON conversion.
 - Server-sent events: `std.http` writes them (`start_events`, `send_events` with heartbeats) and
   reads them with reconnection (`HttpClient.event_source`); `pkg/web` has `App.with_events`.
 - `Bytes` has `append_slice`, `append_back` and `match_length`; reading `u32_le` and its like is one

@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "cbor"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:fe4844484f5ae30b547d05bb6c1d75998fca74202519848e2f51a6294c97cfe0"
+dependencies = []

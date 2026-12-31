@@ -1,0 +1,513 @@
+// CBOR (RFC 8949): a value type, an encoder and a decoder.
+//
+// The input is untrusted: nesting and size are bounded, nothing is allocated from a length the
+// input only claims, and every way the bytes can be wrong is an `Err` with the offset.
+module codec
+
+import std.json.{Json}
+import std.encoding.{Base64Url}
+
+// One data item. Integers from -2^64 to 2^64-1 are on the wire: those an `Int` holds are
+// `CborInt`, the others `CborHuge` (the value is `argument`, or `-1 - argument` when `negative`).
+@derive(Eq, Show)
+pub enum Cbor {
+  CborInt(n: Int)
+  CborHuge(negative: Bool, argument: UInt64)
+  CborBytes(data: Bytes)
+  CborText(s: String)
+  CborArray(items: List[Cbor])
+  // In the order of the wire.
+  CborMap(entries: List[(Cbor, Cbor)])
+  CborTag(tag: UInt64, item: Cbor)
+  CborBool(b: Bool)
+  CborNull
+  CborUndefined
+  // A simple value without a meaning of its own: 0 to 19, or 32 to 255.
+  CborSimple(n: Int)
+  CborFloat(x: Float64)
+}
+
+// `offset` is the byte where the item that is wrong begins.
+pub record CborError {
+  pub message: String
+  pub offset: Int
+}
+
+pub record CborLimits {
+  // How deep arrays, maps and tags may be nested.
+  pub max_depth: Int = 64
+  // How many items one input may hold, strings of indefinite length counting their chunks.
+  pub max_items: Int = 1048576
+  // A map with the same key twice is not valid CBOR; two parsers can read it differently.
+  pub duplicate_keys: Bool = false
+}
+
+// ---- encoding ----
+
+// The first byte, and the argument in as few bytes as hold it. `arg` is unsigned: a negative
+// `Int` stands for its bits.
+fn cb_head(inout out: Bytes, major: Int, arg: Int) {
+  let m = major * 32
+  if arg < 0 or arg > 4294967295 {
+    out.push(m + 27)
+    out.push_i64_be(arg)
+  } else if arg < 24 {
+    out.push(m + arg)
+  } else if arg < 256 {
+    out.push(m + 24)
+    out.push(arg)
+  } else if arg < 65536 {
+    out.push(m + 25)
+    out.push_u16_be(arg)
+  } else {
+    out.push(m + 26)
+    out.push_u32_be(arg)
+  }
+}
+
+// The bits of a narrower float that says exactly the number of the double `bits`: `exp_bits` and
+// `mant_bits` are the sizes of its fields.
+fn cb_narrow(bits: Int, exp_bits: Int, mant_bits: Int) -> Option[Int] {
+  let sign = bits.shift_right(63).shift_left(exp_bits + mant_bits)
+  let exponent = bits.shift_right(52).bit_and(2047)
+  let mantissa = bits.bit_and(4503599627370495)
+  if exponent == 0 { return if mantissa == 0 { Some(sign) } else { None } }
+  let bias = 1.shift_left(exp_bits - 1) - 1
+  let e = exponent - 1023
+  if e > bias { return None }
+  let drop = 52 - mant_bits
+  if e >= 1 - bias {
+    if mantissa.bit_and(1.shift_left(drop) - 1) != 0 { return None }
+    return Some(sign + (e + bias).shift_left(mant_bits) + mantissa.shift_right(drop))
+  }
+  // A subnormal of the narrow format.
+  let shift = drop + (1 - bias - e)
+  if shift > 52 { return None }
+  let full = mantissa + 4503599627370496
+  if full.bit_and(1.shift_left(shift) - 1) != 0 { return None }
+  Some(sign + full.shift_right(shift))
+}
+
+// The shortest of the three float formats that keeps the value; every NaN is the same one.
+fn cb_float(inout out: Bytes, x: Float64) {
+  if x.is_nan() {
+    out.push(249)
+    out.push_u16_be(32256)
+    return
+  }
+  let bits = x.to_bits()
+  if bits.bit_and(9223372036854775807) == 9218868437227405312 {
+    out.push(249)
+    out.push_u16_be(if x > 0.0 { 31744 } else { 64512 })
+    return
+  }
+  match cb_narrow(bits, exp_bits: 5, mant_bits: 10) {
+    Some(half) => {
+      out.push(249)
+      out.push_u16_be(half)
+    }
+    None => match cb_narrow(bits, exp_bits: 8, mant_bits: 23) {
+      Some(single) => {
+        out.push(250)
+        out.push_u32_be(single)
+      }
+      None => {
+        out.push(251)
+        out.push_i64_be(bits)
+      }
+    }
+  }
+}
+
+fn cb_simple(inout out: Bytes, n: Int)
+  requires n >= 0 and n < 20 or n >= 32 and n <= 255
+{
+  cb_head(inout out, major: 7, arg: n)
+}
+
+fn cb_write(inout out: Bytes, value: Cbor, deterministic: Bool) {
+  match value {
+    CborInt(n: n) => if n >= 0 {
+      cb_head(inout out, major: 0, arg: n)
+    } else {
+      cb_head(inout out, major: 1, arg: -1 - n)
+    }
+    CborHuge(negative: negative, argument: argument) => cb_head(
+      inout out,
+      major: if negative { 1 } else { 0 },
+      arg: Int.wrapping_from(argument),
+    )
+    CborBytes(data: data) => {
+      cb_head(inout out, major: 2, arg: data.len())
+      out.append(data)
+    }
+    CborText(s: s) => {
+      let data = Bytes.from_text(s)
+      cb_head(inout out, major: 3, arg: data.len())
+      out.append(data)
+    }
+    CborArray(items: items) => {
+      cb_head(inout out, major: 4, arg: items.len())
+      for item in items {
+        cb_write(inout out, value: item, deterministic: deterministic)
+      }
+    }
+    CborMap(entries: entries) => {
+      cb_head(inout out, major: 5, arg: entries.len())
+      if deterministic {
+        // The order of RFC 8949 section 4.2.1: by the bytes of the encoded keys.
+        let written = entries.map(fn(e) {
+          var key = Bytes.empty()
+          cb_write(inout key, value: e.0, deterministic: true)
+          var whole = key
+          cb_write(inout whole, value: e.1, deterministic: true)
+          (key, whole)
+        })
+        var sorted = written
+        sorted.sort_by(fn(p) => p.0)
+        for pair in sorted {
+          out.append(pair.1)
+        }
+      } else {
+        for e in entries {
+          cb_write(inout out, value: e.0, deterministic: false)
+          cb_write(inout out, value: e.1, deterministic: false)
+        }
+      }
+    }
+    CborTag(tag: tag, item: item) => {
+      cb_head(inout out, major: 6, arg: Int.wrapping_from(tag))
+      cb_write(inout out, value: item, deterministic: deterministic)
+    }
+    CborBool(b: b) => out.push(if b { 245 } else { 244 })
+    CborNull => out.push(246)
+    CborUndefined => out.push(247)
+    CborSimple(n: n) => cb_simple(inout out, n: n)
+    CborFloat(x: x) => cb_float(inout out, x: x)
+  }
+}
+
+// ---- decoding ----
+
+record CbReader {
+  data: Bytes
+  at: Int
+  items: Int
+  limits: CborLimits
+}
+
+fn cb_fail[T](message: String, at: Int) -> Result[T, CborError] = Err(
+  CborError(message: message, offset: at),
+)
+
+// The first byte of an item and what follows it: the major type, the additional information and
+// the argument (its bits, for one past `Int`).
+record CbHead {
+  major: Int
+  info: Int
+  arg: Int
+  at: Int
+}
+
+impl CbReader {
+  fn take(inout self, n: Int) -> Result[Bytes, CborError] {
+    if n < 0 or n > self.data.len() - self.at {
+      return cb_fail("the input ends inside an item", at: self.at)
+    }
+    let out = self.data.slice(self.at, self.at + n)
+    self.at += n
+    Ok(out)
+  }
+
+  fn head(inout self) -> Result[CbHead, CborError] {
+    let at = self.at
+    if at >= self.data.len() { return cb_fail("the input ends before an item", at: at) }
+    self.items += 1
+    if self.items > self.limits.max_items {
+      return cb_fail("more than ${self.limits.max_items} items", at: at)
+    }
+    let first = self.data[at]
+    self.at += 1
+    let info = first % 32
+    var arg = info
+    if info >= 24 and info <= 27 {
+      let width = 1.shift_left(info - 24)
+      let raw = self.take(width)?
+      arg = 0
+      for b in raw {
+        arg = arg.shift_left(8).bit_or(b)
+      }
+    } else if info >= 28 and info <= 30 {
+      return cb_fail("a reserved first byte", at: at)
+    }
+    Ok(CbHead(major: first / 32, info: info, arg: arg, at: at))
+  }
+
+  // Whether the next byte ends an item of indefinite length; it is taken if so.
+  fn at_break(inout self) -> Bool {
+    if self.at < self.data.len() and self.data[self.at] == 255 {
+      self.at += 1
+      return true
+    }
+    false
+  }
+
+  // The content of a byte or text string; `text` checks that each piece is UTF-8.
+  fn string(inout self, h: CbHead, text: Bool) -> Result[Bytes, CborError] {
+    if h.info != 31 {
+      let data = self.take(h.arg)?
+      if text {
+        match data.to_text() {
+          Ok(_) => ()
+          Err(e) => return cb_fail("a text string: ${e}", at: h.at)
+        }
+      }
+      return Ok(data)
+    }
+    var out = Bytes.empty()
+    while not self.at_break() {
+      let chunk = self.head()?
+      if chunk.major != h.major or chunk.info == 31 {
+        return cb_fail("a piece of another kind in a string", at: chunk.at)
+      }
+      out.append(self.string(chunk, text: text)?)
+    }
+    Ok(out)
+  }
+
+  fn item(inout self, depth: Int) -> Result[Cbor, CborError] {
+    let h = self.head()?
+    if h.major >= 4 and h.major <= 6 and depth >= self.limits.max_depth {
+      return cb_fail("nested deeper than ${self.limits.max_depth}", at: h.at)
+    }
+    if h.info == 31 and (h.major < 2 or h.major == 6) {
+      return cb_fail("an indefinite length where there is none", at: h.at)
+    }
+    if h.major == 0 {
+      if h.arg < 0 { return Ok(CborHuge(negative: false, argument: UInt64.wrapping_from(h.arg))) }
+      Ok(CborInt(n: h.arg))
+    } else if h.major == 1 {
+      if h.arg < 0 { return Ok(CborHuge(negative: true, argument: UInt64.wrapping_from(h.arg))) }
+      Ok(CborInt(n: -1 - h.arg))
+    } else if h.major == 2 {
+      Ok(CborBytes(data: self.string(h, text: false)?))
+    } else if h.major == 3 {
+      match self.string(h, text: true)?.to_text() {
+        Ok(s) => Ok(CborText(s: s))
+        Err(e) => cb_fail("a text string: ${e}", at: h.at)
+      }
+    } else if h.major == 4 {
+      self.array(h, depth: depth)
+    } else if h.major == 5 {
+      self.map(h, depth: depth)
+    } else if h.major == 6 {
+      let item = self.item(depth + 1)?
+      Ok(CborTag(tag: UInt64.wrapping_from(h.arg), item: item))
+    } else {
+      self.plain(h)
+    }
+  }
+
+  fn array(inout self, h: CbHead, depth: Int) -> Result[Cbor, CborError] {
+    var items: List[Cbor] = []
+    // A negative argument is a length past `Int`: the input ends first.
+    var left = if h.arg < 0 { Int.MAX } else { h.arg }
+    while if h.info == 31 { not self.at_break() } else { left > 0 } {
+      items.push(self.item(depth + 1)?)
+      left -= 1
+    }
+    Ok(CborArray(items: items))
+  }
+
+  fn map(inout self, h: CbHead, depth: Int) -> Result[Cbor, CborError] {
+    var entries: List[(Cbor, Cbor)] = []
+    var seen: Set[Bytes] = Set.empty()
+    var left = if h.arg < 0 { Int.MAX } else { h.arg }
+    while if h.info == 31 { not self.at_break() } else { left > 0 } {
+      let at = self.at
+      let key = self.item(depth + 1)?
+      if not self.limits.duplicate_keys {
+        var written = Bytes.empty()
+        cb_write(inout written, value: key, deterministic: true)
+        if not seen.insert(written) { return cb_fail("the same key twice", at: at) }
+      }
+      let value = self.item(depth + 1)?
+      entries.push((key, value))
+      left -= 1
+    }
+    Ok(CborMap(entries: entries))
+  }
+
+  // Major type 7: the simple values, the floats and the break.
+  fn plain(inout self, h: CbHead) -> Result[Cbor, CborError] {
+    if h.info < 20 { return Ok(CborSimple(n: h.info)) }
+    if h.info == 20 { return Ok(CborBool(b: false)) }
+    if h.info == 21 { return Ok(CborBool(b: true)) }
+    if h.info == 22 { return Ok(CborNull) }
+    if h.info == 23 { return Ok(CborUndefined) }
+    if h.info == 24 {
+      if h.arg < 32 { return cb_fail("a simple value written in two bytes", at: h.at) }
+      return Ok(CborSimple(n: h.arg))
+    }
+    if h.info == 25 { return Ok(CborFloat(x: cb_wide(h.arg, exp_bits: 5, mant_bits: 10))) }
+    if h.info == 26 { return Ok(CborFloat(x: cb_wide(h.arg, exp_bits: 8, mant_bits: 23))) }
+    if h.info == 27 { return Ok(CborFloat(x: Float64.from_bits(h.arg))) }
+    cb_fail("a break outside an item of indefinite length", at: h.at)
+  }
+}
+
+// The double of the bits of a half or single float.
+fn cb_wide(bits: Int, exp_bits: Int, mant_bits: Int) -> Float64 {
+  let sign = bits.shift_right(exp_bits + mant_bits).shift_left(63)
+  let exponent = bits.shift_right(mant_bits).bit_and(1.shift_left(exp_bits) - 1)
+  let mantissa = bits.bit_and(1.shift_left(mant_bits) - 1)
+  let bias = 1.shift_left(exp_bits - 1) - 1
+  let widen = 52 - mant_bits
+  if exponent == 1.shift_left(exp_bits) - 1 {
+    return Float64.from_bits(sign.bit_or(9218868437227405312).bit_or(mantissa.shift_left(widen)))
+  }
+  if exponent == 0 {
+    // A subnormal is `mantissa * 2^(1 - bias - mant_bits)`, which a double holds exactly.
+    let unit = Float64.from_bits((1023 + 1 - bias - mant_bits).shift_left(52))
+    let size = mantissa.to_float() * unit
+    return if sign == 0 { size } else { -size }
+  }
+  Float64.from_bits(
+    sign.bit_or((exponent - bias + 1023).shift_left(52)).bit_or(mantissa.shift_left(widen)),
+  )
+}
+
+// ---- the interface ----
+
+impl Cbor {
+  // The preferred serialization (RFC 8949 section 4.1): lengths and floats as short as they can
+  // be. With `deterministic`, map entries are sorted too, so equal values give equal bytes
+  // (section 4.2.1). Panics on a `CborSimple` outside its two ranges.
+  pub fn encode(self, deterministic: Bool = false) -> Bytes {
+    var out = Bytes.empty()
+    cb_write(inout out, value: self, deterministic: deterministic)
+    out
+  }
+
+  // The one item that `data` is.
+  pub fn decode(data: Bytes, limits: CborLimits = CborLimits()) -> Result[Cbor, CborError] {
+    var r = CbReader(data: data, at: 0, items: 0, limits: limits)
+    let value = r.item(0)?
+    if r.at < data.len() { return cb_fail("bytes after the item", at: r.at) }
+    Ok(value)
+  }
+
+  // Every item of a CBOR sequence (RFC 8742); `max_items` is for all of them.
+  pub fn decode_sequence(data: Bytes, limits: CborLimits = CborLimits()) -> Result[List[Cbor], CborError] {
+    var r = CbReader(data: data, at: 0, items: 0, limits: limits)
+    var out: List[Cbor] = []
+    while r.at < data.len() {
+      out.push(r.item(0)?)
+    }
+    Ok(out)
+  }
+
+  // The value under a text key of a map.
+  pub fn get(self, key: String) -> Option[Cbor] {
+    match self {
+      CborMap(entries: entries) => {
+        for e in entries {
+          match e.0 {
+            CborText(s: s) => if s == key { return Some(e.1) }
+            _ => ()
+          }
+        }
+        None
+      }
+      _ => None
+    }
+  }
+
+  pub fn as_int(self) -> Option[Int] = match self {
+    CborInt(n: n) => Some(n)
+    _ => None
+  }
+
+  pub fn as_text(self) -> Option[String] = match self {
+    CborText(s: s) => Some(s)
+    _ => None
+  }
+
+  pub fn as_bytes(self) -> Option[Bytes] = match self {
+    CborBytes(data: b) => Some(b)
+    _ => None
+  }
+
+  pub fn as_list(self) -> Option[List[Cbor]] = match self {
+    CborArray(items: items) => Some(items)
+    _ => None
+  }
+
+  pub fn as_float(self) -> Option[Float64] = match self {
+    CborFloat(x: x) => Some(x)
+    _ => None
+  }
+
+  pub fn as_bool(self) -> Option[Bool] = match self {
+    CborBool(b: b) => Some(b)
+    _ => None
+  }
+
+  // Every JSON value has a CBOR one.
+  pub fn from_json(value: Json) -> Cbor {
+    match value {
+      JsonNull => CborNull
+      JsonBool(b: b) => CborBool(b: b)
+      JsonInt(n: n) => CborInt(n: n)
+      JsonNum(n: x) => CborFloat(x: x)
+      JsonStr(s: s) => CborText(s: s)
+      JsonArr(items: items) => CborArray(items: items.map(fn(i) => Cbor.from_json(i)))
+      JsonObj(fields: fields) => CborMap(
+        entries: fields.map(fn(f) => (CborText(s: f.0), Cbor.from_json(f.1))),
+      )
+    }
+  }
+
+  // As JSON (RFC 8949 section 6.1): byte strings become base64url, tags are left out and
+  // `undefined` is `null`. `Err` where that would lose more: a key that is not text, a bignum,
+  // an integer past `Int`, another simple value, a float that is not finite.
+  pub fn to_json(self) -> Result[Json, String] {
+    match self {
+      CborInt(n: n) => Ok(JsonInt(n: n))
+      CborHuge(..) => Err("an integer past the range of Int")
+      CborBytes(data: data) => Ok(JsonStr(s: Base64Url.encode_nopad(data)))
+      CborText(s: s) => Ok(JsonStr(s: s))
+      CborArray(items: items) => {
+        var out: List[Json] = []
+        for i in items {
+          out.push(i.to_json()?)
+        }
+        Ok(JsonArr(items: out))
+      }
+      CborMap(entries: entries) => {
+        var out: List[(String, Json)] = []
+        for e in entries {
+          match e.0 {
+            CborText(s: key) => out.push((key, e.1.to_json()?))
+            _ => return Err("a map key that is not text")
+          }
+        }
+        Ok(JsonObj(fields: out))
+      }
+      CborTag(tag: tag, item: item) => if tag == 2 or tag == 3 {
+        Err("a bignum")
+      } else {
+        item.to_json()
+      }
+      CborBool(b: b) => Ok(JsonBool(b: b))
+      CborNull => Ok(JsonNull)
+      CborUndefined => Ok(JsonNull)
+      CborSimple(n: _) => Err("a simple value")
+      CborFloat(x: x) => if x.is_nan() or x - x != 0.0 {
+        Err("a float that is not finite")
+      } else {
+        Ok(JsonNum(n: x))
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+module values
+
+import cbor.codec.{Cbor}
+import std.encoding.{Hex}
+
+pub record Vector {
+  pub diagnostic: String
+  pub hex: String
+  pub value: Cbor
+  // Whether the encoding is the one this encoder writes.
+  pub preferred: Bool
+}
+
+pub fn raw(hex: String) -> Bytes = Hex.decode(hex).or(Bytes.empty())
+
+pub fn number(text: String) -> Float64 = Float64.parse(text).or(0.0)
+
+pub fn inf() -> Float64 = 1.0 / 0.0

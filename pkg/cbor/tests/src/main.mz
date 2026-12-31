@@ -1,0 +1,244 @@
+// The tests of pkg/cbor.
+//
+//   mizan pkg lock pkg/cbor/tests && mizan run pkg/cbor/tests
+module main
+
+import check.{Checks}
+import values.{raw, inf, Vector}
+import vectors.{vectors}
+import cbor.codec.{Cbor, CborError, CborLimits}
+import std.encoding.{Hex}
+import std.json.{Json}
+import std.rand.{Rng}
+
+fn appendix_a(inout t: Checks) {
+  let all = vectors()
+  t.eq(all.len(), want: 81, what: "vectors")
+  for v in all {
+    match Cbor.decode(raw(v.hex)) {
+      Ok(got) => {
+        if v.diagnostic == "NaN" {
+          t.that(got.as_float().map(fn(x) => x.is_nan()).or(false), what: "${v.hex} is NaN")
+        } else {
+          t.eq(got, want: v.value, what: "${v.hex} decodes to ${v.diagnostic}")
+        }
+        if v.preferred {
+          t.eq(Hex.encode(got.encode()), want: v.hex, what: "${v.diagnostic} encodes")
+        }
+      }
+      Err(e) => t.that(false, what: "${v.hex} ${e.message} at ${e.offset}")
+    }
+  }
+}
+
+fn refused(hex: String, limits: CborLimits = CborLimits()) -> String = match Cbor.decode(
+  raw(hex),
+  limits: limits,
+) {
+  Ok(v) => "accepted ${v}"
+  Err(e) => "${e.offset} ${e.message}"
+}
+
+fn malformed(inout t: Checks) {
+  // The examples of RFC 8949 appendix F, and the rest of the rules.
+  for c in [
+    ("", "0 the input ends before an item"),
+    ("18", "1 the input ends inside an item"),
+    ("1900", "1 the input ends inside an item"),
+    ("41", "1 the input ends inside an item"),
+    ("5affffffff00", "5 the input ends inside an item"),
+    ("5bffffffffffffffff", "9 the input ends inside an item"),
+    ("7bffffffffffffffff", "9 the input ends inside an item"),
+    ("81", "1 the input ends before an item"),
+    ("9bffffffffffffffff", "9 the input ends before an item"),
+    ("bbffffffffffffffff", "9 the input ends before an item"),
+    ("a20102", "3 the input ends before an item"),
+    ("c0", "1 the input ends before an item"),
+    ("9f8101", "3 the input ends before an item"),
+    ("1c", "0 a reserved first byte"),
+    ("fd", "0 a reserved first byte"),
+    ("1f", "0 an indefinite length where there is none"),
+    ("3f", "0 an indefinite length where there is none"),
+    ("df", "0 an indefinite length where there is none"),
+    ("ff", "0 a break outside an item of indefinite length"),
+    ("81ff", "1 a break outside an item of indefinite length"),
+    ("a1ff", "1 a break outside an item of indefinite length"),
+    ("bf01ff", "2 a break outside an item of indefinite length"),
+    ("5f00ff", "1 a piece of another kind in a string"),
+    ("5f6100ff", "1 a piece of another kind in a string"),
+    ("7f4100ff", "1 a piece of another kind in a string"),
+    ("5f5f4100ffff", "1 a piece of another kind in a string"),
+    ("f814", "0 a simple value written in two bytes"),
+    ("f81f", "0 a simple value written in two bytes"),
+    ("0000", "1 bytes after the item"),
+    ("62c328", "0 a text string: invalid UTF-8 at byte offset 0"),
+    ("7f61c361bcff", "1 a text string: invalid UTF-8 at byte offset 0"),
+    ("a2616101616102", "4 the same key twice"),
+    ("a2010203", "4 the input ends before an item"),
+    // The same key written two ways.
+    ("a20100180100", "3 the same key twice"),
+  ] {
+    t.eq(refused(c.0), want: c.1, what: c.0)
+  }
+  t.eq(
+    Cbor.decode(raw("a2616101616102"), limits: CborLimits(duplicate_keys: true)).is_ok(),
+    want: true,
+    what: "duplicates allowed",
+  )
+}
+
+fn limits(inout t: Checks) {
+  let deep = "81".repeat(64) + "00"
+  t.that(Cbor.decode(raw(deep)).is_ok(), what: "64 deep")
+  t.eq(refused("81" + deep), want: "64 nested deeper than 64", what: "65 deep")
+  t.eq(refused("c1".repeat(100) + "00"), want: "64 nested deeper than 64", what: "tags")
+  t.eq(refused("9f".repeat(100000)), want: "64 nested deeper than 64", what: "a flood")
+  let few = CborLimits(max_items: 3)
+  t.that(Cbor.decode(raw("820102"), limits: few).is_ok(), what: "three items")
+  t.eq(refused("83010203", limits: few), want: "3 more than 3 items", what: "four items")
+  t.eq(refused("5f4040404040ff", limits: few), want: "3 more than 3 items", what: "chunks")
+}
+
+fn other(inout t: Checks) {
+  // The order of RFC 8949 section 4.2.1.
+  let keys = [
+    CborInt(n: 100),
+    CborArray(items: [CborInt(n: 100)]),
+    CborText(s: "z"),
+    CborBool(b: false),
+    CborInt(n: -1),
+    CborText(s: "aa"),
+    CborArray(items: [CborInt(n: -1)]),
+    CborInt(n: 10),
+  ]
+  let map = CborMap(entries: keys.map(fn(k) => (k, CborNull)))
+  t.eq(
+    Hex.encode(map.encode(deterministic: true)),
+    want: "a80af61864f620f6617af6626161f6811864f68120f6f4f6",
+    what: "deterministic order",
+  )
+  t.eq(
+    Cbor.decode(map.encode()).map(fn(m) => m == map).or(false),
+    want: true,
+    what: "the order of a map is kept",
+  )
+  t.eq(Hex.encode(CborSimple(n: 32).encode()), want: "f820", what: "simple in two bytes")
+  let seq = Cbor.decode_sequence(raw("01820203f6"))
+  t.eq(seq.map(fn(s) => s.len()).or(0), want: 3, what: "a sequence")
+  t.eq(Cbor.decode_sequence(raw("")).map(fn(s) => s.len()).or(1), want: 0, what: "an empty one")
+  t.that(Cbor.decode_sequence(raw("0182")).is_err(), what: "a cut one")
+  let doc = "{\"a\":[1,-2,2.5,true,null,\"é\"],\"b\":{}}"
+  let j = Json.parse(doc).or(JsonNull)
+  let back = Cbor.decode(Cbor.from_json(j).encode()).map(fn(c) => c.to_json())
+  t.eq(
+    back.map(fn(r) => r.map(fn(x) => x.stringify()).or("?")).or("?"),
+    want: doc,
+    what: "JSON and back",
+  )
+  t.eq(
+    CborTag(tag: 1, item: CborBytes(data: raw("fbff"))).to_json().map(fn(x) => x.stringify()).or(
+      "?",
+    ),
+    want: "\"-_8\"",
+    what: "bytes in JSON",
+  )
+  for bad in [
+    CborMap(entries: [(CborInt(n: 1), CborNull)]),
+    CborHuge(negative: false, argument: 18446744073709551615),
+    CborFloat(x: inf()),
+    CborSimple(n: 1),
+    CborTag(tag: 2, item: CborBytes(data: raw("01"))),
+    CborArray(items: [CborSimple(n: 1)]),
+  ] {
+    t.that(bad.to_json().is_err(), what: "not JSON: ${bad}")
+  }
+  let m = Cbor.decode(raw("a26161016162f5")).or(CborNull)
+  t.eq(m.get("a").and_then(fn(v) => v.as_int()).or(0), want: 1, what: "get")
+  t.eq(m.get("b").and_then(fn(v) => v.as_bool()).or(false), want: true, what: "get a bool")
+  t.that(m.get("c").is_none(), what: "no such key")
+}
+
+// Every half float, and random doubles and singles, come back with the same bits.
+fn floats(inout t: Checks) {
+  var same = 0
+  for h in 0..<65536 {
+    var data = Bytes.from_list([249, h / 256, h % 256]).or(Bytes.empty())
+    match Cbor.decode(data) {
+      Ok(v) => {
+        let again = v.encode()
+        let nan = v.as_float().map(fn(x) => x.is_nan()).or(false)
+        if again == data or nan and Hex.encode(again) == "f97e00" { same += 1 }
+      }
+      Err(_) => ()
+    }
+  }
+  t.eq(same, want: 65536, what: "half floats")
+  let rng = Rng.seeded(7)
+  var kept = 0
+  var sizes = [0, 0, 0]
+  for i in 0..<6000 {
+    // Doubles with few bits of mantissa and exponents near the edges of the narrow formats.
+    let exponent = if i % 2 == 0 { rng.int_in(1023 - 160, 1023 + 140) } else { rng.int_in(0, 2046) }
+    let width = [0, 1, 9, 10, 11, 22, 23, 24, 52][rng.int_in(0, 8)]
+    let mantissa = if width == 0 {
+      0
+    } else {
+      rng.int_in(0, 1.shift_left(width) - 1).shift_left(52 - width)
+    }
+    let bits = rng.int_in(0, 1).shift_left(63).bit_or(exponent.shift_left(52)).bit_or(mantissa)
+    let data = CborFloat(x: Float64.from_bits(bits)).encode()
+    sizes[if data.len() == 3 { 0 } else if data.len() == 5 { 1 } else { 2 }] += 1
+    let back = Cbor.decode(data).map(fn(v) => v.as_float().map(fn(x) => x.to_bits()))
+    if back == Ok(Some(bits)) { kept += 1 }
+  }
+  t.eq(kept, want: 6000, what: "doubles kept")
+  t.that(sizes[0] > 100 and sizes[1] > 100 and sizes[2] > 100, what: "all three sizes: ${sizes}")
+}
+
+// Damaged and random input: an error or a value, and what is read can be written and read again.
+fn damaged(inout t: Checks) {
+  let rng = Rng.seeded(11)
+  let all = vectors()
+  var read = 0
+  var stable = 0
+  for round in 0..<6000 {
+    var data = raw(all[rng.int_in(0, all.len() - 1)].hex)
+    if round % 3 == 0 {
+      data = Bytes.empty()
+      for _ in 0..<rng.int_in(1, 40) {
+        data.push(rng.int_in(0, 255))
+      }
+    } else {
+      data.append(raw(all[rng.int_in(0, all.len() - 1)].hex))
+      for _ in 0..<rng.int_in(1, 4) {
+        data[rng.int_in(0, data.len() - 1)] = rng.int_in(0, 255)
+      }
+    }
+    match Cbor.decode_sequence(data) {
+      Ok(values) => {
+        for v in values {
+          read += 1
+          let once = v.encode()
+          match Cbor.decode(once) {
+            Ok(again) => if again.encode() == once { stable += 1 }
+            Err(e) => t.that(false, what: "${Hex.encode(once)}: ${e.message}")
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  t.that(read > 500, what: "some damaged input is still CBOR: ${read}")
+  t.eq(stable, want: read, what: "read, written and read")
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  appendix_a(inout t)
+  malformed(inout t)
+  limits(inout t)
+  other(inout t)
+  floats(inout t)
+  damaged(inout t)
+  t.done("cbor")
+}

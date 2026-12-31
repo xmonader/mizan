@@ -1,0 +1,37 @@
+// A sensor reading as CBOR: how small it is next to JSON, and reading it back.
+module main
+
+import cbor.codec.{Cbor}
+import std.encoding.{Hex}
+import std.json.{Json}
+
+fn main(sys: System) {
+  let reading = CborMap(
+    entries: [
+      (CborText(s: "sensor"), CborText(s: "boiler")),
+      (CborText(s: "celsius"), CborFloat(x: 71.5)),
+      (CborText(s: "raw"), CborBytes(data: Bytes.from_text("raw"))),
+      // Tag 1: seconds since 1970.
+      (CborText(s: "at"), CborTag(tag: 1, item: CborInt(n: 1767225600))),
+    ],
+  )
+  let wire = reading.encode()
+  sys.out.print_line("CBOR, ${wire.len()} bytes: ${Hex.encode(wire)}")
+  match Cbor.decode(wire) {
+    Ok(value) => {
+      match value.to_json() {
+        Ok(json) => sys.out.print_line(
+          "JSON, ${json.stringify().len()} characters: ${json.stringify()}",
+        )
+        Err(e) => sys.out.print_line("not JSON: ${e}")
+      }
+      let celsius = value.get("celsius").and_then(fn(v) => v.as_float()).or(0.0)
+      sys.out.print_line("celsius ${celsius}")
+    }
+    Err(e) => sys.out.print_line("byte ${e.offset}: ${e.message}")
+  }
+  match Cbor.decode(wire.take(20)) {
+    Ok(_) => ()
+    Err(e) => sys.out.print_line("cut short: byte ${e.offset}: ${e.message}")
+  }
+}

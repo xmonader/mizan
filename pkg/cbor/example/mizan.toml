@@ -1,0 +1,9 @@
+[package]
+name = "cbor_example"
+version = "0.1.0"
+
+[dependencies]
+cbor = { path = ".." }
+
+[capabilities]
+uses = ["System", "Out"]
