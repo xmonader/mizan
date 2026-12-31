@@ -3,17 +3,17 @@
 // Unix permissions, messages of the system and `ln -s`:
 // only: unix
 // expect-output: fake: create Ok(()) false Ok(()) false Err("exists") Err("not found")
-// expect-output: fake: remove_dir Err("Directory not empty (os error 39)") Ok(()) Err("not found") Err("Not a directory (os error 20)") true
+// expect-output: fake: remove_dir Err("Directory not empty") Ok(()) Err("not found") Err("Not a directory") true
 // expect-output: fake: mode Ok(420) Ok(()) Ok(384) Ok(()) Ok(448) true
 // expect-output: fake: copy Ok(()) Ok(true) Ok(384) true true Ok(("one", "one"))
 // expect-output: fake: temp true Ok("x") Ok(384) Ok(448) gone true true
-// expect-output: fake: remove_dir_all Ok(()) false Err("not found") Err("Not a directory (os error 20)") root Err("cannot remove the root of the file system")
+// expect-output: fake: remove_dir_all Ok(()) false Err("not found") Err("Not a directory") root Err("cannot remove the root of the file system")
 // expect-output: disk: create Ok(()) false Ok(()) false Err("exists") Err("not found")
-// expect-output: disk: remove_dir Err("Directory not empty (os error 39)") Ok(()) Err("not found") Err("Not a directory (os error 20)") true
+// expect-output: disk: remove_dir Err("Directory not empty") Ok(()) Err("not found") Err("Not a directory") true
 // expect-output: disk: mode Ok(true) Ok(()) Ok(384) Ok(()) Ok(448) true
 // expect-output: disk: copy Ok(()) Ok(true) Ok(384) true true Ok(("one", "one"))
 // expect-output: disk: temp true Ok("x") Ok(384) Ok(448) gone true true
-// expect-output: disk: remove_dir_all Ok(()) false Err("not found") Err("Not a directory (os error 20)") root Err("cannot remove the root of the file system")
+// expect-output: disk: remove_dir_all Ok(()) false Err("not found") Err("Not a directory") root Err("cannot remove the root of the file system")
 // expect-output: links: Err("path escapes the root") Ok(()) false Ok("kept") Ok(()) false Ok("kept")
 import std.file.{File, TempDir, TempFile}
 import std.fs.{Fs, Path, FsError}
@@ -29,7 +29,8 @@ fn why[T](r: Result[T, FsError]) -> Result[T, String] = r.map_err(
     FsExists(..) => "exists"
     FsDenied(..) => "denied"
     FsEscapes(..) => "path escapes the root"
-    FsOther(path: _, message: m) => m
+    // The number of an error differs between systems.
+    FsOther(path: _, message: m) => m.split(" (os error")[0]
   },
 )
 
