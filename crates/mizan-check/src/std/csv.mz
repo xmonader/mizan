@@ -213,26 +213,49 @@ fn cv_delim(d: String) -> Bytes = Bytes.from_text(d)
 // One field, quoted only when it needs it: it holds the delimiter, a quote or a line break, starts
 // with a byte order mark (which is dropped at the start of a text), or is the only field of its row
 // and empty (so that a row of one empty field is not an empty line).
-fn cv_field(s: String, delim: String, lone: Bool) -> String {
-  if s.is_empty() { return if lone { "\"\"" } else { "" } }
-  let marked = s.starts_with(65279.to_char())
-  if marked or s.contains("\"") or s.contains("\n") or s.contains("\r") or s.contains(delim) {
-    "\"" + s.replace("\"", "\"\"") + "\""
-  } else {
-    s
+fn cv_field(s: String, delim: Bytes, lone: Bool, inout out: Bytes) {
+  let bytes = Bytes.from_text(s)
+  let n = bytes.len()
+  let first = delim[0]
+  var quote = n == 0 and lone or bytes.starts_with(Bytes.from_text("\u{feff}"))
+  var i = 0
+  while not quote and i < n {
+    let c = bytes[i]
+    quote = c == 34 or c == 10 or c == 13 or c == first and cv_delim_at(bytes, i: i, delim: delim)
+    i += 1
   }
+  if not quote {
+    out.append(bytes)
+    return
+  }
+  // What was written before byte `from`; each quote is written twice.
+  var from = 0
+  out.push(34)
+  for k in 0..<n {
+    if bytes[k] == 34 {
+      out.append_slice(bytes, from, k + 1)
+      from = k
+    }
+  }
+  out.append_slice(bytes, from, n)
+  out.push(34)
 }
 
 fn cv_write(rows: List[List[String]], delim: String) -> String {
-  var parts: List[String] = []
+  let d = Bytes.from_text(delim)
+  var out = Bytes.empty()
   for row in rows {
-    var cells: List[String] = []
+    let lone = row.len() == 1
+    var first = true
     for f in row {
-      cells.push(cv_field(f, delim: delim, lone: row.len() == 1))
+      if not first { out.append(d) }
+      first = false
+      cv_field(f, delim: d, lone: lone, out: inout out)
     }
-    parts.push(cells.join(delim) + "\r\n")
+    out.push(13)
+    out.push(10)
   }
-  parts.join("")
+  out.slice_text(0, out.len())
 }
 
 impl Csv {

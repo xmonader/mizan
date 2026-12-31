@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.csv` writes nearly twice as fast.
 - Fixed: in `std.regex` a repeated part that prefers to match nothing, such as `(a*?)+`, no longer
   lets a longer way win.
 - `Bytes.slice_text` and `Bytes.append_text`.
