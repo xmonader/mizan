@@ -184,6 +184,7 @@ fn main(sys: System) {
 
 const SIBLING: &str = r#"
 import std.file.{File}
+import std.fs.{FsError}
 
 fn wait(sink f: File) {
   let _ = f.lock(60.seconds)
