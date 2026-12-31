@@ -1,0 +1,940 @@
+// JPEG (ITU T.81): baseline and progressive decoding, Huffman coded, 8 bits. The inverse
+// transform, the upsampling and the colour conversion are those of libjpeg (its defaults), so
+// that the pixels are the ones most other programs show.
+module jpeg
+
+import picture.{Image, ImageError, Decoded, bad, check_size, default_max_pixels}
+import jpeg_encode.{JpegOptions, write_jpeg, zigzag}
+import exif.{orientation}
+
+// `Jpeg.decode(data)`, `Jpeg.encode(image, options)`.
+pub record Jpeg {}
+
+pub fn is_jpeg(data: Bytes) -> Bool = data.len() >= 3 and data[0] == 0xff and data[1] == 0xd8 and data[2] == 0xff
+
+// The most scans of a progressive file that are obeyed: each costs a pass over the picture.
+fn max_scans() -> Int = 100
+
+// A Huffman code: `fast` gives `length * 256 + value` for the next 9 bits, 0 for longer codes.
+record Table {
+  fast: List[Int]
+  // Per length: one more than the largest code, and what to add to a code to find its value.
+  limit: List[Int]
+  offset: List[Int]
+  values: Bytes
+}
+
+fn no_table() -> Table = Table(fast: [], limit: [], offset: [], values: Bytes.empty())
+
+fn table(counts: Bytes, values: Bytes) -> Result[Table, ImageError] {
+  var fast: List[Int] = []
+  for i in 0..<512 {
+    fast.push(0)
+  }
+  var limit = [0]
+  var offset = [0]
+  var code = 0
+  var at = 0
+  for length in 1..<17 {
+    let n = counts[length - 1]
+    if code + n > 1.shift_left(length) { return Err(bad("a Huffman table has too many codes")) }
+    offset.push(at - code)
+    if length <= 9 {
+      for k in 0..<n {
+        let start = (code + k).shift_left(9 - length)
+        for i in start..<start + 1.shift_left(9 - length) {
+          fast[i] = length * 256 + values[at + k]
+        }
+      }
+    }
+    code += n
+    at += n
+    limit.push(code)
+    code *= 2
+  }
+  Ok(Table(fast: fast, limit: limit, offset: offset, values: values))
+}
+
+// The entropy coded bits, most significant first. A marker ends them: zeros follow.
+record Bits {
+  data: Bytes
+  at: Int
+  acc: Int
+  have: Int
+  marker: Bool
+  // Set when the file ends where more was needed.
+  short: Bool
+}
+
+impl Bits {
+  fn fill(inout self) -> Unit {
+    while self.have <= 40 {
+      var b = 0
+      if not self.marker {
+        if self.at >= self.data.len() {
+          self.short = true
+          self.marker = true
+        } else {
+          b = self.data[self.at]
+          if b != 0xff {
+            self.at += 1
+          } else if self.at + 1 < self.data.len() and self.data[self.at + 1] == 0 {
+            self.at += 2
+          } else {
+            self.marker = true
+            b = 0
+          }
+        }
+      }
+      self.acc = (self.acc.shift_left(8) + b).bit_and(0xffffffffffff)
+      self.have += 8
+    }
+  }
+
+  fn take(inout self, n: Int) -> Int {
+    if n == 0 { return 0 }
+    if self.have < n { self.fill() }
+    self.have -= n
+    self.acc.shift_right(self.have).bit_and(1.shift_left(n) - 1)
+  }
+
+  fn decode(inout self, t: Table) -> Result[Int, ImageError] {
+    if self.have < 16 { self.fill() }
+    let found = t.fast[self.acc.shift_right(self.have - 9).bit_and(511)]
+    if found != 0 {
+      self.have -= found / 256
+      return Ok(found.bit_and(255))
+    }
+    for length in 10..<17 {
+      let code = self.acc.shift_right(self.have - length).bit_and(1.shift_left(length) - 1)
+      if code < t.limit[length] {
+        self.have -= length
+        return Ok(t.values[t.offset[length] + code])
+      }
+    }
+    Err(bad("a Huffman code that the table does not have"))
+  }
+
+  // A number of `n` bits, where a first bit of 0 means it is negative.
+  fn number(inout self, n: Int) -> Int {
+    if n == 0 { return 0 }
+    let v = self.take(n)
+    if v < 1.shift_left(n - 1) { v - 1.shift_left(n) + 1 } else { v }
+  }
+
+  // Step over the restart marker, dropping the bits before it.
+  fn restart(inout self) -> Unit {
+    self.acc = 0
+    self.have = 0
+    self.marker = false
+    while self.at + 1 < self.data.len() {
+      if self.data[self.at] == 0xff {
+        let next = self.data[self.at + 1]
+        if next >= 0xd0 and next <= 0xd7 {
+          self.at += 2
+          return
+        }
+        if next != 0xff and next != 0 {
+          self.marker = true
+          return
+        }
+      }
+      self.at += 1
+    }
+  }
+}
+
+// One colour component.
+record Plane {
+  id: Int
+  // Sampling factors.
+  h: Int
+  v: Int
+  quant_id: Int
+  // The samples it has, and the blocks of the whole MCUs that are coded.
+  width: Int
+  height: Int
+  across: Int
+  down: Int
+  // The coefficients, 64 to a block, two bytes each.
+  coefficients: Bytes
+  quant: List[Int]
+}
+
+fn read(c: Bytes, i: Int) -> Int {
+  let v = c[2 * i] + 256 * c[2 * i + 1]
+  if v >= 32768 { v - 65536 } else { v }
+}
+
+// Values that no real picture reaches are cut off.
+fn write(inout c: Bytes, i: Int, v: Int) -> Unit {
+  let w = v.clamp(-32768, 32767).bit_and(65535)
+  c[2 * i] = w.bit_and(255)
+  c[2 * i + 1] = w / 256
+}
+
+record Scan {
+  // Indices into the planes, and their tables.
+  planes: List[Int]
+  dc: List[Table]
+  ac: List[Table]
+  // The coefficients it gives, and the bits of them.
+  from: Int
+  to: Int
+  high: Int
+  low: Int
+}
+
+record Decoder {
+  bits: Bits
+  planes: List[Plane]
+  progressive: Bool
+  restart: Int
+  // Blocks still to come that have nothing more (progressive).
+  eob: Int
+  zigzag: List[Int]
+}
+
+impl Decoder {
+  fn sequential(inout self, scan: Scan, s: Int, block: Int, inout last: List[Int]) -> Result[Unit, ImageError] {
+    let p = scan.planes[s]
+    let size = self.bits.decode(scan.dc[s])?
+    if size > 16 { return Err(bad("a DC value of more than 16 bits")) }
+    last[s] = (last[s] + self.bits.number(size)).clamp(-32768, 32767)
+    write(inout self.planes[p].coefficients, i: block, v: last[s])
+    var k = 1
+    while k < 64 {
+      let symbol = self.bits.decode(scan.ac[s])?
+      let run = symbol / 16
+      let bits = symbol.bit_and(15)
+      if bits == 0 {
+        if run != 15 { break }
+        k += 16
+        continue
+      }
+      k += run
+      if k > 63 { return Err(bad("coefficients past the end of a block")) }
+      let v = self.bits.number(bits)
+      write(inout self.planes[p].coefficients, i: block + self.zigzag[k], v: v)
+      k += 1
+    }
+    Ok(())
+  }
+
+  fn dc(inout self, scan: Scan, s: Int, block: Int, inout last: List[Int]) -> Result[Unit, ImageError] {
+    let p = scan.planes[s]
+    if scan.high == 0 {
+      let size = self.bits.decode(scan.dc[s])?
+      if size > 16 { return Err(bad("a DC value of more than 16 bits")) }
+      last[s] = (last[s] + self.bits.number(size)).clamp(-32768, 32767)
+      write(inout self.planes[p].coefficients, i: block, v: last[s] * 1.shift_left(scan.low))
+    } else if self.bits.take(1) == 1 {
+      let old = read(self.planes[p].coefficients, i: block)
+      write(inout self.planes[p].coefficients, i: block, v: old + 1.shift_left(scan.low))
+    }
+    Ok(())
+  }
+
+  fn ac_first(inout self, scan: Scan, block: Int) -> Result[Unit, ImageError] {
+    if self.eob > 0 {
+      self.eob -= 1
+      return Ok(())
+    }
+    let p = scan.planes[0]
+    var k = scan.from
+    while k <= scan.to {
+      let symbol = self.bits.decode(scan.ac[0])?
+      let run = symbol / 16
+      let bits = symbol.bit_and(15)
+      if bits == 0 {
+        if run < 15 {
+          // This block and as many more as said have nothing more.
+          self.eob = 1.shift_left(run) + self.bits.take(run) - 1
+          break
+        }
+        k += 16
+        continue
+      }
+      k += run
+      if k > 63 { return Err(bad("coefficients past the end of a block")) }
+      let v = self.bits.number(bits) * 1.shift_left(scan.low)
+      write(inout self.planes[p].coefficients, i: block + self.zigzag[k], v: v)
+      k += 1
+    }
+    Ok(())
+  }
+
+  // One more bit for a coefficient that is not zero.
+  fn refine(inout self, p: Int, i: Int, bit: Int) -> Unit {
+    let v = read(self.planes[p].coefficients, i: i)
+    if self.bits.take(1) == 1 and v.abs().bit_and(bit) == 0 {
+      write(inout self.planes[p].coefficients, i: i, v: if v > 0 { v + bit } else { v - bit })
+    }
+  }
+
+  fn ac_refine(inout self, scan: Scan, block: Int) -> Result[Unit, ImageError] {
+    let p = scan.planes[0]
+    let bit = 1.shift_left(scan.low)
+    var k = scan.from
+    if self.eob == 0 {
+      while k <= scan.to {
+        let symbol = self.bits.decode(scan.ac[0])?
+        var run = symbol / 16
+        let bits = symbol.bit_and(15)
+        var value = 0
+        if bits != 0 {
+          if bits != 1 { return Err(bad("a refinement of more than one bit")) }
+          value = if self.bits.take(1) == 1 { bit } else { -bit }
+        } else if run < 15 {
+          self.eob = 1.shift_left(run) + self.bits.take(run)
+          break
+        }
+        // Pass `run` zeros, refining what is not zero on the way.
+        while k <= scan.to {
+          let i = block + self.zigzag[k]
+          if read(self.planes[p].coefficients, i: i) != 0 {
+            self.refine(p, i: i, bit: bit)
+          } else {
+            if run == 0 { break }
+            run -= 1
+          }
+          k += 1
+        }
+        if value != 0 and k <= scan.to {
+          write(inout self.planes[p].coefficients, i: block + self.zigzag[k], v: value)
+        }
+        k += 1
+      }
+    }
+    if self.eob > 0 {
+      while k <= scan.to {
+        let i = block + self.zigzag[k]
+        if read(self.planes[p].coefficients, i: i) != 0 { self.refine(p, i: i, bit: bit) }
+        k += 1
+      }
+      self.eob -= 1
+    }
+    Ok(())
+  }
+
+  fn block(inout self, scan: Scan, s: Int, bx: Int, by: Int, inout last: List[Int]) -> Result[Unit, ImageError] {
+    let block = (by * self.planes[scan.planes[s]].across + bx) * 64
+    if not self.progressive {
+      self.sequential(scan, s: s, block: block, last: inout last)?
+    } else if scan.from == 0 {
+      self.dc(scan, s: s, block: block, last: inout last)?
+    } else if scan.high == 0 {
+      self.ac_first(scan, block: block)?
+    } else {
+      self.ac_refine(scan, block: block)?
+    }
+    Ok(())
+  }
+
+  fn run(inout self, scan: Scan, mcus_across: Int, mcus_down: Int) -> Result[Unit, ImageError] {
+    var last = [0, 0, 0, 0]
+    self.eob = 0
+    // A scan of one component goes over its own blocks, not over whole MCUs.
+    let alone = scan.planes.len() == 1
+    let first = self.planes[scan.planes[0]]
+    let across = if alone { (first.width + 7) / 8 } else { mcus_across }
+    let down = if alone { (first.height + 7) / 8 } else { mcus_down }
+    var until_restart = self.restart
+    for my in 0..<down {
+      for mx in 0..<across {
+        if self.restart > 0 {
+          if until_restart == 0 {
+            self.bits.restart()
+            last = [0, 0, 0, 0]
+            self.eob = 0
+            until_restart = self.restart
+          }
+          until_restart -= 1
+        }
+        if alone {
+          self.block(scan, s: 0, bx: mx, by: my, last: inout last)?
+          continue
+        }
+        for s in 0..<scan.planes.len() {
+          let p = scan.planes[s]
+          let h = self.planes[p].h
+          let v = self.planes[p].v
+          for j in 0..<v {
+            for i in 0..<h {
+              self.block(scan, s: s, bx: mx * h + i, by: my * v + j, last: inout last)?
+            }
+          }
+        }
+      }
+      if self.bits.short { return Err(bad("the file ends inside the picture")) }
+    }
+    Ok(())
+  }
+}
+
+// `x / 2^n`, rounded to the nearest, for negative numbers too.
+fn descale(x: Int, n: Int) -> Int = (x + 1.shift_left(n - 1) + 1.shift_left(40)).shift_right(n) - 1.shift_left(
+  40 - n,
+)
+
+fn sample_of(x: Int) -> Int = (x + 128).clamp(0, 255)
+
+// libjpeg's accurate integer inverse DCT (jidctint.c) of the block at `from`, into `out`.
+fn inverse(
+  coefficients: Bytes,
+  from: Int,
+  quant: List[Int],
+  inout work: List[Int],
+  inout out: Bytes,
+  at: Int,
+  stride: Int,
+) -> Unit {
+  // Columns, then rows.
+  for pass in 0..<2 {
+    for line in 0..<8 {
+      var x0 = 0
+      var x1 = 0
+      var x2 = 0
+      var x3 = 0
+      var x4 = 0
+      var x5 = 0
+      var x6 = 0
+      var x7 = 0
+      if pass == 0 {
+        x0 = read(coefficients, i: from + line) * quant[line]
+        x1 = read(coefficients, i: from + line + 8) * quant[line + 8]
+        x2 = read(coefficients, i: from + line + 16) * quant[line + 16]
+        x3 = read(coefficients, i: from + line + 24) * quant[line + 24]
+        x4 = read(coefficients, i: from + line + 32) * quant[line + 32]
+        x5 = read(coefficients, i: from + line + 40) * quant[line + 40]
+        x6 = read(coefficients, i: from + line + 48) * quant[line + 48]
+        x7 = read(coefficients, i: from + line + 56) * quant[line + 56]
+      } else {
+        let row = 8 * line
+        x0 = work[row]
+        x1 = work[row + 1]
+        x2 = work[row + 2]
+        x3 = work[row + 3]
+        x4 = work[row + 4]
+        x5 = work[row + 5]
+        x6 = work[row + 6]
+        x7 = work[row + 7]
+      }
+      // The even part.
+      let z1 = (x2 + x6) * 4433
+      let e2 = z1 - x6 * 15137
+      let e3 = z1 + x2 * 6270
+      let e0 = (x0 + x4) * 8192
+      let e1 = (x0 - x4) * 8192
+      let t10 = e0 + e3
+      let t13 = e0 - e3
+      let t11 = e1 + e2
+      let t12 = e1 - e2
+      // The odd part.
+      let a = x7 + x1
+      let b = x5 + x3
+      let c = x7 + x3
+      let d = x5 + x1
+      let z5 = (c + d) * 9633
+      let za = -a * 7373
+      let zb = -b * 20995
+      let zc = -c * 16069 + z5
+      let zd = -d * 3196 + z5
+      let o0 = x7 * 2446 + za + zc
+      let o1 = x5 * 16819 + zb + zd
+      let o2 = x3 * 25172 + zb + zc
+      let o3 = x1 * 12299 + za + zd
+      let shift = if pass == 0 { 11 } else { 18 }
+      let y0 = descale(t10 + o3, n: shift)
+      let y7 = descale(t10 - o3, n: shift)
+      let y1 = descale(t11 + o2, n: shift)
+      let y6 = descale(t11 - o2, n: shift)
+      let y2 = descale(t12 + o1, n: shift)
+      let y5 = descale(t12 - o1, n: shift)
+      let y3 = descale(t13 + o0, n: shift)
+      let y4 = descale(t13 - o0, n: shift)
+      if pass == 0 {
+        work[line] = y0
+        work[line + 8] = y1
+        work[line + 16] = y2
+        work[line + 24] = y3
+        work[line + 32] = y4
+        work[line + 40] = y5
+        work[line + 48] = y6
+        work[line + 56] = y7
+      } else {
+        let row = at + line * stride
+        out[row] = sample_of(y0)
+        out[row + 1] = sample_of(y1)
+        out[row + 2] = sample_of(y2)
+        out[row + 3] = sample_of(y3)
+        out[row + 4] = sample_of(y4)
+        out[row + 5] = sample_of(y5)
+        out[row + 6] = sample_of(y6)
+        out[row + 7] = sample_of(y7)
+      }
+    }
+  }
+}
+
+// The samples of a plane, `across * 8` to a row.
+fn samples(plane: Plane) -> Bytes {
+  let stride = plane.across * 8
+  var out = Bytes.zeros(stride * plane.down * 8)
+  var work: List[Int] = []
+  for i in 0..<64 {
+    work.push(0)
+  }
+  for by in 0..<(plane.height + 7) / 8 {
+    for bx in 0..<(plane.width + 7) / 8 {
+      inverse(
+        plane.coefficients,
+        from: (by * plane.across + bx) * 64,
+        quant: plane.quant,
+        work: inout work,
+        out: inout out,
+        at: by * 8 * stride + bx * 8,
+        stride: stride,
+      )
+    }
+  }
+  out
+}
+
+// Row `y` of the picture from the samples of a plane, `width` long. `fx` and `fy` are how many
+// pixels one of its samples spans.
+fn upsampled(plane: Plane, data: Bytes, y: Int, width: Int, fx: Int, fy: Int) -> Bytes {
+  let stride = plane.across * 8
+  let n = plane.width
+  let row = y / fy * stride
+  var out = Bytes.empty()
+  // Between samples the colours are taken in proportion, when there are enough of them.
+  let smooth = fx <= 2 and fy <= 2 and (fx == 1 or n > 2)
+  if not smooth or fx == 1 and fy == 1 {
+    if fx == 1 {
+      out.append_slice(data, row, row + width)
+    } else {
+      for x in 0..<width {
+        out.push(data[row + x / fx])
+      }
+    }
+    return out
+  }
+  // The other row that is near: above for the upper pixel row of a sample, below for the lower.
+  let lower = fy == 2 and y % 2 == 1
+  var other = row
+  if fy == 2 {
+    let k = if lower { (y / 2 + 1).min(plane.height - 1) } else { (y / 2 - 1).max(0) }
+    other = k * stride
+  }
+  if fx == 1 {
+    let round = if lower { 2 } else { 1 }
+    for x in 0..<width {
+      out.push((3 * data[row + x] + data[other + x] + round) / 4)
+    }
+    return out
+  }
+  // Across by two: each sample, three parts of it and one of its neighbour.
+  var column: List[Int] = []
+  for i in 0..<n {
+    column.push(if fy == 2 { 3 * data[row + i] + data[other + i] } else { data[row + i] })
+  }
+  let weight = if fy == 2 { 4 } else { 1 }
+  let low = if fy == 2 { 8 } else { 1 }
+  let high = if fy == 2 { 7 } else { 2 }
+  for x in 0..<width {
+    let i = x / 2
+    let neighbour = if x % 2 == 0 { (i - 1).max(0) } else { (i + 1).min(n - 1) }
+    if fy == 1 and (x == 0 or x == 2 * n - 1) {
+      out.push(column[i])
+    } else {
+      let round = if x % 2 == 0 { low } else { high }
+      out.push((3 * column[i] + column[neighbour] + round) / (4 * weight))
+    }
+  }
+  out
+}
+
+// `x / 65536` rounded down, for negative numbers too.
+fn whole(x: Int) -> Int = (x + 1.shift_left(30)).shift_right(16) - 16384
+
+enum Colors {
+  Grey
+  Rgb
+  YCbCr
+  Cmyk
+  Ycck
+}
+
+fn convert(planes: List[Plane], width: Int, height: Int, colors: Colors, adobe: Bool) -> Bytes {
+  var data: List[Bytes] = []
+  var hmax = 1
+  var vmax = 1
+  for p in planes {
+    data.push(samples(p))
+    hmax = hmax.max(p.h)
+    vmax = vmax.max(p.v)
+  }
+  // libjpeg's tables: what Cr adds to red, Cb to blue, and both to green.
+  var red: List[Int] = []
+  var blue: List[Int] = []
+  var green_cr: List[Int] = []
+  var green_cb: List[Int] = []
+  for i in 0..<256 {
+    let x = i - 128
+    red.push(whole(91881 * x + 32768))
+    blue.push(whole(116130 * x + 32768))
+    green_cr.push(-46802 * x)
+    green_cb.push(-22554 * x + 32768)
+  }
+  var out = Bytes.zeros(width * height * 4)
+  var to = 0
+  for y in 0..<height {
+    var rows: List[Bytes] = []
+    for c in 0..<planes.len() {
+      let p = planes[c]
+      rows.push(upsampled(p, data: data[c], y: y, width: width, fx: hmax / p.h, fy: vmax / p.v))
+    }
+    for x in 0..<width {
+      var r = rows[0][x]
+      var g = r
+      var b = r
+      match colors {
+        Grey => ()
+        Rgb => {
+          g = rows[1][x]
+          b = rows[2][x]
+        }
+        YCbCr | Ycck => {
+          let luma = r
+          let cb = rows[1][x]
+          let cr = rows[2][x]
+          r = (luma + red[cr]).clamp(0, 255)
+          g = (luma + whole(green_cb[cb] + green_cr[cr])).clamp(0, 255)
+          b = (luma + blue[cb]).clamp(0, 255)
+        }
+        Cmyk => {
+          g = rows[1][x]
+          b = rows[2][x]
+        }
+      }
+      match colors {
+        Cmyk | Ycck => {
+          // Adobe writes the inks inverted: 255 is none.
+          var k = rows[3][x]
+          var c = r
+          var m = g
+          var yellow = b
+          if colors == Colors.Ycck {
+            c = 255 - r
+            m = 255 - g
+            yellow = 255 - b
+          }
+          if not adobe {
+            c = 255 - c
+            m = 255 - m
+            yellow = 255 - yellow
+            k = 255 - k
+          }
+          r = c * k / 255
+          g = m * k / 255
+          b = yellow * k / 255
+        }
+        _ => ()
+      }
+      out[to] = r
+      out[to + 1] = g
+      out[to + 2] = b
+      out[to + 3] = 255
+      to += 4
+    }
+  }
+  out
+}
+
+// What the markers before the scans have said.
+record Frame {
+  width: Int
+  height: Int
+  mcus_across: Int
+  mcus_down: Int
+  quant: List[List[Int]]
+  dc: List[Table]
+  ac: List[Table]
+  jfif: Bool
+  // The colour transform that Adobe's marker names, -1 without one.
+  adobe: Int
+  turn: Int
+}
+
+fn quant_tables(body: Bytes, inout frame: Frame, order: List[Int]) -> Result[Unit, ImageError] {
+  var at = 0
+  while at < body.len() {
+    let wide = body[at] / 16
+    let id = body[at].bit_and(15)
+    at += 1
+    if wide > 1 or id > 3 or at + 64 * (wide + 1) > body.len() {
+      return Err(bad("a damaged quantisation table"))
+    }
+    var values: List[Int] = []
+    for i in 0..<64 {
+      values.push(0)
+    }
+    for k in 0..<64 {
+      values[order[k]] = if wide == 1 { body.u16_be(at + 2 * k).or(0) } else { body[at + k] }
+    }
+    frame.quant[id] = values
+    at += 64 * (wide + 1)
+  }
+  Ok(())
+}
+
+fn huffman_tables(body: Bytes, inout frame: Frame) -> Result[Unit, ImageError] {
+  var at = 0
+  while at < body.len() {
+    let class = body[at] / 16
+    let id = body[at].bit_and(15)
+    if class > 1 or id > 3 or at + 17 > body.len() { return Err(bad("a damaged Huffman table")) }
+    let counts = body.slice(at + 1, at + 17)
+    var n = 0
+    for i in 0..<16 {
+      n += counts[i]
+    }
+    at += 17
+    if n > 256 or at + n > body.len() { return Err(bad("a damaged Huffman table")) }
+    let t = table(counts, values: body.slice(at, at + n))?
+    if class == 0 { frame.dc[id] = t } else { frame.ac[id] = t }
+    at += n
+  }
+  Ok(())
+}
+
+fn start_frame(body: Bytes, inout frame: Frame, max_pixels: Int) -> Result[List[Plane], ImageError] {
+  if body.len() < 6 { return Err(bad("a damaged frame header")) }
+  if body[0] != 8 { return Err(bad("only JPEG of 8 bits is read, this has ${body[0]}")) }
+  frame.height = body.u16_be(1).or(0)
+  frame.width = body.u16_be(3).or(0)
+  let n = body[5]
+  if not (n == 1 or n == 3 or n == 4) or body.len() != 6 + 3 * n {
+    return Err(bad("a frame of ${n} components is not read"))
+  }
+  check_size(frame.width, height: frame.height, max_pixels: max_pixels)?
+  var hmax = 1
+  var vmax = 1
+  for c in 0..<n {
+    let h = body[7 + 3 * c] / 16
+    let v = body[7 + 3 * c].bit_and(15)
+    if h < 1 or h > 4 or v < 1 or v > 4 or body[8 + 3 * c] > 3 {
+      return Err(bad("a damaged frame header"))
+    }
+    hmax = hmax.max(h)
+    vmax = vmax.max(v)
+  }
+  frame.mcus_across = (frame.width + 8 * hmax - 1) / (8 * hmax)
+  frame.mcus_down = (frame.height + 8 * vmax - 1) / (8 * vmax)
+  var planes: List[Plane] = []
+  for c in 0..<n {
+    // With one component the sampling factors mean nothing.
+    let h = if n == 1 { 1 } else { body[7 + 3 * c] / 16 }
+    let v = if n == 1 { 1 } else { body[7 + 3 * c].bit_and(15) }
+    if n == 1 {
+      hmax = 1
+      vmax = 1
+      frame.mcus_across = (frame.width + 7) / 8
+      frame.mcus_down = (frame.height + 7) / 8
+    }
+    if hmax % h != 0 or vmax % v != 0 {
+      return Err(bad("sampling factors that do not divide one another are not read"))
+    }
+    let across = frame.mcus_across * h
+    let down = frame.mcus_down * v
+    planes.push(
+      Plane(
+        id: body[6 + 3 * c],
+        h: h,
+        v: v,
+        quant_id: body[8 + 3 * c],
+        width: (frame.width * h + hmax - 1) / hmax,
+        height: (frame.height * v + vmax - 1) / vmax,
+        across: across,
+        down: down,
+        coefficients: Bytes.zeros(across * down * 128),
+        quant: [],
+      ),
+    )
+  }
+  Ok(planes)
+}
+
+fn start_scan(body: Bytes, frame: Frame, inout planes: List[Plane], progressive: Bool) -> Result[Scan, ImageError] {
+  let n = if body.len() > 0 { body[0] } else { 0 }
+  if n < 1 or n > planes.len() or body.len() != 4 + 2 * n {
+    return Err(bad("a damaged scan header"))
+  }
+  let from = if progressive { body[1 + 2 * n] } else { 0 }
+  let to = if progressive { body[2 + 2 * n] } else { 63 }
+  let high = if progressive { body[3 + 2 * n] / 16 } else { 0 }
+  let low = if progressive { body[3 + 2 * n].bit_and(15) } else { 0 }
+  if from > to or to > 63 or low > 13 or from == 0 and to != 0 and progressive or from > 0 and n != 1 {
+    return Err(bad("a damaged scan header"))
+  }
+  var chosen: List[Int] = []
+  var dc: List[Table] = []
+  var ac: List[Table] = []
+  for s in 0..<n {
+    let id = body[1 + 2 * s]
+    var p = -1
+    for i in 0..<planes.len() {
+      if planes[i].id == id and not chosen.contains(i) {
+        p = i
+        break
+      }
+    }
+    if p < 0 { return Err(bad("a scan of a component that is not there")) }
+    chosen.push(p)
+    let tables = body[2 + 2 * s]
+    if tables / 16 > 3 or tables.bit_and(15) > 3 { return Err(bad("a damaged scan header")) }
+    let d = frame.dc[tables / 16]
+    let a = frame.ac[tables.bit_and(15)]
+    if from == 0 and high == 0 and d.fast.is_empty() or to > 0 and a.fast.is_empty() {
+      return Err(bad("a scan without its Huffman table"))
+    }
+    dc.push(d)
+    ac.push(a)
+    // The table that stands when the component first appears is the one it is quantised with.
+    if planes[p].quant.is_empty() {
+      let quant = frame.quant[planes[p].quant_id]
+      if quant.is_empty() { return Err(bad("a component without its quantisation table")) }
+      planes[p].quant = quant
+    }
+  }
+  Ok(Scan(planes: chosen, dc: dc, ac: ac, from: from, to: to, high: high, low: low))
+}
+
+fn read_jpeg(data: Bytes, max_pixels: Int) -> Result[Decoded, ImageError] {
+  if not is_jpeg(data) { return Err(bad("not a JPEG")) }
+  let order = zigzag()
+  var frame = Frame(
+    width: 0,
+    height: 0,
+    mcus_across: 0,
+    mcus_down: 0,
+    quant: [[], [], [], []],
+    dc: [no_table(), no_table(), no_table(), no_table()],
+    ac: [no_table(), no_table(), no_table(), no_table()],
+    jfif: false,
+    adobe: -1,
+    turn: 1,
+  )
+  var decoder = Decoder(
+    bits: Bits(data: data, at: 0, acc: 0, have: 0, marker: false, short: false),
+    planes: [],
+    progressive: false,
+    restart: 0,
+    eob: 0,
+    zigzag: order,
+  )
+  var at = 2
+  var scans = 0
+  while at + 1 < data.len() {
+    // Fill bytes and what else stands between segments is passed over.
+    if data[at] != 0xff or data[at + 1] == 0xff or data[at + 1] == 0 {
+      at += 1
+      continue
+    }
+    let marker = data[at + 1]
+    at += 2
+    if marker == 0xd9 { break }
+    if marker >= 0xd0 and marker <= 0xd8 or marker == 1 { continue }
+    let length = data.u16_be(at).or(0)
+    if length < 2 or at + length > data.len() { return Err(bad("the file ends inside a segment")) }
+    let body = data.slice(at + 2, at + length)
+    at += length
+    if marker == 0xc0 or marker == 0xc1 or marker == 0xc2 {
+      if not decoder.planes.is_empty() { return Err(bad("two frames")) }
+      decoder.progressive = marker == 0xc2
+      decoder.planes = start_frame(body, frame: inout frame, max_pixels: max_pixels)?
+    } else if marker == 0xc4 {
+      huffman_tables(body, frame: inout frame)?
+    } else if marker >= 0xc3 and marker <= 0xcf {
+      return Err(bad("this kind of JPEG (lossless, hierarchical or arithmetic) is not read"))
+    } else if marker == 0xdb {
+      quant_tables(body, frame: inout frame, order: order)?
+    } else if marker == 0xdd {
+      decoder.restart = body.u16_be(0).or(0)
+    } else if marker == 0xe0 {
+      if body.starts_with(Bytes.from_text("JFIF\u{0}")) { frame.jfif = true }
+    } else if marker == 0xe1 {
+      if body.starts_with(Bytes.from_text("Exif\u{0}\u{0}")) {
+        frame.turn = orientation(body, start: 6)
+      }
+    } else if marker == 0xee {
+      if body.len() >= 12 and body.starts_with(Bytes.from_text("Adobe")) { frame.adobe = body[11] }
+    } else if marker == 0xda {
+      if decoder.planes.is_empty() { return Err(bad("a scan before the frame header")) }
+      scans += 1
+      if scans > max_scans() { return Err(bad("more than ${max_scans()} scans")) }
+      let scan = start_scan(
+        body,
+        frame: frame,
+        planes: inout decoder.planes,
+        progressive: decoder.progressive,
+      )?
+      decoder.bits = Bits(data: data, at: at, acc: 0, have: 0, marker: false, short: false)
+      decoder.run(scan, mcus_across: frame.mcus_across, mcus_down: frame.mcus_down)?
+      // The next marker is after the coded bits.
+      at = decoder.bits.at
+    }
+  }
+  if scans == 0 { return Err(bad("the file has no picture")) }
+  let planes = decoder.planes
+  for p in planes {
+    if p.quant.is_empty() { return Err(bad("the file ends before every component")) }
+  }
+  let colors = if planes.len() == 1 {
+    Colors.Grey
+  } else if planes.len() == 4 {
+    if frame.adobe == 2 { Colors.Ycck } else { Colors.Cmyk }
+  } else if frame.jfif {
+    Colors.YCbCr
+  } else if frame.adobe == 0 or frame.adobe < 0 and planes[0].id == 82 and planes[1].id == 71 and planes[2].id == 66 {
+    Colors.Rgb
+  } else {
+    Colors.YCbCr
+  }
+  let pixels = convert(
+    planes,
+    width: frame.width,
+    height: frame.height,
+    colors: colors,
+    adobe: frame.adobe >= 0,
+  )
+  Ok(
+    Decoded(
+      image: Image(width: frame.width, height: frame.height, pixels: pixels),
+      orientation: frame.turn,
+    ),
+  )
+}
+
+impl Jpeg {
+  // Read a JPEG of at most 40 million pixels.
+  pub fn decode(data: Bytes) -> Result[Decoded, ImageError] = read_jpeg(
+    data,
+    max_pixels: default_max_pixels(),
+  )
+
+  // Read a JPEG of at most `max_pixels` pixels, grey, colour or CMYK; the result is RGBA.
+  pub fn decode_with(data: Bytes, max_pixels: Int) -> Result[Decoded, ImageError] = read_jpeg(
+    data,
+    max_pixels: max_pixels,
+  )
+
+  // `image` as a baseline JPEG: grey when every pixel is, else colour. Transparency is put on
+  // white.
+  pub fn encode(image: Image, options: JpegOptions) -> Bytes
+    requires image.width <= 65535 and image.height <= 65535
+  {
+    write_jpeg(image, options: options)
+  }
+}

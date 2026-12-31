@@ -606,6 +606,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [schedule](pkg/schedule) | Retry policies with backoff and jitter, cron lines with time zones, and periodic jobs without overlaps |
 | [sql](pkg/sql) | The part of database access that does not depend on the database: values, rows, errors, the `Database` trait, transactions and migrations |
 | [tar](pkg/tar) | Tar archives in memory: reading ustar, pax and GNU long names, writing, `.tar.gz` through `std.compress`, and safe extraction |
+| [image](pkg/image) | PNG, JPEG and GIF, resizing and Exif orientation, with limits for untrusted files |
 | [readline](pkg/readline) | Line editing with history, completion and multi-line input |
 | [terminal](pkg/terminal) | Colours, tables, progress bars and spinners, and the cleaning of untrusted text |
 | [tui](pkg/tui) | Full-screen terminal programs: a screen that writes only differences, layout, mouse, lists, tables and text fields |

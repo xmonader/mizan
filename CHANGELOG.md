@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `pkg/image`: reads PNG, JPEG and GIF, writes PNG and baseline JPEG, resizes, and applies the
+  orientation of Exif.
 - `pkg/tui`: full-screen terminal programs, with a screen buffer that writes only differences,
   layout, keys, mouse, lists, tables and text fields, and a log viewer as its example.
 - `pkg/http2`: HTTP/2 servers and clients, over TLS by ALPN or in clear text, with streams that run

@@ -1,0 +1,333 @@
+// The tests of pkg/image: `mizan pkg lock pkg/image/tests && mizan run pkg/image/tests`. The
+// files in `data` and the pixels beside them were made by tools/gen_testdata.py with Pillow.
+module main
+
+import std.compress.{Zlib}
+import std.crypto.{Crc32}
+import std.fs.{FsError}
+import std.path.{Path}
+import std.rand.{Rng}
+import image.picture.{Image}
+import image.codec.{Pictures, Format}
+import image.png.{Png}
+import image.jpeg.{Jpeg}
+import image.jpeg_encode.{JpegOptions, options}
+import image.gif.{Gif}
+import image.resize.{resize, Filter}
+
+record Checks {
+  out: Out
+  fs: FsRead
+  passed: Int
+  failed: Int
+}
+
+impl Checks {
+  fn that(inout self, ok: Bool, what: String) -> Unit {
+    if ok {
+      self.passed += 1
+    } else {
+      self.failed += 1
+      self.out.print_line("FAIL: " + what)
+    }
+  }
+
+  fn file(self, name: String) -> Bytes = match self.fs.read_bytes(Path.from("tests/data/" + name)) {
+    Ok(b) => b
+    Err(_) => match self.fs.read_bytes(Path.from("pkg/image/tests/data/" + name)) {
+      Ok(b) => b
+      Err(_) => Bytes.empty()
+    }
+  }
+
+  // The pictures that a file of expected pixels holds, one after another.
+  fn expected(self, name: String) -> List[Image] {
+    let data = self.file(name)
+    var out: List[Image] = []
+    var at = 0
+    while at + 8 <= data.len() {
+      let width = data.u32_le(at).or(0)
+      let height = data.u32_le(at + 4).or(0)
+      let end = at + 8 + width * height * 4
+      out.push(Image(width: width, height: height, pixels: data.slice(at + 8, end)))
+      at = end
+    }
+    out
+  }
+}
+
+// The largest difference between two pictures of one size, over the colours as they are seen;
+// 256 for another size.
+fn difference(a: Image, b: Image) -> Int {
+  if a.width != b.width or a.height != b.height { return 256 }
+  var worst = 0
+  for i in 0..<a.width * a.height {
+    let at = 4 * i
+    worst = worst.max((a.pixels[at + 3] - b.pixels[at + 3]).abs())
+    if a.pixels[at + 3] == 0 and b.pixels[at + 3] == 0 { continue }
+    for c in 0..<3 {
+      worst = worst.max((a.pixels[at + c] - b.pixels[at + c]).abs())
+    }
+  }
+  worst
+}
+
+// The mean difference of the colours.
+fn error(a: Image, b: Image) -> Int {
+  var sum = 0
+  for i in 0..<a.width * a.height {
+    for c in 0..<3 {
+      sum += (a.pixels[4 * i + c] - b.pixels[4 * i + c]).abs()
+    }
+  }
+  sum / (3 * a.width * a.height)
+}
+
+fn reading(inout t: Checks) -> Unit {
+  let files = [
+    "rgb.png",
+    "rgba.png",
+    "l.png",
+    "la.png",
+    "1.png",
+    "p.png",
+    "p4.png",
+    "key.png",
+    "grey16.png",
+    "lace4.png",
+    "lace8.png",
+    "444.jpg",
+    "422.jpg",
+    "420.jpg",
+    "progressive.jpg",
+    "restart.jpg",
+    "grey.jpg",
+    "cmyk.jpg",
+    "turned.jpg",
+    "turned.png",
+    "plain.gif",
+    "interlaced.gif",
+  ]
+  for name in files {
+    let want = t.expected(name + ".rgba")
+    match Pictures.decode(t.file(name)) {
+      // The same pixels as Pillow, for JPEG too.
+      Ok(got) => t.that(
+        want.len() == 1 and difference(got, b: want[0]) == 0,
+        what: "${name}: other pixels",
+      )
+      Err(e) => t.that(false, what: "${name}: ${e.message}")
+    }
+  }
+  match Gif.frames(t.file("moving.gif"), max_pixels: 1000) {
+    Ok(frames) => {
+      let want = t.expected("moving.gif.rgba")
+      t.that(frames.len() == 3 and want.len() == 3, what: "three frames")
+      for i in 0..<frames.len().min(3) {
+        t.that(difference(frames[i].image, b: want[i]) == 0, what: "frame ${i}")
+        t.that(frames[i].delay == 10 * (i + 1), what: "delay of frame ${i}: ${frames[i].delay}")
+      }
+    }
+    Err(e) => t.that(false, what: e.message)
+  }
+  t.that(Pictures.format_of(t.file("rgb.png")) == Some(Format.PngFile), what: "PNG by its bytes")
+  t.that(Pictures.format_of(t.file("420.jpg")) == Some(Format.JpegFile), what: "JPEG by its bytes")
+  t.that(Pictures.format_of(Bytes.from_text("<svg/>")) == None, what: "another format")
+}
+
+fn writing(inout t: Checks) -> Unit {
+  for name in ["rgb.png", "rgba.png", "l.png", "la.png", "p.png"] {
+    let image = t.expected(name + ".rgba")[0]
+    match Png.decode(Png.encode(image)) {
+      Ok(back) => t.that(difference(back.image, b: image) == 0, what: "${name}: written and read")
+      Err(e) => t.that(false, what: "${name}: ${e.message}")
+    }
+  }
+  let image = t.expected("rgb.png.rgba")[0]
+  var sizes: List[Int] = []
+  for (quality, full, within) in [
+    (30, false, 36),
+    (75, false, 30),
+    (95, false, 26),
+    (95, true, 6),
+    (100, true, 2),
+  ] {
+    let data = Jpeg.encode(image, options: JpegOptions(quality: quality, full_color: full))
+    sizes.push(data.len())
+    match Jpeg.decode(data) {
+      Ok(back) => t.that(
+        back.image.width == 31 and error(back.image, b: image) <= within,
+        what: "JPEG at ${quality}: off by ${error(back.image, b: image)}",
+      )
+      Err(e) => t.that(false, what: "JPEG at ${quality}: ${e.message}")
+    }
+  }
+  // What is written reads as what libjpeg writes at the same settings.
+  for (name, full) in [("420.jpg", false), ("444.jpg", true)] {
+    let want = t.expected(name + ".rgba")[0]
+    match Jpeg.decode(Jpeg.encode(image, options: JpegOptions(quality: 85, full_color: full))) {
+      Ok(back) => t.that(
+        error(back.image, b: want) <= 1,
+        what: "${name} against libjpeg: off by ${error(back.image, b: want)}",
+      )
+      Err(e) => t.that(false, what: e.message)
+    }
+  }
+  t.that(sizes[0] < sizes[1] and sizes[1] < sizes[2], what: "a better quality takes more bytes")
+  let grey = t.expected("l.png.rgba")[0]
+  let small = Jpeg.encode(grey, options: options())
+  t.that(
+    small.len() < Jpeg.encode(image, options: options()).len(),
+    what: "grey is written as one component",
+  )
+  // One pixel, and sizes that do not fill a block.
+  for (w, h) in [(1, 1), (9, 1), (1, 17), (16, 16), (17, 9)] {
+    var flat = Image.new(w, height: h)
+    for y in 0..<h {
+      for x in 0..<w {
+        flat.set(x, y: y, color: (200, 100, 50, 255))
+      }
+    }
+    match Jpeg.decode(Jpeg.encode(flat, options: options())) {
+      Ok(back) => t.that(difference(back.image, b: flat) <= 2, what: "flat ${w}x${h}")
+      Err(e) => t.that(false, what: e.message)
+    }
+  }
+}
+
+fn sizes(inout t: Checks) -> Unit {
+  let source = t.expected("source.png.rgba")[0]
+  for (w, h) in [(20, 15), (70, 50)] {
+    for (filter, name) in [(Filter.Lanczos, "lanczos"), (Filter.Box, "box")] {
+      // Box enlarging differs in kind between libraries.
+      if filter == Filter.Box and w > source.width { continue }
+      let want = t.expected("source-${w}x${h}-${name}.rgba")[0]
+      let got = resize(source, width: w, height: h, filter: filter)
+      t.that(
+        difference(got, b: want) <= 2,
+        what: "${name} to ${w}x${h}: off by ${difference(got, b: want)}",
+      )
+    }
+  }
+  let twice = resize(source, width: 96, height: 72, filter: Filter.Nearest)
+  t.that(twice.get(11, y: 9) == source.get(5, y: 4), what: "nearest")
+  // A transparent red beside an opaque blue gives no purple.
+  var two = Image.new(2, height: 1)
+  two.set(0, y: 0, color: (255, 0, 0, 0))
+  two.set(1, y: 0, color: (0, 0, 255, 255))
+  let one = resize(two, width: 1, height: 1, filter: Filter.Box)
+  t.that(
+    one.get(0, y: 0) == (0, 0, 255, 128),
+    what: "transparent colours do not show: ${one.get(0, y: 0)}",
+  )
+
+  let turned = two.oriented(6)
+  t.that(
+    turned.width == 1 and turned.height == 2 and turned.get(0, y: 1) == (0, 0, 255, 255),
+    what: "a quarter turn",
+  )
+  t.that(two.oriented(3).get(0, y: 0) == (0, 0, 255, 255), what: "half a turn")
+  t.that(source.oriented(8).oriented(6).pixels == source.pixels, what: "there and back")
+  t.that(
+    source.crop(1, y: 2, width: 3, height: 4).get(0, y: 0) == source.get(1, y: 2),
+    what: "crop",
+  )
+}
+
+fn chunk(inout out: Bytes, kind: String, body: Bytes) -> Unit {
+  out.push_u32_be(body.len())
+  var checked = Bytes.from_text(kind)
+  checked.append(body)
+  out.append(checked)
+  out.push_u32_be(Crc32.hash(checked))
+}
+
+// A small file that says it is `width` by `height` grey pixels, and holds `zeros` bytes of them.
+fn claims(width: Int, height: Int, zeros: Int) -> Bytes {
+  var head = Bytes.empty()
+  head.push_u32_be(width)
+  head.push_u32_be(height)
+  for v in [8, 0, 0, 0, 0] {
+    head.push(v)
+  }
+  var out = Bytes.from_latin1("\u{89}PNG\r\n\u{1a}\n")
+  chunk(inout out, kind: "IHDR", body: head)
+  chunk(inout out, kind: "IDAT", body: Zlib.compress(Bytes.zeros(zeros)))
+  chunk(inout out, kind: "IEND", body: Bytes.empty())
+  out
+}
+
+fn refused(data: Bytes, max_pixels: Int, saying: String) -> Bool = match Pictures.decode_with(
+  data,
+  max_pixels: max_pixels,
+) {
+  Ok(_) => false
+  Err(e) => e.message.contains(saying)
+}
+
+fn hostile(inout t: Checks) -> Unit {
+  t.that(
+    refused(claims(100000, height: 100000, zeros: 10), max_pixels: 40000000, saying: "allowed"),
+    what: "a huge picture is refused before it is made",
+  )
+  t.that(
+    refused(
+      claims(4294967295, height: 4294967295, zeros: 10),
+      max_pixels: 40000000,
+      saying: "allowed",
+    ),
+    what: "the largest size",
+  )
+  t.that(
+    refused(claims(4, height: 4, zeros: 100000), max_pixels: 40000000, saying: "decompress"),
+    what: "more data than the size says",
+  )
+  t.that(
+    refused(claims(4, height: 4, zeros: 19), max_pixels: 40000000, saying: "fewer"),
+    what: "less data",
+  )
+  t.that(refused(t.file("420.jpg"), max_pixels: 100, saying: "allowed"), what: "the limit for JPEG")
+  t.that(
+    refused(t.file("plain.gif"), max_pixels: 100, saying: "allowed"),
+    what: "the limit for GIF",
+  )
+  t.that(Gif.frames(t.file("moving.gif"), max_pixels: 400).is_err(), what: "too many frames")
+
+  // Damaged files are an error or some picture, never a crash.
+  var rng = Rng.seeded(5)
+  var answered = 0
+  for name in [
+    "rgb.png",
+    "lace4.png",
+    "key.png",
+    "420.jpg",
+    "progressive.jpg",
+    "restart.jpg",
+    "turned.jpg",
+    "plain.gif",
+    "moving.gif",
+  ] {
+    let good = t.file(name)
+    for round in 0..<60 {
+      var data = if round % 3 == 0 { good.take(rng.int_in(0, good.len() - 1)) } else { good }
+      for i in 0..<rng.int_in(1, 4) {
+        if data.len() > 0 { data[rng.int_in(0, data.len() - 1)] = rng.int_in(0, 255) }
+      }
+      match Pictures.decode_with(data, max_pixels: 100000) {
+        Ok(_) => { answered += 1 }
+        Err(_) => { answered += 1 }
+      }
+    }
+  }
+  t.that(answered == 540, what: "every damaged file was answered")
+}
+
+fn main(sys: System) -> Unit {
+  var t = Checks(out: sys.out, fs: sys.fs.read_only(), passed: 0, failed: 0)
+  reading(inout t)
+  writing(inout t)
+  sizes(inout t)
+  hostile(inout t)
+  sys.out.print_line("image: ${t.passed} passed, ${t.failed} failed")
+  if t.failed > 0 { sys.process.exit(1) }
+}

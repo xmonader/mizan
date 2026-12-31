@@ -1,0 +1,7 @@
+// The package is used through `image.codec` (any format), `image.picture`, `image.png`,
+// `image.jpeg`, `image.gif` and `image.resize`.
+module main
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("image is a library: import image.codec and image.picture")
+}

@@ -1,0 +1,230 @@
+// GIF (87a and 89a), reading: every frame as the picture it shows.
+module gif
+
+import picture.{Image, ImageError, bad, check_size, default_max_pixels}
+
+// `Gif.decode(data)`, `Gif.frames(data, max_pixels:)`.
+pub record Gif {}
+
+pub record Frame {
+  pub image: Image
+  // How long it is shown, in hundredths of a second; 0 when the file does not say.
+  pub delay: Int
+}
+
+pub fn is_gif(data: Bytes) -> Bool = data.starts_with(Bytes.from_text("GIF87a")) or data.starts_with(
+  Bytes.from_text("GIF89a"),
+)
+
+// The sub-blocks from `at`, joined, and where they end.
+fn blocks(data: Bytes, at: Int) -> Result[(Bytes, Int), ImageError] {
+  var out = Bytes.empty()
+  var i = at
+  while true {
+    if i >= data.len() { return Err(bad("the file ends inside a block")) }
+    let n = data[i]
+    i += 1
+    if n == 0 { break }
+    if i + n > data.len() { return Err(bad("the file ends inside a block")) }
+    out.append_slice(data, i, i + n)
+    i += n
+  }
+  Ok((out, i))
+}
+
+// The `count` colour numbers that the LZW coded `packed` stands for, with codes that start one
+// bit wider than `width` says.
+fn expand(packed: Bytes, width: Int, count: Int) -> Result[Bytes, ImageError] {
+  if width < 2 or width > 11 { return Err(bad("a code size of ${width}")) }
+  let clear = 1.shift_left(width)
+  let end = clear + 1
+  // A code stands for the string of its prefix code and one more byte.
+  var prefix = Bytes.zeros(8192)
+  var last = Bytes.zeros(4096)
+  var first = Bytes.zeros(4096)
+  var length: List[Int] = []
+  for i in 0..<4096 {
+    length.push(1)
+    if i < clear {
+      last[i] = i.bit_and(255)
+      first[i] = i.bit_and(255)
+    }
+  }
+  var out = Bytes.zeros(count)
+  var made = 0
+  var next = clear + 2
+  var size = width + 1
+  var previous = -1
+  var acc = 0
+  var have = 0
+  var at = 0
+  while made < count {
+    while have < size and at < packed.len() {
+      acc += packed[at].shift_left(have)
+      have += 8
+      at += 1
+    }
+    if have < size { break }
+    let code = acc.bit_and(1.shift_left(size) - 1)
+    acc = acc.shift_right(size)
+    have -= size
+    if code == clear {
+      next = clear + 2
+      size = width + 1
+      previous = -1
+      continue
+    }
+    if code == end { break }
+    if code > next or code == next and previous < 0 {
+      return Err(bad("an LZW code that is not there yet"))
+    }
+    if previous >= 0 and next < 4096 {
+      // The new string is the previous one and the first byte of this one.
+      prefix[2 * next] = previous.bit_and(255)
+      prefix[2 * next + 1] = previous / 256
+      first[next] = first[previous]
+      last[next] = if code == next { first[previous] } else { first[code] }
+      length[next] = length[previous] + 1
+      next += 1
+      if next == 1.shift_left(size) and size < 12 { size += 1 }
+    }
+    // Written from its end.
+    var c = code
+    var i = made + length[code] - 1
+    while true {
+      if i < count { out[i] = last[c] }
+      if length[c] == 1 { break }
+      c = prefix[2 * c] + 256 * prefix[2 * c + 1]
+      i -= 1
+    }
+    made += length[code]
+    previous = code
+  }
+  if made < count { return Err(bad("there are fewer pixels than the frame's size")) }
+  Ok(out)
+}
+
+// The frames, at most `limit` of them, of canvases of at most `max_pixels` pixels in all.
+fn read(data: Bytes, max_pixels: Int, limit: Int) -> Result[List[Frame], ImageError] {
+  if not is_gif(data) or data.len() < 13 { return Err(bad("not a GIF")) }
+  let width = data.u16_le(6).or(0)
+  let height = data.u16_le(8).or(0)
+  check_size(width, height: height, max_pixels: max_pixels)?
+  var at = 13
+  var global = Bytes.empty()
+  if data[10] >= 128 {
+    let n = 3 * 1.shift_left(data[10].bit_and(7) + 1)
+    if at + n > data.len() { return Err(bad("the file ends inside the colours")) }
+    global = data.slice(at, at + n)
+    at += n
+  }
+  var canvas = Bytes.zeros(width * height * 4)
+  var frames: List[Frame] = []
+  var delay = 0
+  var disposal = 0
+  var transparent = -1
+  while frames.len() < limit {
+    if at >= data.len() { break }
+    let kind = data[at]
+    at += 1
+    if kind == 0x3b { break }
+    if kind == 0x21 {
+      if at >= data.len() { break }
+      let label = data[at]
+      let (body, after) = blocks(data, at: at + 1)?
+      at = after
+      // How the next frame is shown.
+      if label == 0xf9 and body.len() >= 4 {
+        disposal = body[0].shift_right(2).bit_and(7)
+        delay = body.u16_le(1).or(0)
+        transparent = if body[0].bit_and(1) == 1 { body[3] } else { -1 }
+      }
+      continue
+    }
+    if kind != 0x2c or at + 10 > data.len() { return Err(bad("a damaged block")) }
+    let left = data.u16_le(at).or(0)
+    let top = data.u16_le(at + 2).or(0)
+    let w = data.u16_le(at + 4).or(0)
+    let h = data.u16_le(at + 6).or(0)
+    let flags = data[at + 8]
+    at += 9
+    if w < 1 or h < 1 or left + w > width or top + h > height {
+      return Err(bad("a frame outside the canvas"))
+    }
+    if frames.len() + 1 > max_pixels / (width * height) {
+      return Err(bad("the frames are more than the ${max_pixels} pixels allowed"))
+    }
+    var colors = global
+    if flags >= 128 {
+      let n = 3 * 1.shift_left(flags.bit_and(7) + 1)
+      if at + n > data.len() { return Err(bad("the file ends inside the colours")) }
+      colors = data.slice(at, at + n)
+      at += n
+    }
+    if at >= data.len() { return Err(bad("the file ends before the pixels")) }
+    let code_width = data[at]
+    let (packed, after) = blocks(data, at: at + 1)?
+    at = after
+    let pixels = expand(packed, width: code_width, count: w * h)?
+    let before = canvas
+    // Rows in order, or every eighth, then every eighth from 4, fourth from 2, second from 1.
+    var row = 0
+    var step = if flags.bit_and(64) != 0 { 8 } else { 1 }
+    var pass = 0
+    for y in 0..<h {
+      for x in 0..<w {
+        let v = pixels[y * w + x]
+        if v == transparent { continue }
+        if 3 * v + 3 > colors.len() { return Err(bad("a pixel outside the colours")) }
+        let to = ((top + row) * width + left + x) * 4
+        canvas[to] = colors[3 * v]
+        canvas[to + 1] = colors[3 * v + 1]
+        canvas[to + 2] = colors[3 * v + 2]
+        canvas[to + 3] = 255
+      }
+      row += step
+      while row >= h and pass < 3 and flags.bit_and(64) != 0 {
+        pass += 1
+        row = if pass == 1 { 4 } else if pass == 2 { 2 } else { 1 }
+        step = if pass == 1 { 8 } else if pass == 2 { 4 } else { 2 }
+      }
+    }
+    frames.push(Frame(image: Image(width: width, height: height, pixels: canvas), delay: delay))
+    // What is left for the next frame.
+    if disposal == 2 {
+      for y in top..<top + h {
+        for i in (y * width + left) * 4..<(y * width + left + w) * 4 {
+          canvas[i] = 0
+        }
+      }
+    } else if disposal == 3 {
+      canvas = before
+    }
+    delay = 0
+    disposal = 0
+    transparent = -1
+  }
+  if frames.is_empty() { return Err(bad("the file has no picture")) }
+  Ok(frames)
+}
+
+impl Gif {
+  // Every frame; `max_pixels` bounds the canvas times the number of frames.
+  pub fn frames(data: Bytes, max_pixels: Int) -> Result[List[Frame], ImageError] = read(
+    data,
+    max_pixels: max_pixels,
+    limit: 9223372036854775807,
+  )
+
+  // The first frame.
+  pub fn decode_with(data: Bytes, max_pixels: Int) -> Result[Image, ImageError] {
+    let all = read(data, max_pixels: max_pixels, limit: 1)?
+    Ok(all[0].image)
+  }
+
+  // The first frame of a canvas of at most 40 million pixels.
+  pub fn decode(data: Bytes) -> Result[Image, ImageError] {
+    let all = read(data, max_pixels: default_max_pixels(), limit: 1)?
+    Ok(all[0].image)
+  }
+}

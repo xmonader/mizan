@@ -1,0 +1,6 @@
+[package]
+name = "thumb"
+version = "0.1.0"
+
+[dependencies]
+image = { path = ".." }

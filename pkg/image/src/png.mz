@@ -1,0 +1,452 @@
+// PNG (the W3C specification): every colour type and depth, interlaced or not.
+module png
+
+import std.compress.{Zlib}
+import std.crypto.{Crc32}
+import picture.{Image, ImageError, Decoded, bad, check_size, default_max_pixels}
+import exif.{orientation}
+
+// `Png.decode(data)`, `Png.encode(image)`.
+pub record Png {}
+
+record Header {
+  width: Int
+  height: Int
+  depth: Int
+  color: Int
+  interlaced: Bool
+}
+
+fn signature() -> Bytes = Bytes.from_latin1("\u{89}PNG\r\n\u{1a}\n")
+
+pub fn is_png(data: Bytes) -> Bool = data.starts_with(signature())
+
+fn channels(color: Int) -> Int = if color == 2 {
+  3
+} else if color == 4 {
+  2
+} else if color == 6 {
+  4
+} else {
+  1
+}
+
+fn header(body: Bytes) -> Result[Header, ImageError] {
+  if body.len() != 13 { return Err(bad("IHDR is not 13 bytes")) }
+  let depth = body[8]
+  let color = body[9]
+  let deep = depth == 8 or depth == 16
+  let ok = if color == 0 {
+    deep or depth == 1 or depth == 2 or depth == 4
+  } else if color == 3 {
+    depth == 1 or depth == 2 or depth == 4 or depth == 8
+  } else {
+    (color == 2 or color == 4 or color == 6) and deep
+  }
+  if not ok { return Err(bad("colour type ${color} with depth ${depth} does not exist")) }
+  if body[10] != 0 or body[11] != 0 or body[12] > 1 { return Err(bad("an unknown method in IHDR")) }
+  Ok(
+    Header(
+      width: body.u32_be(0).or(0),
+      height: body.u32_be(4).or(0),
+      depth: depth,
+      color: color,
+      interlaced: body[12] == 1,
+    ),
+  )
+}
+
+// The seven passes of Adam7: first column, first row, step between columns, between rows.
+fn passes(interlaced: Bool) -> List[(Int, Int, Int, Int)] {
+  if not interlaced { return [(0, 0, 1, 1)] }
+  [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+}
+
+fn count(size: Int, first: Int, step: Int) -> Int = if size > first {
+  (size - first + step - 1) / step
+} else {
+  0
+}
+
+fn row_bytes(h: Header, width: Int) -> Int = (width * channels(h.color) * h.depth + 7) / 8
+
+fn paeth(a: Int, b: Int, c: Int) -> Int {
+  let pa = (b - c).abs()
+  let pb = (a - c).abs()
+  let pc = (a + b - 2 * c).abs()
+  if pa <= pb and pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+// Undo the filters of `rows` rows of `n` bytes that start at `at` in `data`, each after its
+// filter byte, in place. `bpp` is the distance to the byte of the pixel before.
+fn unfilter(inout data: Bytes, at: Int, rows: Int, n: Int, bpp: Int) -> Result[Unit, ImageError] {
+  for y in 0..<rows {
+    let start = at + y * (n + 1) + 1
+    let kind = data[start - 1]
+    let up = start - n - 1
+    if kind == 1 {
+      for i in bpp..<n {
+        data[start + i] = (data[start + i] + data[start + i - bpp]).bit_and(255)
+      }
+    } else if kind == 2 {
+      if y > 0 {
+        for i in 0..<n {
+          data[start + i] = (data[start + i] + data[up + i]).bit_and(255)
+        }
+      }
+    } else if kind == 3 {
+      for i in 0..<n {
+        let left = if i >= bpp { data[start + i - bpp] } else { 0 }
+        let above = if y > 0 { data[up + i] } else { 0 }
+        data[start + i] = (data[start + i] + (left + above) / 2).bit_and(255)
+      }
+    } else if kind == 4 {
+      for i in 0..<n {
+        let left = if i >= bpp { data[start + i - bpp] } else { 0 }
+        let above = if y > 0 { data[up + i] } else { 0 }
+        let corner = if y > 0 and i >= bpp { data[up + i - bpp] } else { 0 }
+        data[start + i] = (data[start + i] + paeth(left, b: above, c: corner)).bit_and(255)
+      }
+    } else if kind != 0 {
+      return Err(bad("unknown filter ${kind}"))
+    }
+  }
+  Ok(())
+}
+
+// What turns samples into colours.
+record Colors {
+  palette: Bytes
+  // tRNS: the alpha of the palette's entries, or the one colour that is transparent.
+  transparent: Option[Bytes]
+}
+
+// Sample `i` of the row at `start`, at the file's depth.
+fn sample(data: Bytes, start: Int, i: Int, depth: Int) -> Int {
+  if depth == 8 { return data[start + i] }
+  if depth == 16 { return data[start + 2 * i] * 256 + data[start + 2 * i + 1] }
+  let bit = i * depth
+  data[start + bit / 8].shift_right(8 - depth - bit % 8).bit_and(1.shift_left(depth) - 1)
+}
+
+// Write the `width` pixels of the row at `start` to `out`, from pixel `to` on, `step` apart.
+fn expand(
+  h: Header,
+  colors: Colors,
+  data: Bytes,
+  start: Int,
+  width: Int,
+  inout out: Bytes,
+  to: Int,
+  step: Int,
+) -> Result[Unit, ImageError] {
+  let depth = h.depth
+  var key = [-1, -1, -1]
+  var alphas = Bytes.empty()
+  match colors.transparent {
+    Some(t) => if h.color == 3 {
+      alphas = t
+    } else {
+      for c in 0..<t.len() / 2 {
+        key[c] = t.u16_be(2 * c).or(0)
+      }
+    }
+    None => ()
+  }
+  // What brings a sample of this depth to 8 bits.
+  let scale = if depth == 1 { 255 } else if depth == 2 { 85 } else if depth == 4 { 17 } else { 1 }
+  let down = if depth == 16 { 256 } else { 1 }
+  let color = h.color
+  for x in 0..<width {
+    let at = (to + x * step) * 4
+    var r = 0
+    var g = 0
+    var b = 0
+    var a = 255
+    if color == 0 {
+      let v = sample(data, start: start, i: x, depth: depth)
+      if v == key[0] { a = 0 }
+      r = v / down * scale
+      g = r
+      b = r
+    } else if color == 2 {
+      let v = sample(data, start: start, i: 3 * x, depth: depth)
+      let w = sample(data, start: start, i: 3 * x + 1, depth: depth)
+      let u = sample(data, start: start, i: 3 * x + 2, depth: depth)
+      if v == key[0] and w == key[1] and u == key[2] { a = 0 }
+      r = v / down
+      g = w / down
+      b = u / down
+    } else if color == 3 {
+      let v = sample(data, start: start, i: x, depth: depth)
+      if 3 * v + 3 > colors.palette.len() { return Err(bad("a pixel outside the palette")) }
+      r = colors.palette[3 * v]
+      g = colors.palette[3 * v + 1]
+      b = colors.palette[3 * v + 2]
+      if v < alphas.len() { a = alphas[v] }
+    } else if color == 4 {
+      r = sample(data, start: start, i: 2 * x, depth: depth) / down
+      g = r
+      b = r
+      a = sample(data, start: start, i: 2 * x + 1, depth: depth) / down
+    } else {
+      r = sample(data, start: start, i: 4 * x, depth: depth) / down
+      g = sample(data, start: start, i: 4 * x + 1, depth: depth) / down
+      b = sample(data, start: start, i: 4 * x + 2, depth: depth) / down
+      a = sample(data, start: start, i: 4 * x + 3, depth: depth) / down
+    }
+    out[at] = r
+    out[at + 1] = g
+    out[at + 2] = b
+    out[at + 3] = a
+  }
+  Ok(())
+}
+
+fn pixels(h: Header, colors: Colors, packed: Bytes) -> Result[Bytes, ImageError] {
+  var size = 0
+  for (x0, y0, dx, dy) in passes(h.interlaced) {
+    let w = count(h.width, first: x0, step: dx)
+    if w > 0 { size += count(h.height, first: y0, step: dy) * (row_bytes(h, width: w) + 1) }
+  }
+  var data = match Zlib.decompress(packed, max_size: size) {
+    Ok(d) => d
+    Err(e) => return Err(bad("the pixels do not decompress: ${e.message}"))
+  }
+  if data.len() != size { return Err(bad("there are fewer pixels than IHDR says")) }
+  let bpp = (channels(h.color) * h.depth + 7) / 8
+  // 8-bit RGBA rows are the result as they stand.
+  let plain = h.color == 6 and h.depth == 8 and not h.interlaced
+  let opaque_rgb = h.color == 2 and h.depth == 8 and not h.interlaced and colors.transparent.is_none()
+  var out = if plain { Bytes.empty() } else { Bytes.zeros(h.width * h.height * 4) }
+  var at = 0
+  for (x0, y0, dx, dy) in passes(h.interlaced) {
+    let w = count(h.width, first: x0, step: dx)
+    let rows = count(h.height, first: y0, step: dy)
+    if w == 0 { continue }
+    let n = row_bytes(h, width: w)
+    unfilter(inout data, at: at, rows: rows, n: n, bpp: bpp)?
+    for y in 0..<rows {
+      let start = at + y * (n + 1) + 1
+      if plain {
+        out.append_slice(data, start, start + n)
+      } else if opaque_rgb {
+        var to = ((y0 + y * dy) * h.width + x0) * 4
+        for i in start..<start + n {
+          out[to] = data[i]
+          to += 1
+          if (i - start) % 3 == 2 {
+            out[to] = 255
+            to += 1
+          }
+        }
+      } else {
+        expand(
+          h,
+          colors: colors,
+          data: data,
+          start: start,
+          width: w,
+          out: inout out,
+          to: (y0 + y * dy) * h.width + x0,
+          step: dx,
+        )?
+      }
+    }
+    at += rows * (n + 1)
+  }
+  Ok(out)
+}
+
+fn read_png(data: Bytes, max_pixels: Int) -> Result[Decoded, ImageError] {
+  if not is_png(data) { return Err(bad("not a PNG")) }
+  var at = 8
+  var found: Option[Header] = None
+  var palette = Bytes.empty()
+  var transparent: Option[Bytes] = None
+  var packed = Bytes.empty()
+  var turn = 1
+  var ended = false
+  while not ended {
+    if at + 12 > data.len() { return Err(bad("the file ends inside a chunk")) }
+    let length = data.u32_be(at).or(0)
+    if length > data.len() - at - 12 { return Err(bad("the file ends inside a chunk")) }
+    let kind = data.slice_text(at + 4, at + 8)
+    let body = data.slice(at + 8, at + 8 + length)
+    if Crc32.hash(data.slice(at + 4, at + 8 + length)) != data.u32_be(at + 8 + length).or(-1) {
+      return Err(bad("the checksum of chunk ${kind} is wrong"))
+    }
+    at += 12 + length
+    if found.is_none() and kind != "IHDR" { return Err(bad("IHDR is not the first chunk")) }
+    if kind == "IHDR" {
+      if found.is_some() { return Err(bad("two IHDR chunks")) }
+      let h = header(body)?
+      check_size(h.width, height: h.height, max_pixels: max_pixels)?
+      found = Some(h)
+    } else if kind == "PLTE" {
+      if length % 3 != 0 or length > 768 { return Err(bad("the palette has a wrong length")) }
+      palette = body
+    } else if kind == "tRNS" {
+      transparent = Some(body)
+    } else if kind == "IDAT" {
+      packed.append(body)
+    } else if kind == "eXIf" {
+      turn = orientation(body, start: 0)
+    } else if kind == "IEND" {
+      ended = true
+    } else if data[at - length - 8].bit_and(
+      32,
+    ) == 0 {
+      return Err(bad("the unknown chunk ${kind} is needed to read the picture"))
+    }
+  }
+  let h = match found {
+    Some(h) => h
+    None => return Err(bad("there is no IHDR"))
+  }
+  if h.color == 3 and palette.is_empty() { return Err(bad("there is no palette")) }
+  match transparent {
+    Some(t) => {
+      let fits = if h.color == 0 {
+        t.len() == 2
+      } else if h.color == 2 {
+        t.len() == 6
+      } else {
+        h.color == 3 and t.len() <= 256
+      }
+      if not fits { transparent = None }
+    }
+    None => ()
+  }
+  let out = pixels(h, colors: Colors(palette: palette, transparent: transparent), packed: packed)?
+  Ok(Decoded(image: Image(width: h.width, height: h.height, pixels: out), orientation: turn))
+}
+
+fn chunk(inout out: Bytes, kind: String, body: Bytes) -> Unit {
+  out.push_u32_be(body.len())
+  var checked = Bytes.from_text(kind)
+  checked.append(body)
+  out.append(checked)
+  out.push_u32_be(Crc32.hash(checked))
+}
+
+// How large the bytes of a filtered row are as signed numbers: what libpng compares to choose a
+// filter.
+fn weight(v: Int) -> Int {
+  let b = v.bit_and(255)
+  if b < 128 { b } else { 256 - b }
+}
+
+// Add `row`, filtered by the filter whose bytes weigh the least, to `out`.
+fn filtered(row: Bytes, above: Bytes, bpp: Int, inout out: Bytes) -> Unit {
+  var none = 0
+  var sub = 0
+  var up = 0
+  var average = 0
+  var near = 0
+  for i in 0..<row.len() {
+    let x = row[i]
+    let a = if i >= bpp { row[i - bpp] } else { 0 }
+    let b = above[i]
+    let c = if i >= bpp { above[i - bpp] } else { 0 }
+    none += weight(x)
+    sub += weight(x - a)
+    up += weight(x - b)
+    average += weight(x - (a + b) / 2)
+    near += weight(x - paeth(a, b: b, c: c))
+  }
+  var kind = 0
+  var least = none
+  if sub < least {
+    kind = 1
+    least = sub
+  }
+  if up < least {
+    kind = 2
+    least = up
+  }
+  if average < least {
+    kind = 3
+    least = average
+  }
+  if near < least { kind = 4 }
+  out.push(kind)
+  if kind == 0 {
+    out.append(row)
+    return
+  }
+  for i in 0..<row.len() {
+    let a = if i >= bpp { row[i - bpp] } else { 0 }
+    let b = above[i]
+    let predicted = if kind == 1 {
+      a
+    } else if kind == 2 {
+      b
+    } else if kind == 3 {
+      (a + b) / 2
+    } else {
+      paeth(a, b: b, c: if i >= bpp { above[i - bpp] } else { 0 })
+    }
+    out.push((row[i] - predicted).bit_and(255))
+  }
+}
+
+fn write_png(image: Image) -> Bytes {
+  var grey = true
+  var opaque = true
+  let n = image.width * image.height
+  for i in 0..<n {
+    let r = image.pixels[4 * i]
+    if r != image.pixels[4 * i + 1] or r != image.pixels[4 * i + 2] { grey = false }
+    if image.pixels[4 * i + 3] != 255 { opaque = false }
+  }
+  let color = if grey and opaque { 0 } else if grey { 4 } else if opaque { 2 } else { 6 }
+  let size = channels(color)
+  var raw = Bytes.empty()
+  var above = Bytes.zeros(image.width * size)
+  for y in 0..<image.height {
+    var row = Bytes.empty()
+    for x in 0..<image.width {
+      let i = (y * image.width + x) * 4
+      row.push(image.pixels[i])
+      if not grey {
+        row.push(image.pixels[i + 1])
+        row.push(image.pixels[i + 2])
+      }
+      if not opaque { row.push(image.pixels[i + 3]) }
+    }
+    filtered(row, above: above, bpp: size, out: inout raw)
+    above = row
+  }
+  var head = Bytes.empty()
+  head.push_u32_be(image.width)
+  head.push_u32_be(image.height)
+  head.push(8)
+  head.push(color)
+  head.push(0)
+  head.push(0)
+  head.push(0)
+  var out = signature()
+  chunk(inout out, kind: "IHDR", body: head)
+  chunk(inout out, kind: "IDAT", body: Zlib.compress(raw))
+  chunk(inout out, kind: "IEND", body: Bytes.empty())
+  out
+}
+
+impl Png {
+  // Read a PNG of at most 40 million pixels.
+  pub fn decode(data: Bytes) -> Result[Decoded, ImageError] = read_png(
+    data,
+    max_pixels: default_max_pixels(),
+  )
+
+  // Read a PNG of at most `max_pixels` pixels. Samples of 16 bits are cut to 8. Every chunk's
+  // checksum is checked.
+  pub fn decode_with(data: Bytes, max_pixels: Int) -> Result[Decoded, ImageError] = read_png(
+    data,
+    max_pixels: max_pixels,
+  )
+
+  // Write `image` as a PNG: grey or colour, with alpha only if some pixel is not opaque.
+  pub fn encode(image: Image) -> Bytes = write_png(image)
+}

@@ -1,0 +1,41 @@
+// What the decoders read of Exif: the orientation.
+module exif
+
+fn u16(data: Bytes, at: Int, little: Bool) -> Option[Int] = if little {
+  data.u16_le(at)
+} else {
+  data.u16_be(at)
+}
+
+fn u32(data: Bytes, at: Int, little: Bool) -> Option[Int] = if little {
+  data.u32_le(at)
+} else {
+  data.u32_be(at)
+}
+
+// The orientation (1 to 8) in the TIFF structure that Exif is, from byte `start` of `data`.
+// 1 when there is none or the bytes make no sense.
+pub fn orientation(data: Bytes, start: Int) -> Int {
+  if start < 0 or start + 8 > data.len() { return 1 }
+  let tiff = data.skip(start)
+  let little = tiff[0] == 73 and tiff[1] == 73
+  if not little and not (tiff[0] == 77 and tiff[1] == 77) { return 1 }
+  if u16(tiff, at: 2, little: little) != Some(42) { return 1 }
+  let at = u32(tiff, at: 4, little: little).or(0)
+  if at < 8 { return 1 }
+  let count = u16(tiff, at: at, little: little).or(0)
+  for i in 0..<count {
+    let entry = at + 2 + 12 * i
+    if entry + 12 > tiff.len() { break }
+    // Tag 0x0112, a single SHORT.
+    if u16(tiff, at: entry, little: little) == Some(274) and u16(
+      tiff,
+      at: entry + 2,
+      little: little,
+    ) == Some(3) {
+      let value = u16(tiff, at: entry + 8, little: little).or(1)
+      return if value >= 1 and value <= 8 { value } else { 1 }
+    }
+  }
+  1
+}

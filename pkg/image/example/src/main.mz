@@ -1,0 +1,50 @@
+// A thumbnail: `mizan pkg lock pkg/image/example && mizan run pkg/image/example -- photo.jpg
+// small.jpg 320`. Reads PNG, JPEG or GIF, turns it the way the camera held it, makes its longer
+// side at most as long as said, and writes PNG or JPEG by the name of the output.
+module main
+
+import std.path.{Path}
+import image.codec.{Pictures}
+import image.jpeg.{Jpeg}
+import image.jpeg_encode.{options}
+import image.png.{Png}
+import image.resize.{resize, Filter}
+
+fn fail(sys: System, message: String) -> Unit {
+  sys.err.print_line("thumb: ${message}")
+  sys.process.exit(1)
+}
+
+fn main(sys: System) -> Unit {
+  let args = sys.args.positional()
+  let longest = if args.len() == 3 { Int.parse(args[2]).or(0) } else { 0 }
+  if longest < 1 {
+    sys.err.print_line("usage: thumb INPUT OUTPUT.png|OUTPUT.jpg SIZE")
+    sys.process.exit(2)
+  }
+  let data = match sys.fs.read_bytes(Path.from(args[0])) {
+    Ok(d) => d
+    Err(e) => return fail(sys, message: "${args[0]}: ${e}")
+  }
+  var picture = match Pictures.decode(data) {
+    Ok(p) => p
+    Err(e) => return fail(sys, message: "${args[0]}: ${e.message}")
+  }
+  let side = picture.width.max(picture.height)
+  if side > longest {
+    let width = (picture.width * longest / side).max(1)
+    let height = (picture.height * longest / side).max(1)
+    picture = resize(picture, width: width, height: height, filter: Filter.Lanczos)
+  }
+  let out = if args[1].to_lower().ends_with(".png") {
+    Png.encode(picture)
+  } else {
+    Jpeg.encode(picture, options: options())
+  }
+  match sys.fs.write_bytes(Path.from(args[1]), out) {
+    Ok(_) => sys.out.print_line(
+      "${args[1]}: ${picture.width}x${picture.height}, ${out.len()} bytes",
+    )
+    Err(e) => fail(sys, message: "${args[1]}: ${e}")
+  }
+}

@@ -1,0 +1,54 @@
+// A picture from the bytes of a file, whatever its format.
+module codec
+
+import picture.{Image, ImageError, bad, default_max_pixels}
+import png.{Png, is_png}
+import jpeg.{Jpeg, is_jpeg}
+import gif.{Gif, is_gif}
+
+pub enum Format {
+  PngFile
+  JpegFile
+  GifFile
+}
+
+// `Pictures.decode(data)`.
+pub record Pictures {}
+
+fn read(data: Bytes, max_pixels: Int) -> Result[Image, ImageError] {
+  match Pictures.format_of(data) {
+    Some(PngFile) => {
+      let p = Png.decode_with(data, max_pixels: max_pixels)?
+      Ok(p.image.oriented(p.orientation))
+    }
+    Some(JpegFile) => {
+      let j = Jpeg.decode_with(data, max_pixels: max_pixels)?
+      Ok(j.image.oriented(j.orientation))
+    }
+    Some(GifFile) => Gif.decode_with(data, max_pixels: max_pixels)
+    None => Err(bad("not a PNG, JPEG or GIF"))
+  }
+}
+
+impl Pictures {
+  // The format, by the first bytes.
+  pub fn format_of(data: Bytes) -> Option[Format] {
+    if is_png(data) { return Some(Format.PngFile) }
+    if is_jpeg(data) { return Some(Format.JpegFile) }
+    if is_gif(data) { return Some(Format.GifFile) }
+    None
+  }
+
+  // The picture as it is meant to be seen: turned the way its Exif data says, the first frame
+  // of a GIF. At most 40 million pixels.
+  pub fn decode(data: Bytes) -> Result[Image, ImageError] = read(
+    data,
+    max_pixels: default_max_pixels(),
+  )
+
+  // `decode` with another bound on the pixels.
+  pub fn decode_with(data: Bytes, max_pixels: Int) -> Result[Image, ImageError] = read(
+    data,
+    max_pixels: max_pixels,
+  )
+}

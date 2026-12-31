@@ -1,0 +1,121 @@
+// A picture in memory.
+module picture
+
+// Why bytes are not a picture, or one that is too large.
+pub record ImageError {
+  pub message: String
+}
+
+pub fn bad(message: String) -> ImageError = ImageError(message: message)
+
+// Four bytes to a pixel: red, green, blue and alpha (not premultiplied), row after row from the
+// top.
+pub record Image {
+  pub width: Int
+  pub height: Int
+  pub pixels: Bytes
+}
+
+// What a decoder gives for a still picture.
+pub record Decoded {
+  pub image: Image
+  // As Exif counts; `image.oriented(orientation)` applies it. 1 when the file says nothing.
+  pub orientation: Int
+}
+
+// The most pixels a decoder makes when the caller does not say: 40 million, 160 MB.
+pub fn default_max_pixels() -> Int = 40000000
+
+// Whether a picture of this size may be made. Say so before anything of that size is.
+pub fn check_size(width: Int, height: Int, max_pixels: Int) -> Result[Unit, ImageError] {
+  if width < 1 or height < 1 { return Err(bad("the picture is empty")) }
+  if width > 2147483647 or height > 2147483647 or width > max_pixels / height {
+    return Err(bad("${width}x${height} pixels are more than the ${max_pixels} allowed"))
+  }
+  Ok(())
+}
+
+impl Image {
+  // A transparent black picture.
+  pub fn new(width: Int, height: Int) -> Image
+    requires width > 0 and height > 0
+  {
+    Image(width: width, height: height, pixels: Bytes.zeros(width * height * 4))
+  }
+
+  // The colour at column `x` of row `y`.
+  pub fn get(self, x: Int, y: Int) -> (Int, Int, Int, Int)
+    requires x >= 0 and x < self.width and y >= 0 and y < self.height
+  {
+    let i = (y * self.width + x) * 4
+    (self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], self.pixels[i + 3])
+  }
+
+  pub fn set(inout self, x: Int, y: Int, color: (Int, Int, Int, Int)) -> Unit
+    requires x >= 0 and x < self.width and y >= 0 and y < self.height
+  {
+    let i = (y * self.width + x) * 4
+    self.pixels[i] = color.0
+    self.pixels[i + 1] = color.1
+    self.pixels[i + 2] = color.2
+    self.pixels[i + 3] = color.3
+  }
+
+  // The part that starts at column `x`, row `y`.
+  pub fn crop(self, x: Int, y: Int, width: Int, height: Int) -> Image
+    requires x >= 0 and y >= 0 and width > 0 and height > 0 and x + width <= self.width and y + height <= self.height
+  {
+    var out = Bytes.empty()
+    for row in y..<y + height {
+      let start = (row * self.width + x) * 4
+      out.append_slice(self.pixels, start, start + width * 4)
+    }
+    Image(width: width, height: height, pixels: out)
+  }
+
+  // The picture as it is meant to be seen, for the orientation a camera wrote down (1 to 8, as
+  // Exif counts; 1 and anything unknown change nothing).
+  pub fn oriented(self, orientation: Int) -> Image {
+    if orientation < 2 or orientation > 8 { return self }
+    let w = self.width
+    let h = self.height
+    // From 5 on, rows and columns change places.
+    let turned = orientation >= 5
+    let width = if turned { h } else { w }
+    let height = if turned { w } else { h }
+    var out = Bytes.zeros(w * h * 4)
+    var to = 0
+    for y in 0..<height {
+      for x in 0..<width {
+        var sx = x
+        var sy = y
+        if orientation == 2 {
+          sx = w - 1 - x
+        } else if orientation == 3 {
+          sx = w - 1 - x
+          sy = h - 1 - y
+        } else if orientation == 4 {
+          sy = h - 1 - y
+        } else if orientation == 5 {
+          sx = y
+          sy = x
+        } else if orientation == 6 {
+          sx = y
+          sy = h - 1 - x
+        } else if orientation == 7 {
+          sx = w - 1 - y
+          sy = h - 1 - x
+        } else {
+          sx = w - 1 - y
+          sy = x
+        }
+        let from = (sy * w + sx) * 4
+        for c in 0..<4 {
+          out[to] = self.pixels[from + c]
+          to += 1
+        }
+      }
+    }
+    Image(width: width, height: height, pixels: out)
+  }
+}

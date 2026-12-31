@@ -1,0 +1,164 @@
+// Another size for a picture.
+module resize
+
+import picture.{Image}
+
+pub enum Filter {
+  // The nearest pixel: for pixel art.
+  Nearest
+  // The mean of the pixels covered, in proportion: fast, and good for making smaller.
+  Box
+  // Lanczos with three lobes: sharp, for photographs.
+  Lanczos
+}
+
+fn pi() -> Float64 = 3.141592653589793
+
+fn sinc(x: Float64) -> Float64 = if x == 0.0 { 1.0 } else { (pi() * x).sin() / (pi() * x) }
+
+fn kernel(filter: Filter, x: Float64) -> Float64 {
+  match filter {
+    Lanczos => if x > -3.0 and x < 3.0 { sinc(x) * sinc(x / 3.0) } else { 0.0 }
+    _ => if x > -0.5 and x <= 0.5 { 1.0 } else { 0.0 }
+  }
+}
+
+// For each new position, the first old one it takes from and the weights of it and the next ones,
+// in parts of 2^16.
+record Weights {
+  first: List[Int]
+  start: List[Int]
+  values: List[Int]
+}
+
+fn weights(from: Int, to: Int, filter: Filter) -> Weights {
+  let scale = from.to_float() / to.to_float()
+  // Making smaller, the filter is stretched over everything that falls into a pixel.
+  let stretch = if scale > 1.0 { scale } else { 1.0 }
+  let reach = stretch * (if filter == Filter.Lanczos { 3.0 } else { 0.5 })
+  var out = Weights(first: [], start: [0], values: [])
+  for i in 0..<to {
+    let center = (i.to_float() + 0.5) * scale
+    let low = (center - reach + 0.5).floor().to_int().max(0)
+    let high = (center + reach + 0.5).floor().to_int().min(from)
+    var raw: List[Float64] = []
+    var sum = 0.0
+    for j in low..<high {
+      let w = kernel(filter, x: (j.to_float() - center + 0.5) / stretch)
+      raw.push(w)
+      sum += w
+    }
+    out.first.push(low)
+    for w in raw {
+      out.values.push((w / sum * 65536.0).round().to_int())
+    }
+    out.start.push(out.values.len())
+  }
+  out
+}
+
+fn rounded(sum: Int) -> Int = ((sum + 32768).max(0) / 65536).min(255)
+
+// The rows of `data` (`width` pixels of four bytes) made `w.first.len()` pixels long.
+fn across(data: Bytes, width: Int, height: Int, w: Weights) -> Bytes {
+  let new_width = w.first.len()
+  var out = Bytes.zeros(new_width * height * 4)
+  var to = 0
+  for y in 0..<height {
+    for x in 0..<new_width {
+      let from = (y * width + w.first[x]) * 4
+      var r = 0
+      var g = 0
+      var b = 0
+      var a = 0
+      var at = from
+      for k in w.start[x]..<w.start[x + 1] {
+        let weight = w.values[k]
+        r += weight * data[at]
+        g += weight * data[at + 1]
+        b += weight * data[at + 2]
+        a += weight * data[at + 3]
+        at += 4
+      }
+      out[to] = rounded(r)
+      out[to + 1] = rounded(g)
+      out[to + 2] = rounded(b)
+      out[to + 3] = rounded(a)
+      to += 4
+    }
+  }
+  out
+}
+
+fn down(data: Bytes, width: Int, w: Weights) -> Bytes {
+  let new_height = w.first.len()
+  let row = width * 4
+  var out = Bytes.zeros(row * new_height)
+  var to = 0
+  for y in 0..<new_height {
+    let first = w.first[y] * row
+    for i in 0..<row {
+      var sum = 0
+      var at = first + i
+      for k in w.start[y]..<w.start[y + 1] {
+        sum += w.values[k] * data[at]
+        at += row
+      }
+      out[to] = rounded(sum)
+      to += 1
+    }
+  }
+  out
+}
+
+// `image` at `width` by `height` pixels. Colours are weighed by how opaque they are, so that the
+// colour of a transparent pixel does not show in its neighbours.
+pub fn resize(image: Image, width: Int, height: Int, filter: Filter) -> Image
+  requires width > 0 and height > 0
+{
+  if width == image.width and height == image.height { return image }
+  if filter == Filter.Nearest {
+    var out = Bytes.empty()
+    for y in 0..<height {
+      let row = (2 * y + 1) * image.height / (2 * height) * image.width
+      for x in 0..<width {
+        let from = (row + (2 * x + 1) * image.width / (2 * width)) * 4
+        out.append_slice(image.pixels, from, from + 4)
+      }
+    }
+    return Image(width: width, height: height, pixels: out)
+  }
+  var data = image.pixels
+  var opaque = true
+  for i in 0..<image.width * image.height {
+    let a = data[4 * i + 3]
+    if a != 255 {
+      opaque = false
+      for c in 4 * i..<4 * i + 3 {
+        data[c] = (data[c] * a + 127) / 255
+      }
+    }
+  }
+  if width != image.width {
+    data = across(
+      data,
+      width: image.width,
+      height: image.height,
+      w: weights(image.width, to: width, filter: filter),
+    )
+  }
+  if height != image.height {
+    data = down(data, width: width, w: weights(image.height, to: height, filter: filter))
+  }
+  if not opaque {
+    for i in 0..<width * height {
+      let a = data[4 * i + 3]
+      if a != 255 and a != 0 {
+        for c in 4 * i..<4 * i + 3 {
+          data[c] = ((data[c] * 255 + a / 2) / a).min(255)
+        }
+      }
+    }
+  }
+  Image(width: width, height: height, pixels: data)
+}

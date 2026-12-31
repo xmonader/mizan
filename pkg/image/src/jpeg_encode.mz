@@ -1,0 +1,906 @@
+// Writing JPEG: baseline, with the tables of the standard (Annex K) scaled by the quality as
+// libjpeg does, and its integer transform.
+module jpeg_encode
+
+import picture.{Image}
+
+// Where each coefficient, in the order of the file, stands in the block.
+pub fn zigzag() -> List[Int] = [
+  0,
+  1,
+  8,
+  16,
+  9,
+  2,
+  3,
+  10,
+  17,
+  24,
+  32,
+  25,
+  18,
+  11,
+  4,
+  5,
+  12,
+  19,
+  26,
+  33,
+  40,
+  48,
+  41,
+  34,
+  27,
+  20,
+  13,
+  6,
+  7,
+  14,
+  21,
+  28,
+  35,
+  42,
+  49,
+  56,
+  57,
+  50,
+  43,
+  36,
+  29,
+  22,
+  15,
+  23,
+  30,
+  37,
+  44,
+  51,
+  58,
+  59,
+  52,
+  45,
+  38,
+  31,
+  39,
+  46,
+  53,
+  60,
+  61,
+  54,
+  47,
+  55,
+  62,
+  63,
+]
+
+fn luma_table() -> List[Int] = [
+  16,
+  11,
+  10,
+  16,
+  24,
+  40,
+  51,
+  61,
+  12,
+  12,
+  14,
+  19,
+  26,
+  58,
+  60,
+  55,
+  14,
+  13,
+  16,
+  24,
+  40,
+  57,
+  69,
+  56,
+  14,
+  17,
+  22,
+  29,
+  51,
+  87,
+  80,
+  62,
+  18,
+  22,
+  37,
+  56,
+  68,
+  109,
+  103,
+  77,
+  24,
+  35,
+  55,
+  64,
+  81,
+  104,
+  113,
+  92,
+  49,
+  64,
+  78,
+  87,
+  103,
+  121,
+  120,
+  101,
+  72,
+  92,
+  95,
+  98,
+  112,
+  100,
+  103,
+  99,
+]
+
+fn chroma_table() -> List[Int] = [
+  17,
+  18,
+  24,
+  47,
+  99,
+  99,
+  99,
+  99,
+  18,
+  21,
+  26,
+  66,
+  99,
+  99,
+  99,
+  99,
+  24,
+  26,
+  56,
+  99,
+  99,
+  99,
+  99,
+  99,
+  47,
+  66,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+]
+
+fn scaled(base: List[Int], quality: Int) -> List[Int] {
+  let q = quality.clamp(1, 100)
+  let scale = if q < 50 { 5000 / q } else { 200 - 2 * q }
+  base.map(fn(v) => ((v * scale + 50) / 100).clamp(1, 255))
+}
+
+// A Huffman table of the standard: how many codes of each length, and their values.
+record Codes {
+  counts: List[Int]
+  values: List[Int]
+  code: List[Int]
+  length: List[Int]
+}
+
+fn codes(counts: List[Int], values: List[Int]) -> Codes {
+  var code: List[Int] = []
+  var length: List[Int] = []
+  for i in 0..<256 {
+    code.push(0)
+    length.push(0)
+  }
+  var next = 0
+  var at = 0
+  for n in 1..<17 {
+    for k in 0..<counts[n - 1] {
+      code[values[at]] = next
+      length[values[at]] = n
+      next += 1
+      at += 1
+    }
+    next *= 2
+  }
+  Codes(counts: counts, values: values, code: code, length: length)
+}
+
+fn dc_luma() -> Codes = codes(
+  [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+  values: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+)
+
+fn dc_chroma() -> Codes = codes(
+  [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+  values: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+)
+
+fn ac_luma() -> Codes = codes(
+  [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125],
+  values: [
+    0x01,
+    0x02,
+    0x03,
+    0x00,
+    0x04,
+    0x11,
+    0x05,
+    0x12,
+    0x21,
+    0x31,
+    0x41,
+    0x06,
+    0x13,
+    0x51,
+    0x61,
+    0x07,
+    0x22,
+    0x71,
+    0x14,
+    0x32,
+    0x81,
+    0x91,
+    0xa1,
+    0x08,
+    0x23,
+    0x42,
+    0xb1,
+    0xc1,
+    0x15,
+    0x52,
+    0xd1,
+    0xf0,
+    0x24,
+    0x33,
+    0x62,
+    0x72,
+    0x82,
+    0x09,
+    0x0a,
+    0x16,
+    0x17,
+    0x18,
+    0x19,
+    0x1a,
+    0x25,
+    0x26,
+    0x27,
+    0x28,
+    0x29,
+    0x2a,
+    0x34,
+    0x35,
+    0x36,
+    0x37,
+    0x38,
+    0x39,
+    0x3a,
+    0x43,
+    0x44,
+    0x45,
+    0x46,
+    0x47,
+    0x48,
+    0x49,
+    0x4a,
+    0x53,
+    0x54,
+    0x55,
+    0x56,
+    0x57,
+    0x58,
+    0x59,
+    0x5a,
+    0x63,
+    0x64,
+    0x65,
+    0x66,
+    0x67,
+    0x68,
+    0x69,
+    0x6a,
+    0x73,
+    0x74,
+    0x75,
+    0x76,
+    0x77,
+    0x78,
+    0x79,
+    0x7a,
+    0x83,
+    0x84,
+    0x85,
+    0x86,
+    0x87,
+    0x88,
+    0x89,
+    0x8a,
+    0x92,
+    0x93,
+    0x94,
+    0x95,
+    0x96,
+    0x97,
+    0x98,
+    0x99,
+    0x9a,
+    0xa2,
+    0xa3,
+    0xa4,
+    0xa5,
+    0xa6,
+    0xa7,
+    0xa8,
+    0xa9,
+    0xaa,
+    0xb2,
+    0xb3,
+    0xb4,
+    0xb5,
+    0xb6,
+    0xb7,
+    0xb8,
+    0xb9,
+    0xba,
+    0xc2,
+    0xc3,
+    0xc4,
+    0xc5,
+    0xc6,
+    0xc7,
+    0xc8,
+    0xc9,
+    0xca,
+    0xd2,
+    0xd3,
+    0xd4,
+    0xd5,
+    0xd6,
+    0xd7,
+    0xd8,
+    0xd9,
+    0xda,
+    0xe1,
+    0xe2,
+    0xe3,
+    0xe4,
+    0xe5,
+    0xe6,
+    0xe7,
+    0xe8,
+    0xe9,
+    0xea,
+    0xf1,
+    0xf2,
+    0xf3,
+    0xf4,
+    0xf5,
+    0xf6,
+    0xf7,
+    0xf8,
+    0xf9,
+    0xfa,
+  ],
+)
+
+fn ac_chroma() -> Codes = codes(
+  [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119],
+  values: [
+    0x00,
+    0x01,
+    0x02,
+    0x03,
+    0x11,
+    0x04,
+    0x05,
+    0x21,
+    0x31,
+    0x06,
+    0x12,
+    0x41,
+    0x51,
+    0x07,
+    0x61,
+    0x71,
+    0x13,
+    0x22,
+    0x32,
+    0x81,
+    0x08,
+    0x14,
+    0x42,
+    0x91,
+    0xa1,
+    0xb1,
+    0xc1,
+    0x09,
+    0x23,
+    0x33,
+    0x52,
+    0xf0,
+    0x15,
+    0x62,
+    0x72,
+    0xd1,
+    0x0a,
+    0x16,
+    0x24,
+    0x34,
+    0xe1,
+    0x25,
+    0xf1,
+    0x17,
+    0x18,
+    0x19,
+    0x1a,
+    0x26,
+    0x27,
+    0x28,
+    0x29,
+    0x2a,
+    0x35,
+    0x36,
+    0x37,
+    0x38,
+    0x39,
+    0x3a,
+    0x43,
+    0x44,
+    0x45,
+    0x46,
+    0x47,
+    0x48,
+    0x49,
+    0x4a,
+    0x53,
+    0x54,
+    0x55,
+    0x56,
+    0x57,
+    0x58,
+    0x59,
+    0x5a,
+    0x63,
+    0x64,
+    0x65,
+    0x66,
+    0x67,
+    0x68,
+    0x69,
+    0x6a,
+    0x73,
+    0x74,
+    0x75,
+    0x76,
+    0x77,
+    0x78,
+    0x79,
+    0x7a,
+    0x82,
+    0x83,
+    0x84,
+    0x85,
+    0x86,
+    0x87,
+    0x88,
+    0x89,
+    0x8a,
+    0x92,
+    0x93,
+    0x94,
+    0x95,
+    0x96,
+    0x97,
+    0x98,
+    0x99,
+    0x9a,
+    0xa2,
+    0xa3,
+    0xa4,
+    0xa5,
+    0xa6,
+    0xa7,
+    0xa8,
+    0xa9,
+    0xaa,
+    0xb2,
+    0xb3,
+    0xb4,
+    0xb5,
+    0xb6,
+    0xb7,
+    0xb8,
+    0xb9,
+    0xba,
+    0xc2,
+    0xc3,
+    0xc4,
+    0xc5,
+    0xc6,
+    0xc7,
+    0xc8,
+    0xc9,
+    0xca,
+    0xd2,
+    0xd3,
+    0xd4,
+    0xd5,
+    0xd6,
+    0xd7,
+    0xd8,
+    0xd9,
+    0xda,
+    0xe2,
+    0xe3,
+    0xe4,
+    0xe5,
+    0xe6,
+    0xe7,
+    0xe8,
+    0xe9,
+    0xea,
+    0xf2,
+    0xf3,
+    0xf4,
+    0xf5,
+    0xf6,
+    0xf7,
+    0xf8,
+    0xf9,
+    0xfa,
+  ],
+)
+
+fn descale(x: Int, n: Int) -> Int = (x + 1.shift_left(n - 1) + 1.shift_left(40)).shift_right(n) - 1.shift_left(
+  40 - n,
+)
+
+// libjpeg's accurate integer DCT (jfdctint.c): rows, then columns. The result is 8 times too big.
+fn transform(inout d: List[Int]) -> Unit {
+  for pass in 0..<2 {
+    let step = if pass == 0 { 1 } else { 8 }
+    for line in 0..<8 {
+      let at = if pass == 0 { 8 * line } else { line }
+      let x0 = d[at] + d[at + 7 * step]
+      let x1 = d[at + step] + d[at + 6 * step]
+      let x2 = d[at + 2 * step] + d[at + 5 * step]
+      let x3 = d[at + 3 * step] + d[at + 4 * step]
+      var y0 = d[at] - d[at + 7 * step]
+      var y1 = d[at + step] - d[at + 6 * step]
+      var y2 = d[at + 2 * step] - d[at + 5 * step]
+      var y3 = d[at + 3 * step] - d[at + 4 * step]
+      let t10 = x0 + x3
+      let t13 = x0 - x3
+      let t11 = x1 + x2
+      let t12 = x1 - x2
+      let shift = if pass == 0 { 11 } else { 15 }
+      d[at] = if pass == 0 { (t10 + t11) * 4 } else { descale(t10 + t11, n: 2) }
+      d[at + 4 * step] = if pass == 0 { (t10 - t11) * 4 } else { descale(t10 - t11, n: 2) }
+      let z1 = (t12 + t13) * 4433
+      d[at + 2 * step] = descale(z1 + t13 * 6270, n: shift)
+      d[at + 6 * step] = descale(z1 - t12 * 15137, n: shift)
+      let a = y3 + y0
+      let b = y2 + y1
+      let c = y3 + y1
+      let e = y2 + y0
+      let z5 = (c + e) * 9633
+      let za = -a * 7373
+      let zb = -b * 20995
+      let zc = -c * 16069 + z5
+      let ze = -e * 3196 + z5
+      y3 = y3 * 2446 + za + zc
+      y2 = y2 * 16819 + zb + ze
+      y1 = y1 * 25172 + zb + zc
+      y0 = y0 * 12299 + za + ze
+      d[at + 7 * step] = descale(y3, n: shift)
+      d[at + 5 * step] = descale(y2, n: shift)
+      d[at + 3 * step] = descale(y1, n: shift)
+      d[at + step] = descale(y0, n: shift)
+    }
+  }
+}
+
+record Writer {
+  out: Bytes
+  acc: Int
+  have: Int
+}
+
+impl Writer {
+  fn put(inout self, value: Int, n: Int) -> Unit {
+    self.acc = (self.acc.shift_left(n) + value.bit_and(1.shift_left(n) - 1)).bit_and(0xffffffffff)
+    self.have += n
+    while self.have >= 8 {
+      self.have -= 8
+      let b = self.acc.shift_right(self.have).bit_and(255)
+      self.out.push(b)
+      if b == 255 { self.out.push(0) }
+    }
+  }
+
+  fn symbol(inout self, c: Codes, s: Int) -> Unit {
+    self.put(c.code[s], n: c.length[s])
+  }
+
+  // The size of `v` as a symbol with `run`, then its bits.
+  fn number(inout self, c: Codes, run: Int, v: Int) -> Unit {
+    var size = 0
+    var left = v.abs()
+    while left > 0 {
+      size += 1
+      left /= 2
+    }
+    self.symbol(c, s: run * 16 + size)
+    self.put(if v < 0 { v - 1 } else { v }, n: size)
+  }
+}
+
+// One component's samples, padded to whole MCUs by repeating the last column and row.
+record Plane {
+  across: Int
+  down: Int
+  data: Bytes
+}
+
+record Coder {
+  quant: List[Int]
+  dc: Codes
+  ac: Codes
+  order: List[Int]
+}
+
+impl Coder {
+  fn block(self, inout w: Writer, plane: Plane, x: Int, y: Int, inout last: Int) -> Unit {
+    var d: List[Int] = []
+    for j in 0..<8 {
+      for i in 0..<8 {
+        d.push(plane.data[(y + j) * plane.across + x + i] - 128)
+      }
+    }
+    transform(inout d)
+    for i in 0..<64 {
+      let divisor = self.quant[i] * 8
+      let v = d[i]
+      d[i] = if v < 0 { -((-v + divisor / 2) / divisor) } else { (v + divisor / 2) / divisor }
+    }
+    w.number(self.dc, run: 0, v: d[0] - last)
+    last = d[0]
+    var run = 0
+    for k in 1..<64 {
+      let v = d[self.order[k]]
+      if v == 0 {
+        run += 1
+        continue
+      }
+      while run > 15 {
+        w.symbol(self.ac, s: 0xf0)
+        run -= 16
+      }
+      w.number(self.ac, run: run, v: v)
+      run = 0
+    }
+    if run > 0 { w.symbol(self.ac, s: 0) }
+  }
+}
+
+fn marker(inout out: Bytes, kind: Int, body: Bytes) -> Unit {
+  out.push(0xff)
+  out.push(kind)
+  out.push_u16_be(body.len() + 2)
+  out.append(body)
+}
+
+// The planes of `image` with `parts` colour components (1 or 3), padded to multiples of `block`.
+// Transparency is put on white.
+fn planes(image: Image, parts: Int, block: Int) -> List[Plane] {
+  let across = (image.width + block - 1) / block * block
+  let down = (image.height + block - 1) / block * block
+  var out: List[Plane] = []
+  for c in 0..<parts {
+    out.push(Plane(across: across, down: down, data: Bytes.zeros(across * down)))
+  }
+  for y in 0..<down {
+    let row = y.min(image.height - 1) * image.width
+    for x in 0..<across {
+      let at = (row + x.min(image.width - 1)) * 4
+      var r = image.pixels[at]
+      var g = image.pixels[at + 1]
+      var b = image.pixels[at + 2]
+      let a = image.pixels[at + 3]
+      if a != 255 {
+        r = (r * a + 255 * (255 - a) + 127) / 255
+        g = (g * a + 255 * (255 - a) + 127) / 255
+        b = (b * a + 255 * (255 - a) + 127) / 255
+      }
+      let to = y * across + x
+      // libjpeg's conversion in parts of 2^16.
+      out[0].data[to] = (19595 * r + 38470 * g + 7471 * b + 32768) / 65536
+      if parts == 3 {
+        out[1].data[to] = (-11059 * r - 21709 * g + 32768 * b + 8421375) / 65536
+        out[2].data[to] = (32768 * r - 27439 * g - 5329 * b + 8421375) / 65536
+      }
+    }
+  }
+  out
+}
+
+// Half the size in both directions: the mean of four, rounded down and up in turn.
+fn halved(p: Plane) -> Plane {
+  let across = p.across / 2
+  let down = p.down / 2
+  var data = Bytes.zeros(across * down)
+  for y in 0..<down {
+    for x in 0..<across {
+      let at = 2 * y * p.across + 2 * x
+      let sum = p.data[at] + p.data[at + 1] + p.data[at + p.across] + p.data[at + p.across + 1]
+      data[y * across + x] = (sum + 1 + x % 2) / 4
+    }
+  }
+  Plane(across: across, down: down, data: data)
+}
+
+// How a picture is written as JPEG.
+pub record JpegOptions {
+  // 1 to 100: how much of the detail is kept.
+  pub quality: Int
+  // Keep colour at full resolution; else it is kept at half, which the eye hardly sees in
+  // photographs.
+  pub full_color: Bool
+}
+
+pub fn options() -> JpegOptions = JpegOptions(quality: 75, full_color: false)
+
+// `image` as a baseline JPEG: grey when every pixel is, else colour.
+pub fn write_jpeg(image: Image, options: JpegOptions) -> Bytes
+  requires image.width <= 65535 and image.height <= 65535
+{
+  var grey = true
+  for i in 0..<image.width * image.height {
+    let r = image.pixels[4 * i]
+    if r != image.pixels[4 * i + 1] or r != image.pixels[4 * i + 2] {
+      grey = false
+      break
+    }
+  }
+  let parts = if grey { 1 } else { 3 }
+  let half = not grey and not options.full_color
+  let block = if half { 16 } else { 8 }
+  var p = planes(image, parts: parts, block: block)
+  if half {
+    p[1] = halved(p[1])
+    p[2] = halved(p[2])
+  }
+  let order = zigzag()
+  let luma = Coder(
+    quant: scaled(luma_table(), quality: options.quality),
+    dc: dc_luma(),
+    ac: ac_luma(),
+    order: order,
+  )
+  let chroma = Coder(
+    quant: scaled(chroma_table(), quality: options.quality),
+    dc: dc_chroma(),
+    ac: ac_chroma(),
+    order: order,
+  )
+
+  var out = Bytes.empty()
+  out.push(0xff)
+  out.push(0xd8)
+  var head = Bytes.from_text("JFIF\u{0}")
+  for v in [1, 1, 0, 0, 1, 0, 1, 0, 0] {
+    head.push(v)
+  }
+  marker(inout out, kind: 0xe0, body: head)
+  for t in 0..<(if grey { 1 } else { 2 }) {
+    var body = Bytes.empty()
+    body.push(t)
+    for k in 0..<64 {
+      body.push(if t == 0 { luma.quant[order[k]] } else { chroma.quant[order[k]] })
+    }
+    marker(inout out, kind: 0xdb, body: body)
+  }
+  var frame = Bytes.empty()
+  frame.push(8)
+  frame.push_u16_be(image.height)
+  frame.push_u16_be(image.width)
+  frame.push(parts)
+  for c in 0..<parts {
+    frame.push(c + 1)
+    frame.push(if c == 0 and half { 0x22 } else { 0x11 })
+    frame.push(if c == 0 { 0 } else { 1 })
+  }
+  marker(inout out, kind: 0xc0, body: frame)
+  var tables = [(0x00, luma.dc), (0x10, luma.ac)]
+  if not grey {
+    tables.push((0x01, chroma.dc))
+    tables.push((0x11, chroma.ac))
+  }
+  for (id, c) in tables {
+    var body = Bytes.empty()
+    body.push(id)
+    for n in c.counts {
+      body.push(n)
+    }
+    for v in c.values {
+      body.push(v)
+    }
+    marker(inout out, kind: 0xc4, body: body)
+  }
+  var scan = Bytes.empty()
+  scan.push(parts)
+  for c in 0..<parts {
+    scan.push(c + 1)
+    scan.push(if c == 0 { 0x00 } else { 0x11 })
+  }
+  scan.push(0)
+  scan.push(63)
+  scan.push(0)
+  marker(inout out, kind: 0xda, body: scan)
+
+  var w = Writer(out: out, acc: 0, have: 0)
+  var last0 = 0
+  var last1 = 0
+  var last2 = 0
+  for my in 0..<p[0].down / block {
+    for mx in 0..<p[0].across / block {
+      for j in 0..<block / 8 {
+        for i in 0..<block / 8 {
+          luma.block(
+            inout w,
+            plane: p[0],
+            x: mx * block + 8 * i,
+            y: my * block + 8 * j,
+            last: inout last0,
+          )
+        }
+      }
+      if not grey {
+        chroma.block(inout w, plane: p[1], x: mx * 8, y: my * 8, last: inout last1)
+        chroma.block(inout w, plane: p[2], x: mx * 8, y: my * 8, last: inout last2)
+      }
+    }
+  }
+  // The last byte is filled with ones.
+  if w.have > 0 { w.put(127, n: 8 - w.have) }
+  var done = w.out
+  done.push(0xff)
+  done.push(0xd9)
+  done
+}
