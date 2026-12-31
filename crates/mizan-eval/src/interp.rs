@@ -831,7 +831,7 @@ impl<'a> Interp<'a> {
     /// reference to it and changes it in place, and moved back when the call returns or panics:
     /// whoever owns a resource then drops the value the callee left. Nothing reads the places in
     /// between: the callee has its own environment, and the checker keeps the places of one call
-    /// in different variables. `dyn_recv`: the receiver's place holds a `dyn` value, and the
+    /// apart (different variables, or different fields of one). `dyn_recv`: the receiver's place holds a `dyn` value, and the
     /// callee takes the value inside.
     fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, dyn_recv: bool, e: &'a Expr) -> R<'a, Value<'a>> {
         self.lend(places, vals, dyn_recv, e, |s, vals, finals| s.call_decl(d, tyenv, Vec::new(), vals, e.span, finals))

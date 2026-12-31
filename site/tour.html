@@ -565,7 +565,7 @@ Point(x: 1, y: 2) Point(x: 11, y: 2) 2 1</code></pre><!-- /out -->
         <figcaption class="bar">inout_alias.mz, line 11</figcaption>
         <!-- code:inout_alias.mz#L11-L11 --><pre class="code" data-lang="mizan" tabindex="0"><code>  <span class="c-fn">swap</span>(<span class="c-kw">inout</span> x, b: <span class="c-kw">inout</span> x)</code></pre><!-- /code -->
         <!-- out:inout_alias.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check inout_alias.mz</span>
-<span class="t-err">error[M0208]:</span> `x` is passed as `inout` more than once; inout arguments must not alias
+<span class="t-err">error[M0208]:</span> `x` is passed as `inout` more than once; inout arguments must be different variables, or different fields of one
 <span class="t-loc">  --&gt; inout_alias.mz:11:26</span>
 <span class="t-gut">   |</span>
 <span class="t-gut">11 |</span>   swap(inout x, b: inout x)

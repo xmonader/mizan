@@ -1,0 +1,54 @@
+// Two places of one variable that do not part at a field name may overlap.
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+module main
+
+record In {
+  n: Int
+  m: Int
+}
+
+record Out {
+  x: In
+  y: In
+  xs: List[In]
+}
+
+fn mix(inout o: Out, inout i: In) -> Unit {
+  o.x = i
+}
+
+fn two(inout a: In, inout b: Int) -> Unit {
+  b = a.n
+}
+
+fn ins(inout a: In, inout b: In) -> Unit {
+  a = b
+}
+
+impl Out {
+  fn take(inout self, inout i: In) -> Unit {
+    self.y = i
+  }
+  fn go(inout self) -> Unit {
+    self.take(inout self.x)
+  }
+}
+
+fn three(inout a: Int, inout b: Int, inout c: In) -> Unit {
+  a = b
+}
+
+fn main() -> Unit {
+  let i = In(n: 1, m: 2)
+  var o = Out(x: i, y: i, xs: [i, i])
+  mix(inout o, i: inout o.x)
+  two(inout o.x, b: inout o.x.n)
+  ins(inout o.xs[0], b: inout o.xs[1])
+  two(inout o.xs[0], b: inout o.xs[1].n)
+  three(inout o.x.n, b: inout o.y.n, c: inout o.x)
+}

@@ -1,4 +1,4 @@
-error[M0208]: `x` is passed as `inout` more than once; inout arguments must not alias
+error[M0208]: `x` is passed as `inout` more than once; inout arguments must be different variables, or different fields of one
   --> inout_alias.mz:11:26
    |
 11 |   swap(inout x, b: inout x)

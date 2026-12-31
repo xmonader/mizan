@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- Two `inout` places of one call may be different fields of one variable: `swap(inout p.a, b: inout p.b)`,
+  `self.log.add(inout self.next)`. Invariants are checked when both are written, also by the prover.
 - `import std.url.{Url as WebUrl}` gives an imported type, trait, function, constant, macro or variant
   another name, so a module can use its own `Url` next to the one of the library. A variant can be
   imported by itself. `mizan pkg diff-api` shows imported types with their module

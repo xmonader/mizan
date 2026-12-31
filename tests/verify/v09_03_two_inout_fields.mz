@@ -1,0 +1,67 @@
+// Two fields of one variable as `inout`: both writes count, and an invariant over both fields is
+// checked after the second.
+// expect-proved: 19
+// expect-run: Span(lo: 5, hi: 6) Pair(l: Span(lo: 2, hi: 3), r: Span(lo: 0, hi: 9))
+module main
+
+record Span {
+  lo: Int
+  hi: Int
+  invariant lo <= hi
+}
+
+record Pair {
+  l: Span
+  r: Span
+}
+
+@proved fn shift(inout x: Int, inout y: Int) -> Unit
+  requires x <= y and y < 1000
+  ensures x == old(y)
+  ensures y == old(y) + 1
+{
+  x = y
+  y = y + 1
+}
+
+@proved fn step(inout s: Span) -> Unit
+  requires s.hi < 1000
+  ensures s.lo == old(s.hi)
+  ensures s.hi == old(s.hi) + 1
+{
+  shift(inout s.lo, y: inout s.hi)
+}
+
+@proved fn nested(inout p: Pair) -> Unit
+  requires p.l.hi < 1000
+  ensures p.l.lo == old(p.l.hi)
+  ensures p.l.hi == old(p.l.hi) + 1
+  ensures p.r == old(p.r)
+{
+  shift(inout p.l.lo, y: inout p.l.hi)
+}
+
+@proved fn zero(inout y: Int, inout x: Int) -> Unit
+  ensures y == 0 and x == 0
+{
+  y = 0
+  x = 0
+}
+
+@proved fn across(inout p: Pair) -> Unit
+  requires p.l.hi >= 0 and p.r.hi >= 0
+  ensures p.l.lo == 0 and p.r.lo == 0
+  ensures p.r.hi == old(p.r.hi)
+{
+  zero(inout p.l.lo, x: inout p.r.lo)
+}
+
+fn main(sys: System) -> Unit {
+  var s = Span(lo: 1, hi: 5)
+  step(inout s)
+  var p = Pair(l: Span(lo: 1, hi: 2), r: Span(lo: -4, hi: 9))
+  across(inout p)
+  p.l = Span(lo: 1, hi: 2)
+  nested(inout p)
+  sys.out.print_line("${s} ${p}")
+}

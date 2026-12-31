@@ -1,0 +1,109 @@
+// Two places of one call may be different fields of one variable. Both are written when the call
+// returns, a copy made before keeps its values, and invariants are checked after both writes.
+module main
+
+record Pair {
+  a: List[Int]
+  b: List[Int]
+  invariant a.len() == b.len()
+}
+
+record Side {
+  n: Int
+  log: List[String]
+}
+
+record Tree {
+  left: Side
+  right: Side
+  names: Map[String, Side]
+}
+
+record Log {
+  lines: List[String]
+}
+
+record Machine {
+  log: Log
+  next: Int
+  sides: List[Side]
+}
+
+resource record Res {
+  n: Int
+  log: List[Int]
+  drop {
+    ()
+  }
+}
+
+fn both(inout x: List[Int], inout y: List[Int]) -> Int {
+  y.push(x.len())
+  x.push(7)
+  x.len() + y.len()
+}
+
+fn swap[T](inout x: T, inout y: T) -> Unit {
+  let t = x
+  x = y
+  y = t
+}
+
+fn note(inout n: Int, inout log: List[String]) -> Unit {
+  n += 1
+  log.push("n${n}")
+}
+
+impl Pair {
+  fn grow(inout self) -> Int = both(inout self.a, y: inout self.b)
+}
+
+impl Log {
+  fn add(inout self, inout id: Int, text: String) -> Unit {
+    self.lines.push("${id} ${text}")
+    id += 1
+  }
+}
+
+impl Machine {
+  fn step(inout self, text: String) -> Unit {
+    self.log.add(inout self.next, text: "${text} of ${self.next}")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  var p = Pair(a: [1], b: [2])
+  let before = p
+  out.print_line("${both(inout p.a, y: inout p.b)} ${p.grow()} ${p} ${before}")
+  swap(inout p.b, y: inout p.a)
+  out.print_line("${p}")
+  let s = Side(n: 0, log: [])
+  var t = Tree(left: s, right: s, names: Map.from([("k", s)]))
+  swap(inout t.left.n, y: inout t.right.n)
+  note(inout t.left.n, log: inout t.left.log)
+  note(inout t.left.n, log: inout t.right.log)
+  note(inout t.names["k"].n, log: inout t.names["k"].log)
+  swap(inout t.left, y: inout t.right)
+  out.print_line("${t} ${s}")
+  var m = Machine(log: Log(lines: []), next: 1, sides: [s, s])
+  let old = m
+  m.step("a")
+  m.step("b")
+  let f = note
+  f(inout m.sides[0].n, inout m.sides[1].log)
+  f(inout m.sides[1].n, inout m.sides[1].log)
+  out.print_line("${m}")
+  out.print_line("${old}")
+  var pair = (1, 2)
+  swap(inout pair.0, y: inout pair.1)
+  out.print_line("${pair}")
+  var r = Res(n: 3, log: [])
+  push_to(inout r.log, n: inout r.n)
+  out.print_line("${r.n} ${r.log}")
+}
+
+fn push_to(inout log: List[Int], inout n: Int) -> Unit {
+  log.push(n)
+  n = 0
+}

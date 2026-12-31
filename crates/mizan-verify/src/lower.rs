@@ -179,6 +179,9 @@ pub struct Lw<'p, 'a> {
     pub self_sub: Option<Ty>,
     relies: Vec<String>,
     sites: Vec<Site>,
+    /// Storing into a part of a record that a later store of the same call completes: its
+    /// invariants and refinements are checked after that one.
+    half: bool,
 }
 
 fn list_elem(t: &Ty) -> Option<Ty> {
@@ -248,6 +251,15 @@ fn root(place: &Expr) -> Option<&str> {
         ExprKind::Ident(n) => Some(n),
         ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } => root(recv),
         _ => None,
+    }
+}
+
+/// Is `p` a variable, or a field of a field of one, without elements on the way?
+fn fields_only(p: &Expr) -> bool {
+    match &p.kind {
+        ExprKind::Ident(_) => true,
+        ExprKind::Field { recv, .. } => fields_only(recv),
+        _ => false,
     }
 }
 
@@ -356,6 +368,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             self_sub: None,
             relies: Vec::new(),
             sites: Vec::new(),
+            half: false,
         }
     }
 
@@ -779,7 +792,7 @@ impl<'p, 'a> Lw<'p, 'a> {
 
     fn record_invariants(&mut self, name: &str, vals: &[T], span: Span) -> R<()> {
         let r = self.p.records[name];
-        if r.invariants.is_empty() {
+        if r.invariants.is_empty() || self.half {
             return Ok(());
         }
         self.push();
@@ -1677,7 +1690,7 @@ impl<'p, 'a> Lw<'p, 'a> {
     fn assign_place(&mut self, target: &Expr, v: T, whole: bool, at: Span) -> R<()> {
         let tt = self.ty(target);
         let mut v = v;
-        if whole && self.p.refinement(&tt).is_some() {
+        if whole && !self.half && self.p.refinement(&tt).is_some() {
             let n = self.temp(&tt, at)?;
             self.emit(S::Assign(n.clone(), v));
             v = T::var(n);
@@ -1912,7 +1925,24 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
         }
         // Storing into a field or an element checks the invariants of the records around it.
+        // The call has written all its places by then, so two fields of one variable are stored
+        // first and checked together. (Not elements: reading one from a map assumes its
+        // invariant, which a half-written one may not have.)
+        let two = |p: &Expr| fields_only(p) && places.iter().filter(|(_, q)| root(q) == root(p) && fields_only(q)).count() > 1;
+        let mut check = Vec::new();
         for (place, v) in writes {
+            if two(place) {
+                self.half = true;
+                let r = self.assign_place(place, v, true, e.span);
+                self.half = false;
+                r?;
+                check.push(place);
+            } else {
+                self.change_place(place, v, true, e.span)?;
+            }
+        }
+        for place in check {
+            let v = self.expr(place)?;
             self.change_place(place, v, true, e.span)?;
         }
         Ok(res)

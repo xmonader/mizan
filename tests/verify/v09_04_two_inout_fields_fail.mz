@@ -1,0 +1,53 @@
+// Neither the invariant nor the first of two writes is forgotten.
+// expect-fail: M0906
+// expect-fail: M0907
+module main
+
+record Span {
+  lo: Int
+  hi: Int
+  invariant lo <= hi
+}
+
+record Pair {
+  l: Span
+  r: Span
+}
+
+@proved fn set(inout x: Int, inout y: Int) -> Unit
+  ensures x == 1 and y == 0
+{
+  x = 1
+  y = 0
+}
+
+@proved fn broken(inout s: Span) -> Unit {
+  set(inout s.lo, y: inout s.hi)
+}
+
+@proved fn first_broken(inout p: Pair) -> Unit
+  requires p.l.hi == 0 and p.r.lo == 0
+{
+  set(inout p.l.lo, y: inout p.r.hi)
+}
+
+@proved fn in_map(inout m: Map[String, Span]) -> Unit
+  requires m.contains_key("k")
+  ensures false
+{
+  set(inout m["k"].lo, y: inout m["k"].hi)
+}
+
+@proved fn forgets(inout s: Span) -> Unit
+  ensures s.lo == old(s.lo)
+{
+  swap(inout s.hi, y: inout s.lo)
+}
+
+@proved fn swap(inout x: Int, inout y: Int) -> Unit
+  ensures x == old(x) and y == old(x)
+{
+  y = x
+}
+
+fn main() -> Unit {}

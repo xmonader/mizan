@@ -5,8 +5,9 @@
 //! an argument may read a variable the call changes (`d.push(d.len())` passes the length before
 //! the push), but `M0208` rejects a call that
 //!
-//! - changes the same variable through two of its places (`swap(inout x, b: inout x)`), also
-//!   through different fields or elements of it, or
+//! - changes two places of one variable that may overlap (`swap(inout x, b: inout x)`,
+//!   `swap(inout xs[i], b: inout xs[j])`): only places that part at a field name are known to be
+//!   apart (`swap(inout p.a, b: inout p.b)`), or
 //! - has an argument or an index that itself changes, assigns or moves a variable the call
 //!   changes (`add(inout a, x: a.pop().or(0))`): there is no one obvious order.
 //!
@@ -74,24 +75,49 @@ fn root(place: &Expr) -> Option<&str> {
     split(place, &mut Vec::new())
 }
 
+/// The fields (`None`: an element) on the way from the variable to `place`.
+fn steps<'e>(place: &'e Expr, out: &mut Vec<Option<&'e str>>) {
+    match &place.kind {
+        ExprKind::Field { recv, name, .. } => {
+            steps(recv, out);
+            out.push(Some(name));
+        }
+        ExprKind::Index { recv, .. } => {
+            steps(recv, out);
+            out.push(None);
+        }
+        _ => {}
+    }
+}
+
+/// Do two places of one variable part at a field: `p.a.x` and `p.b`, `xs[i].a` and `xs[j].b`?
+fn apart(a: &Expr, b: &Expr) -> bool {
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    steps(a, &mut x);
+    steps(b, &mut y);
+    x.iter().zip(&y).any(|(p, q)| p != q)
+}
+
 fn call<'e>(ann: &Annotations, recv: Option<&'e Expr>, args: &'e [Arg], diags: &mut Vec<Diagnostic>) {
     let mut roots: Vec<&str> = Vec::new();
+    let mut seen: Vec<&'e Expr> = Vec::new();
     // Evaluated before the places are borrowed: the other arguments and the indices of places.
     let mut before: Vec<&'e Expr> = Vec::new();
     let is_recv = |a: &Arg| recv.is_some_and(|r| std::ptr::eq(r, &a.value));
     let places = recv.into_iter().chain(args.iter().filter(|a| a.inout && !is_recv(a)).map(|a| &a.value));
     for p in places {
         let Some(n) = split(p, &mut before) else { continue };
-        if roots.contains(&n) {
+        if seen.iter().any(|q| root(q) == Some(n) && !apart(p, q)) {
             let msg = if recv.is_some_and(|r| root(r) == Some(n)) {
-                format!("`{n}` is the receiver this call changes and also an `inout` argument of it; the places a call changes must be different variables")
+                format!("`{n}` is the receiver this call changes and also an `inout` argument of it; the places a call changes must be different variables, or different fields of one")
             } else {
-                format!("`{n}` is passed as `inout` more than once; inout arguments must not alias")
+                format!("`{n}` is passed as `inout` more than once; inout arguments must be different variables, or different fields of one")
             };
             diags.push(Diagnostic::new("M0208", p.span, msg));
-        } else {
+        } else if !roots.contains(&n) {
             roots.push(n);
         }
+        seen.push(p);
     }
     if roots.is_empty() {
         return;
