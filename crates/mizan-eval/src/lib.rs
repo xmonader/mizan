@@ -14,6 +14,7 @@ mod iowait;
 mod signals;
 pub mod net;
 mod pow;
+pub mod profile;
 pub mod sched;
 mod text;
 pub mod value;

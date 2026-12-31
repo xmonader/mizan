@@ -1,5 +1,6 @@
 //! `mizan run | check | test <file.mz>`.
 mod pkg;
+mod profile;
 
 use mizan_eval::{Interp, LawOutcome};
 use mizan_syntax::SourceMap;
@@ -15,6 +16,9 @@ mod repl;
 const USAGE: &str = "usage:
   mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [program args...]
                                           check, then run `main`
+  mizan profile [-o dir] <file.mz|project> [program args...]
+                                          like run, then report the time spent in each function
+                                          (docs/profile.md)
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
   mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
@@ -116,6 +120,24 @@ fn real_main() -> u8 {
     }
     if args.len() == 2 && args[0] == "new" {
         return new_project(&args[1]);
+    }
+    // `mizan profile` is `mizan run` with a clock; its own option comes before the file.
+    let mut profile_out = None;
+    if args.first().map(|a| a == "profile").unwrap_or(false) {
+        args[0] = "run".into();
+        let mut dir = None;
+        if args.get(1).is_some_and(|a| a == "-o") {
+            if args.len() < 3 {
+                eprintln!("error: `-o` needs a directory");
+                return 1;
+            }
+            dir = Some(std::path::PathBuf::from(args.remove(2)));
+            args.remove(1);
+        }
+        profile_out = Some(dir.unwrap_or_else(|| {
+            let base = args.get(1).map(std::path::Path::new).filter(|p| p.is_dir()).unwrap_or(std::path::Path::new("."));
+            base.join(".mizan-cache").join("profile")
+        }));
     }
     let trust = match args.iter().position(|a| a == "--trust-proofs") {
         Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
@@ -258,7 +280,11 @@ fn real_main() -> u8 {
                 return 1;
             }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
-            match it.run_main() {
+            let profiled = profile_out.map(|dir| profile::Run { profile: Default::default(), dir, started: std::time::Instant::now() });
+            if let Some(p) = &profiled {
+                it.set_profile(&p.profile, &mods);
+            }
+            let status = match it.run_main() {
                 Ok(None) => match it.end_output() {
                     None => 0,
                     Some(e) => {
@@ -274,7 +300,14 @@ fn real_main() -> u8 {
                     eprint!("{}", p.render(&sm));
                     1
                 }
+            };
+            if let Some(p) = &profiled {
+                // The program's output first, then the tasks' times, complete once it is dropped.
+                let _ = it.end_output();
+                drop(it);
+                profile::report(p);
             }
+            status
         }
         _ => {
             let mut it = Interp::new(&mods, &info, &sm, out, args);

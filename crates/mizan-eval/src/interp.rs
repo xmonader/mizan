@@ -3,6 +3,7 @@
 //! contracts, invariants, refinements and loop measures.
 use mizan_check::names::{self, plain};
 use crate::coverage::{expr_key, no_else, stmt_key, Coverage};
+use crate::profile::{function_name, place, Lane, Profile};
 use crate::value::*;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
@@ -203,6 +204,10 @@ pub struct Interp<'a> {
     owned: Vec<usize>,
     /// Counts what runs, for `mizan test --coverage`.
     coverage: Option<Arc<Coverage>>,
+    /// The call stack with its times, for `mizan profile`.
+    lane: Option<Box<Lane>>,
+    /// The names of methods' types and modules, by declaration, for the profile.
+    owners: Arc<HashMap<usize, (Option<String>, Option<String>)>>,
 }
 
 #[path = "stdlib.rs"]
@@ -447,6 +452,8 @@ impl<'a> Interp<'a> {
             select_turn: HashMap::new(),
             owned: Vec::new(),
             coverage: None,
+            lane: None,
+            owners: Default::default(),
             std: Default::default(),
         };
         for m in modules {
@@ -692,6 +699,11 @@ impl<'a> Interp<'a> {
         // A built-in written in Mizan does not count towards the call depth.
         let core = d.name.starts_with(mizan_check::CORE_PREFIX);
         self.depth += usize::from(!core);
+        if let Some(l) = self.lane.as_mut().filter(|_| !core) {
+            let key = d as *const FnDecl as usize;
+            let (owner, module) = self.owners.get(&key).map_or((None, None), |(o, m)| (o.as_deref(), m.as_deref()));
+            l.enter(key, || function_name(d, owner, module, self.sm));
+        }
         let r = self.with_env(env, |s| {
             for (i, p) in d.params.iter().enumerate() {
                 if p.sink && s.info.ann.own.owner_params.contains(&p.span) {
@@ -768,6 +780,9 @@ impl<'a> Interp<'a> {
             s.leave(0, r)
         });
         self.depth -= usize::from(!core);
+        if let Some(l) = self.lane.as_mut().filter(|_| !core) {
+            l.leave();
+        }
         self.in_old = saved_old;
         self.tyenv = saved_ty;
         match r {
@@ -1012,6 +1027,9 @@ impl<'a> Interp<'a> {
                 }
                 let saved_ty = std::mem::replace(&mut self.tyenv, tyenv.clone());
                 self.depth += 1;
+                if let Some(l) = &mut self.lane {
+                    l.enter(&**body as *const Expr as usize, || format!("closure {}", place(body.span, self.sm)));
+                }
                 let r = self.with_env(env, |s| {
                     s.owned = caps;
                     let r = match s.eval(body) {
@@ -1027,6 +1045,9 @@ impl<'a> Interp<'a> {
                     s.leave(0, r)
                 });
                 self.depth -= 1;
+                if let Some(l) = &mut self.lane {
+                    l.leave();
+                }
                 self.tyenv = saved_ty;
                 r
             }
@@ -1350,6 +1371,43 @@ impl<'a> Interp<'a> {
     /// Count what runs from now on in `c`.
     pub fn set_coverage(&mut self, c: Arc<Coverage>) {
         self.coverage = Some(c);
+    }
+
+    /// Time the calls from now on for `profile`, until the interpreter is dropped. `modules` are
+    /// those of the program, which name the functions.
+    pub fn set_profile(&mut self, profile: &Profile, modules: &'a [Module]) {
+        let mut owners = HashMap::new();
+        for m in modules {
+            let module = m.name.as_ref().map(|n| n.join("."));
+            for it in &m.items {
+                let (fns, owner): (&[FnDecl], Option<String>) = match &it.kind {
+                    ItemKind::Fn(f) => (std::slice::from_ref(f), None),
+                    ItemKind::Impl(im) => (&im.methods, Some(mizan_check::type_expr_text(&im.target))),
+                    ItemKind::Trait(t) => (&t.methods, Some(t.name.clone())),
+                    ItemKind::Actor(a) => (&a.handlers, Some(a.name.clone())),
+                    _ => continue,
+                };
+                for f in fns {
+                    owners.insert(f as *const FnDecl as usize, (owner.clone(), module.clone()));
+                }
+            }
+        }
+        self.owners = Arc::new(owners);
+        let mut lane = Lane::new(profile.clone());
+        lane.resume();
+        self.lane = Some(Box::new(lane));
+    }
+
+    /// Run `f`, which waits for something or for another task: the time is not this task's.
+    pub(crate) fn parked<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        if let Some(l) = &mut self.lane {
+            l.pause();
+        }
+        let r = f(self);
+        if let Some(l) = &mut self.lane {
+            l.resume();
+        }
+        r
     }
 
     pub fn eval(&mut self, e: &'a Expr) -> R<'a, Value<'a>> {
@@ -2608,12 +2666,18 @@ impl<'a> Interp<'a> {
         // of its chunk, all made here before the threads start. Results move back after `join`.
         let jobs: Vec<_> = items.chunks(chunk).map(|c| AssertSend((self.worker(), deep(&f), c.iter().map(deep).collect::<Vec<_>>()))).collect();
         let _ = threads;
+        if let Some(l) = &mut self.lane {
+            l.pause();
+        }
         let outs: Vec<Result<Vec<Value<'a>>, Panic>> = std::thread::scope(|sc| {
             let hs: Vec<_> = jobs
                 .into_iter()
                 .map(|job| {
                     std::thread::Builder::new().stack_size(TASK_STACK).spawn_scoped(sc, move || {
                         let (mut w, f, xs) = job.into_inner();
+                        if let Some(l) = &mut w.lane {
+                            l.resume();
+                        }
                         let mut out = Vec::with_capacity(xs.len());
                         let mut failed = None;
                         for x in xs {
@@ -2644,6 +2708,9 @@ impl<'a> Interp<'a> {
                 })
                 .collect()
         });
+        if let Some(l) = &mut self.lane {
+            l.resume();
+        }
         let mut all = Vec::with_capacity(items.len());
         for o in outs {
             match o {
@@ -2687,6 +2754,8 @@ impl<'a> Interp<'a> {
             owned: Vec::new(),
             std: Default::default(),
             coverage: self.coverage.clone(),
+            lane: self.lane.as_ref().map(|l| Box::new(l.fork())),
+            owners: self.owners.clone(),
         }
     }
 
@@ -2722,6 +2791,8 @@ impl<'a> Interp<'a> {
             owned: Vec::new(),
             std: self.std.clone(),
             coverage: self.coverage.clone(),
+            lane: self.lane.as_ref().map(|l| Box::new(l.fork())),
+            owners: self.owners.clone(),
         }
     }
 
@@ -2742,7 +2813,7 @@ impl<'a> Interp<'a> {
         }
         // What was printed is seen before a wait.
         let _ = self.out.flush();
-        self.sched.block(self.me, w).map_err(|m| self.block_panic(m, span))
+        self.parked(|s| s.sched.block(s.me, w)).map_err(|m| self.block_panic(m, span))
     }
 
     /// The end of a task whose scope was cancelled before the task could start: `f` does not run,
@@ -2804,6 +2875,9 @@ impl<'a> Interp<'a> {
         let job: Box<dyn FnOnce() + Send + 'a> = Box::new(move || {
             let (mut child, f, slot) = state.into_inner();
             sched.first_turn(id);
+            if let Some(l) = &mut child.lane {
+                l.resume();
+            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match sched.cancelled(id) {
                 Some(why) => child.unstarted(&f, why, span),
                 None => child.call_value(&f, Vec::new(), span),
@@ -2839,7 +2913,7 @@ impl<'a> Interp<'a> {
             Err(e) => return self.panic(span, format!("cannot start a task: {e}")),
         };
         st.borrow_mut().tasks.push((id, slot.clone(), h));
-        self.sched.start(self.me, id).map_err(|m| self.block_panic(m, span))?;
+        self.parked(|s| s.sched.start(s.me, id)).map_err(|m| self.block_panic(m, span))?;
         let failed = match &*slot.borrow() {
             TaskSlot { result: Some(Err(p)), cancelled: false, .. } => Some(p.clone()),
             _ => None,
@@ -2895,7 +2969,7 @@ impl<'a> Interp<'a> {
             let names: Vec<String> = left.iter().map(|i| format!("#{i}")).collect();
             let what = format!("leave the scope at {loc} (tasks {} have not finished)", names.join(", "));
             let _ = self.out.flush();
-            self.sched.block_always(self.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None, io: None });
+            self.parked(|s| s.sched.block_always(s.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None, io: None }));
         }
         let mut first_panic = None;
         for (_, slot, h) in tasks {

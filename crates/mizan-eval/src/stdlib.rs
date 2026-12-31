@@ -489,13 +489,13 @@ impl<'a> Interp<'a> {
                 if self.handler_depth > 0 {
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                 } else {
-                    self.sched.sleep(self.me, ms).map_err(|m| self.block_panic(m, span))?;
+                    self.parked(|s| s.sched.sleep(s.me, ms)).map_err(|m| self.block_panic(m, span))?;
                 }
                 Value::Unit
             }
             ("clock_yield", Cap::Clock | Cap::FakeClock(_)) => {
                 if self.handler_depth == 0 {
-                    self.sched.yield_now(self.me).map_err(|m| self.block_panic(m, span))?;
+                    self.parked(|s| s.sched.yield_now(s.me)).map_err(|m| self.block_panic(m, span))?;
                 }
                 Value::Unit
             }
