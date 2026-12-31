@@ -61,6 +61,7 @@ fn main(sys: System) {
 | `sql.db.transact`, `transaction`, `retrying_transaction`, `migrate` | work with it unchanged |
 | `db.prepare(statement)` | a `SqliteStatement`: `parameters`, `execute(inout db, params:)`, `query(inout db, params:)` |
 | `db.last_insert_id()`, `db.close()` | |
+| `db.create_function(name, args:, run:, deterministic: false)` | a function of SQL written in Mizan |
 | `sqlite_code(error)` | SQLite's extended result code, e.g. 2067 |
 | `SqlitePool.new(ffi, clock:, path:, options:, size:)`, `.new_in(.., fs:, ..)`, `acquire()`, `share()`, `close()` | connections shared between tasks (`sqlite.pool`) |
 
@@ -82,6 +83,30 @@ Write `TEXT` after `JSON` and `DECIMAL`: without it SQLite turns such text into 
 `1.10` comes back as `1.1`. An expression has no declared type and keeps its storage type. Text
 that is not UTF-8 is an error; select `CAST(c AS BLOB)` to read it. SQLite itself compares and
 changes case only for ASCII.
+
+## Functions written in Mizan
+
+```mizan fragment
+db.create_function(
+  "slug",
+  args: 1,
+  run: fn(args) => match args[0] {
+    SqlText(s: s) => Ok(Value.text(s.to_lower().replace(" ", "-")))
+    _ => Err("slug takes a text")
+  },
+  deterministic: true,
+)?
+let rows = db.query("SELECT slug(title) FROM page", params: [])?
+```
+
+`run` gets the arguments as SQLite stores them (`SqlNull`, `SqlInt`, `SqlFloat`, `SqlText`,
+`SqlBytes`: no column type applies to an argument) and returns a value, or a message that fails
+the statement. `args: -1` takes any number. It runs while the statement runs, on the same thread;
+it cannot use the connection. A panic in it is raised when the statement's step returns. The
+function belongs to the connection: it goes with it, also when the connection returns to its
+pool. Say `deterministic: true` only when the result depends on the arguments alone; SQLite then
+allows it in indexes, and a database with such an index needs the function on every connection
+that writes the table. Aggregates and collations are not supported.
 
 ## Errors
 

@@ -565,6 +565,91 @@ fn pooled(sys: System, dir: String) -> Result[Unit, SqlError] {
   Ok(())
 }
 
+// Functions of SQL written in Mizan.
+fn functions(sys: System) -> Result[Unit, SqlError] {
+  let out = sys.out
+  var db = SqliteConnection.memory(sys.foreign, clock: sys.clock, options: SqliteOptions())?
+  let prefix = "hello, "
+  db.create_function(
+    "greet",
+    args: 1,
+    run: fn(args) => match args[0] {
+      SqlText(s: s) => Ok(Value.text(prefix + s))
+      _ => Err("greet takes a text")
+    },
+  )?
+  db.create_function("total", args: -1, run: fn(args) {
+    var sum = 0
+    for v in args {
+      match v {
+        SqlInt(n: n) => { sum += n }
+        _ => {}
+      }
+    }
+    Ok(Value.int(sum))
+  })?
+  db.create_function("same", args: 1, run: fn(args) => Ok(args[0]), deterministic: true)?
+  let row = db.query_one(
+    "SELECT greet('ada') AS g, total(1, 2, NULL, 39) AS t, total() AS none",
+    params: [],
+  )?
+  check(out, name: "text in and out", ok: row.text("g")? == "hello, ada")
+  check(out, name: "any number of arguments", ok: row.int("t")? == 42 and row.int("none")? == 0)
+  let kinds = db.query_one(
+    "SELECT same(1.5) AS f, same(x'00ff') AS b, same(NULL) IS NULL AS n, same('') AS e",
+    params: [],
+  )?
+  check(
+    out,
+    name: "every kind of value",
+    ok: show(kinds.get("f")?) == "float 1.5" and show(kinds.get("b")?) == "blob 00ff" and kinds.int(
+      "n",
+    )? == 1 and kinds.text("e")? == "",
+  )
+  let _ = db.execute("CREATE TABLE t (name TEXT)", params: [])?
+  let _ = db.execute("INSERT INTO t VALUES ('b'), ('a')", params: [])?
+  let _ = db.execute("CREATE INDEX t_greet ON t (same(name))", params: [])?
+  check(
+    out,
+    name: "in an index and a scan",
+    ok: count(inout db, table: "t WHERE greet(name) > ''")? == 2,
+  )
+  let bad = db.query("SELECT greet(1)", params: [])
+  check(
+    out,
+    name: "its error fails the statement",
+    ok: message_of(bad).contains("greet takes a text"),
+  )
+  let few = db.query("SELECT greet()", params: [])
+  check(out, name: "the number of arguments is checked", ok: message_of(few).contains("greet"))
+  db.create_function("greet", args: 1, run: fn(args) => Ok(Value.text("again")))?
+  check(
+    out,
+    name: "replaced",
+    ok: db.query_one("SELECT greet('ada') AS g", params: [])?.text("g")? == "again",
+  )
+
+  // A connection that goes back to its pool takes its functions with it.
+  let pool = SqlitePool.new(
+    sys.foreign,
+    clock: sys.clock,
+    path: "sqlite-test-files/functions.db",
+    options: SqliteOptions(),
+    size: 1,
+  )
+  {
+    var first = pool.acquire()?
+    first.create_function("mine", args: 0, run: fn(args) => Ok(Value.int(args.len())))?
+    check(out, name: "on a pooled connection", ok: first.query("SELECT mine()", params: []).is_ok())
+  }
+  var second = pool.acquire()?
+  let gone = second.query("SELECT mine()", params: [])
+  check(out, name: "gone from the pool", ok: message_of(gone).contains("mine"))
+  second.close()
+  pool.close()
+  Ok(())
+}
+
 fn run_checks(sys: System, dir: String) -> Result[Unit, SqlError] {
   var db = SqliteConnection.memory(sys.foreign, clock: sys.clock, options: SqliteOptions())?
   values(sys, db: inout db)?
@@ -574,6 +659,7 @@ fn run_checks(sys: System, dir: String) -> Result[Unit, SqlError] {
   hostile(sys, dir: dir)?
   confined(sys, dir: dir)?
   dropped(sys, dir: dir)?
+  functions(sys)?
   pooled(sys, dir: dir)
 }
 
@@ -678,6 +764,7 @@ fn main(sys: System) {
       "box/sub/in.db",
       "box/sub/in.db-wal",
       "box/sub/in.db-shm",
+      "functions.db",
     ] {
       let _ = sys.fs.remove_file(Path.from(dir + "/" + name))
     }

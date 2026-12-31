@@ -4,7 +4,7 @@ module client
 import sql.error.{SqlError, SqlKind}
 import sql.value.{Value, Row, Rows}
 import sql.db.{Database, Isolation}
-import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool, sq_defensive, sq_limit_attached}
+import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool, sq_defensive, sq_limit_attached, sq_function}
 import std.decimal.{Decimal}
 import std.fs.{Fs, FsError, Path}
 
@@ -188,6 +188,21 @@ fn sc_value(cell: Cell, kind: String, column: String) -> Result[Value, SqlError]
   }
 }
 
+// Calls a function of SQL with the stored values as `sql.value.Value`.
+fn sc_apply(run: fn(List[Value]) -> Result[Value, String], cells: List[Cell]) -> Result[Cell, String] {
+  var values: List[Value] = []
+  for cell in cells {
+    match sc_value(cell, kind: "", column: "argument ${values.len() + 1}") {
+      Ok(v) => values.push(v)
+      Err(e) => return Err(e.message_text())
+    }
+  }
+  match sc_cell(run(values)?) {
+    Ok(c) => Ok(c)
+    Err(e) => Err(e.message_text())
+  }
+}
+
 fn sc_kind(declared: String) -> String {
   let words = declared.to_upper().replace("(", " ").words()
   if words.is_empty() { "" } else { words[0] }
@@ -296,6 +311,37 @@ impl SqliteConnection {
 
   // The rowid of the last row this connection inserted.
   pub fn last_insert_id(self) -> Int = sq_last_insert_rowid(self.ffi, db: self.db)
+
+  // Adds a function that SQL on this connection can call, or replaces one of the same name and
+  // number of arguments. `args` of -1 takes any number. `run` gets the arguments as stored (no
+  // column types apply) and gives the result, or a message that fails the statement. A panic in
+  // it is raised when the statement returns. Say `deterministic` when the result depends on the
+  // arguments only, so that SQLite may use it in indexes. Statements run while the connection is
+  // busy cannot reach the connection: `run` cannot capture it.
+  pub fn create_function(
+    inout self,
+    name: String,
+    args: Int,
+    run: fn(List[Value]) -> Result[Value, String],
+    deterministic: Bool = false,
+  ) -> Result[Unit, SqlError] {
+    if name == "" or name.contains("\u{0}") {
+      return Err(SqlError.usage("a function needs a name without NUL characters"))
+    }
+    if args < -1 or args > 127 {
+      return Err(SqlError.usage("a function takes -1 (any number) to 127 arguments, not ${args}"))
+    }
+    let code = sq_function(
+      self.ffi,
+      db: inout self.db,
+      name: name,
+      arity: args,
+      deterministic: deterministic,
+      run: fn(cells) => sc_apply(run, cells: cells),
+    )
+    if code != 0 { return Err(sc_error(sq_last_failure(self.ffi, db: self.db, code: code))) }
+    Ok(())
+  }
 
   // Closes the connection, or gives it back to its pool. Dropping it does the same.
   pub fn close(sink self) -> Unit {}

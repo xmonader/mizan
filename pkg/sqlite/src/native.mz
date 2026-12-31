@@ -14,6 +14,8 @@ foreign "C" lib "sqlite3" header "sqlite3.h" {
   const SQLITE_TEXT: CInt = 3
   const SQLITE_BLOB: CInt = 4
   const SQLITE_UTF8: CInt = 1
+  const SQLITE_DETERMINISTIC: CInt = 0x800
+  const SQLITE_NULL: CInt = 5
   const SQLITE_OPEN_READONLY: CInt = 0x1
   const SQLITE_OPEN_READWRITE: CInt = 0x2
   const SQLITE_OPEN_CREATE: CInt = 0x4
@@ -80,6 +82,57 @@ foreign "C" lib "sqlite3" header "sqlite3.h" {
   fn sqlite3_column_text(stmt: Ptr[Unit], i: CInt) -> Ptr[Unit]
   fn sqlite3_column_blob(stmt: Ptr[Unit], i: CInt) -> Ptr[Unit]
   fn sqlite3_column_bytes(stmt: Ptr[Unit], i: CInt) -> CInt
+
+  // A function of SQL written in Mizan. SQLite keeps it until it is removed or the connection
+  // closes, and gives its closure back with `sqlite3_user_data`. It gets its arguments as an
+  // array of `sqlite3_value *`, of which `Args` names as many as SQLite passes by default.
+  struct Args = "struct { sqlite3_value *v[127]; }" {
+    v: Ptr[Unit][127]
+  }
+  callback Scalar(ctx: Ptr[Unit], argc: CInt, argv: Ptr[Args]) user_data sqlite3_user_data(ctx)
+  fn sqlite3_create_function_v2(
+    db: Ptr[Unit],
+    name: CStr,
+    arity: CInt,
+    flags: CInt,
+    app: Ptr[Unit],
+    run: Kept[Scalar],
+    step: Ptr[Unit],
+    last: Ptr[Unit],
+    destroy: Ptr[Unit],
+  ) -> CInt
+  // The same without a destructor: with no function at all it removes one.
+  fn sqlite3_create_function(
+    db: Ptr[Unit],
+    name: CStr,
+    arity: CInt,
+    flags: CInt,
+    app: Ptr[Unit],
+    run: Ptr[Unit],
+    step: Ptr[Unit],
+    last: Ptr[Unit],
+  ) -> CInt
+  fn sqlite3_user_data(ctx: Ptr[Unit]) -> Ptr[Unit]
+
+  fn sqlite3_value_type(value: Ptr[Unit]) -> CInt
+  fn sqlite3_value_int64(value: Ptr[Unit]) -> Int64
+  fn sqlite3_value_double(value: Ptr[Unit]) -> CDouble
+  fn sqlite3_value_text(value: Ptr[Unit]) -> Ptr[Unit]
+  fn sqlite3_value_blob(value: Ptr[Unit]) -> Ptr[Unit]
+  fn sqlite3_value_bytes(value: Ptr[Unit]) -> CInt
+
+  fn sqlite3_result_null(ctx: Ptr[Unit])
+  fn sqlite3_result_int64(ctx: Ptr[Unit], value: Int64)
+  fn sqlite3_result_double(ctx: Ptr[Unit], value: CDouble)
+  fn sqlite3_result_text64(
+    ctx: Ptr[Unit],
+    data: CBytes,
+    n: UInt64 = len(data),
+    destructor: Int64,
+    encoding: UInt8,
+  )
+  fn sqlite3_result_blob64(ctx: Ptr[Unit], data: CBytes, n: UInt64 = len(data), destructor: Int64)
+  fn sqlite3_result_error(ctx: Ptr[Unit], message: CBytes, n: CInt = len(message))
 }
 
 // The result code of SQLite (extended) and its message.
@@ -107,12 +160,21 @@ pub resource record Db {
   home: Option[Sender[Option[Ptr[Unit]]]]
   texts: List[String]
   stmts: List[Ptr[Unit]]
+  // The functions of SQL that this connection added, each under its name and arity, and their
+  // closures, which live until the connection has let go of them.
+  names: List[(String, Int)]
+  functions: List[Scalar]
   drop {
-    release(ffi, raw: raw, home: home)
+    release(ffi, raw: raw, home: home, names: names)
   }
 }
 
-fn release(ffi: Foreign, raw: Ptr[Unit], home: Option[Sender[Option[Ptr[Unit]]]]) {
+fn release(
+  ffi: Foreign,
+  raw: Ptr[Unit],
+  home: Option[Sender[Option[Ptr[Unit]]]],
+  names: List[(String, Int)],
+) {
   var stmt = sqlite3_next_stmt(raw, after: Ptr.null())
   while not stmt.is_null() {
     let _ = sqlite3_finalize(stmt)
@@ -120,6 +182,19 @@ fn release(ffi: Foreign, raw: Ptr[Unit], home: Option[Sender[Option[Ptr[Unit]]]]
   }
   match home {
     Some(pool) => {
+      // The connection lives on: it must not call the closures that go away with this value.
+      for (name, arity) in names {
+        let _ = sqlite3_create_function(
+          raw,
+          name: name,
+          arity: arity,
+          flags: SQLITE_UTF8,
+          app: Ptr.null(),
+          run: Ptr.null(),
+          step: Ptr.null(),
+          last: Ptr.null(),
+        )
+      }
       if sqlite3_get_autocommit(raw) == 0 { let _ = run_bare(ffi, raw: raw, sql: "ROLLBACK") }
       // A connection that cannot be put right is closed, and another opened later.
       if sqlite3_get_autocommit(raw) != 0 {
@@ -161,7 +236,7 @@ pub fn sq_open(ffi: Foreign, path: String, read_only: Bool, no_follow: Bool) -> 
     return Err(why)
   }
   let _ = sqlite3_extended_result_codes(raw, enable: 1)
-  Ok(Db(raw: raw, ffi: ffi, home: None, texts: [], stmts: []))
+  Ok(Db(raw: raw, ffi: ffi, home: None, texts: [], stmts: [], names: [], functions: []))
 }
 
 pub fn sq_last_failure(ffi: Foreign, db: Db, code: Int) -> Failure = failure(
@@ -341,6 +416,8 @@ fn idle(ffi: Foreign, pool: Slots, raw: Ptr[Unit]) -> Db = Db(
   home: Some(pool.put),
   texts: [],
   stmts: [],
+  names: [],
+  functions: [],
 )
 
 pub fn sq_take(ffi: Foreign, pool: Slots, wait: Duration) -> Slot {
@@ -377,4 +454,79 @@ pub fn sq_close_all(ffi: Foreign, pool: Slots, wait: Duration) -> Unit {
     }
   }
   pool.put.close()
+}
+
+// Argument `i` of a function of SQL, copied.
+fn argument(ffi: Foreign, value: Ptr[Unit]) -> Cell {
+  let kind = sqlite3_value_type(value)
+  if kind == SQLITE_INTEGER {
+    CellInt(n: Int.from(sqlite3_value_int64(value)))
+  } else if kind == SQLITE_FLOAT {
+    CellFloat(x: sqlite3_value_double(value))
+  } else if kind == SQLITE_TEXT {
+    // The address first: asking for it can change the length.
+    let at = sqlite3_value_text(value)
+    CellText(data: at.copy_bytes(sqlite3_value_bytes(value)))
+  } else if kind == SQLITE_BLOB {
+    let at = sqlite3_value_blob(value)
+    CellBlob(data: at.copy_bytes(sqlite3_value_bytes(value)))
+  } else {
+    CellNull
+  }
+}
+
+fn answer(ffi: Foreign, ctx: Ptr[Unit], result: Result[Cell, String]) {
+  match result {
+    Ok(CellNull) => sqlite3_result_null(ctx)
+    Ok(CellInt(n: n)) => sqlite3_result_int64(ctx, value: Int64.from(n))
+    Ok(CellFloat(x: x)) => sqlite3_result_double(ctx, value: x)
+    Ok(CellText(data: data)) => sqlite3_result_text64(ctx, data: data, destructor: -1, encoding: 1)
+    Ok(CellBlob(data: data)) => sqlite3_result_blob64(ctx, data: data, destructor: -1)
+    Err(why) => sqlite3_result_error(ctx, message: Bytes.from_text(why))
+  }
+}
+
+// Adds (or replaces) the function `name` of `arity` arguments; -1 takes any number. `name` must
+// have no NUL character and `arity` be -1 .. 127. The result is SQLite's code.
+pub fn sq_function(
+  ffi: Foreign,
+  inout db: Db,
+  name: String,
+  arity: Int,
+  deterministic: Bool,
+  run: fn(List[Cell]) -> Result[Cell, String],
+) -> Int
+  requires arity >= -1 and arity <= 127
+{
+  let function = Scalar.keep(fn(ctx, argc, argv) {
+    var args: List[Cell] = []
+    // SQLite can be told to pass more than it does by default.
+    if argc > 127 {
+      answer(ffi, ctx: ctx, result: Err("too many arguments"))
+    } else {
+      for i in 0..<argc {
+        args.push(argument(ffi, value: Args.v_at(argv, i: i)))
+      }
+      answer(ffi, ctx: ctx, result: run(args))
+    }
+  })
+  var flags = SQLITE_UTF8
+  if deterministic { flags += SQLITE_DETERMINISTIC }
+  let status = sqlite3_create_function_v2(
+    db.raw,
+    name: name,
+    arity: arity,
+    flags: flags,
+    app: function.state(),
+    run: function,
+    step: Ptr.null(),
+    last: Ptr.null(),
+    destroy: Ptr.null(),
+  )
+  if status == SQLITE_OK {
+    // A function that this one replaces is not called again, and goes with the connection.
+    db.names.push((name, arity))
+    db.functions.push(function)
+  }
+  status
 }
