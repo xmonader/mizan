@@ -1549,7 +1549,7 @@ impl<'a> Ck<'a> {
                 if !self.satisfies(&Ty::Unit, &tr) {
                     if let Some(name) = self.var_params.remove(&v) {
                         let d = Diagnostic::new("M0109", sp, format!("cannot infer the type parameter `{name}`, which must implement `{tr}`"));
-                        self.diags.push(d.with_note("give the type: `f[Type](...)` for a function, or annotate the value that should fix it, as in `let x: Wrapper[Type] = ...`"));
+                        self.diags.push(d.with_note("give the type: `f[Type](...)` for a function, `List[Type].f(...)` for a function of a type, or annotate the value that should fix it, as in `let x: Wrapper[Type] = ...`"));
                     }
                     continue;
                 }
@@ -1954,18 +1954,20 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Call { callee, args, piped } => self.call(e, callee, args, *piped, exp),
             ExprKind::MethodCall { recv, name, args, .. } => {
-                if let ExprKind::Ident(tn) = &recv.kind {
+                if let ExprKind::Ident(tn) = &recv.applied().kind {
                     if self.lookup(tn).is_none() && self.is_type_name(tn) {
-                        return self.static_call(e, tn, recv.span, name, args, exp);
+                        let on = self.applied_type(tn, recv);
+                        return self.static_call(e, tn, on, name, args, exp);
                     }
                 }
                 let rt = self.infer(recv, None);
                 self.method(e, rt, recv, name, args)
             }
             ExprKind::Field { recv, name, .. } => {
-                if let ExprKind::Ident(tn) = &recv.kind {
+                if let ExprKind::Ident(tn) = &recv.applied().kind {
                     if self.lookup(tn).is_none() && self.is_type_name(tn) {
-                        return self.static_ref(e, tn, name, exp);
+                        let on = self.applied_type(tn, recv);
+                        return self.static_ref(e, tn, on, name, exp);
                     }
                 }
                 let rt = self.infer(recv, None);
@@ -3070,7 +3072,7 @@ impl<'a> Ck<'a> {
         }
         if let Some(tr) = self.cx.trait_ctx.clone() {
             if self.traits.get(&tr).is_some_and(|t| t.methods.contains_key(name)) {
-                return self.static_call(e, "Self", callee.span, name, args, exp);
+                return self.static_call(e, "Self", None, name, args, exp);
             }
         }
         if name == "old" && self.cx.in_contract && !self.fns.contains_key("old") {
@@ -3535,8 +3537,47 @@ impl<'a> Ck<'a> {
         }
     }
 
-    fn static_call(&mut self, e: &'a Expr, tn: &str, tspan: Span, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Ty {
-        let self_ty = self.type_from_name(tn);
+    /// The type `tn` before `.f`, whose arguments are to be inferred.
+    fn open_type(&mut self, tn: &str) -> Ty {
+        let t = self.type_from_name(tn);
+        let names = match tn {
+            "Map" => vec!["K".to_string(), "V".to_string()],
+            "Result" => vec!["T".to_string(), "E".to_string()],
+            _ => self.decl_generics(tn),
+        };
+        let args = match &t {
+            Ty::Named(_, args) => args.iter().collect(),
+            Ty::List(a) | Ty::Option(a) | Ty::Task(a) => vec![&**a],
+            Ty::Map(a, b) | Ty::Result(a, b) => vec![&**a, &**b],
+            _ => Vec::new(),
+        };
+        for (i, a) in args.into_iter().enumerate() {
+            if let Ty::Var(v) = a {
+                self.var_params.insert(*v, names.get(i).map_or("T", String::as_str).to_string());
+            }
+        }
+        t
+    }
+
+    /// The type `List[Int]` before `.f`, if its arguments are written.
+    fn applied_type(&mut self, tn: &str, recv: &Expr) -> Option<Ty> {
+        let ExprKind::TypeArgs { targs, .. } = &recv.kind else { return None };
+        let gn: Vec<String> = self.cx.generics.iter().map(|(n, _)| n.clone()).collect();
+        let st = self.cx.self_ty.clone();
+        Some(self.resolve_te(&TypeExpr { kind: TypeKind::Named(tn.to_string(), targs.clone()), span: recv.span }, &gn, st.as_ref()))
+    }
+
+    /// `tn.name(args)`; `on` is the type with its arguments, if they are written.
+    fn static_call(&mut self, e: &'a Expr, tn: &str, on: Option<Ty>, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Ty {
+        let self_ty = on.clone().unwrap_or_else(|| self.open_type(tn));
+        if on == Some(Ty::Error) {
+            for a in args {
+                self.infer(&a.value, None);
+            }
+            return Ty::Error;
+        }
+        // What makes a value of the type itself makes one with these arguments.
+        let exp = on.as_ref().or(exp);
         if let Some(t) = self.int_static(e, tn, name, args) {
             return t;
         }
@@ -3611,7 +3652,7 @@ impl<'a> Ck<'a> {
         if let Some((tr, sig)) = found {
             return self.call_method(e, sig, tr, self_ty, name, args, None);
         }
-        self.err("M0105", tspan.to(e.span), format!("type `{tn}` has no function `{name}`"));
+        self.err("M0105", e.span, format!("type `{tn}` has no function `{name}`"));
         for a in args {
             self.infer(&a.value, None);
         }
@@ -3706,8 +3747,12 @@ impl<'a> Ck<'a> {
         }
     }
 
-    fn static_ref(&mut self, e: &'a Expr, tn: &str, name: &str, exp: Option<&Ty>) -> Ty {
-        let self_ty = self.type_from_name(tn);
+    fn static_ref(&mut self, e: &'a Expr, tn: &str, on: Option<Ty>, name: &str, exp: Option<&Ty>) -> Ty {
+        let self_ty = on.clone().unwrap_or_else(|| self.open_type(tn));
+        if on == Some(Ty::Error) {
+            return Ty::Error;
+        }
+        let exp = on.as_ref().or(exp);
         if (tn, name) == ("Float64", "pi") {
             self.ann.res.insert(e.id, Res::FloatPi);
             return Ty::Float;

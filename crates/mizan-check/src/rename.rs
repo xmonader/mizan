@@ -131,6 +131,10 @@ impl Ren<'_> {
     /// The receiver of `.name`: a type rather than a variant.
     fn recv(&mut self, e: &mut Expr) {
         match &mut e.kind {
+            ExprKind::TypeArgs { callee, targs } => {
+                self.recv(callee);
+                targs.iter_mut().for_each(|t| self.ty(t));
+            }
             ExprKind::Ident(n) if !self.is_local(n) && self.scope.items.contains_key(n.as_str()) => self.ty_name(n, e.span),
             _ => self.expr(e),
         }
@@ -248,7 +252,7 @@ impl Ren<'_> {
                 targs.iter_mut().for_each(|t| self.ty(t));
             }
             ExprKind::Field { recv, name, .. } => {
-                if let ExprKind::Ident(r) = &recv.kind {
+                if let ExprKind::Ident(r) = &recv.applied().kind {
                     if !self.is_local(r) {
                         self.qualified(r, name);
                     }
@@ -264,7 +268,7 @@ impl Ren<'_> {
                 self.args(args);
             }
             ExprKind::MethodCall { recv, name, args, .. } => {
-                if let ExprKind::Ident(r) = &recv.kind {
+                if let ExprKind::Ident(r) = &recv.applied().kind {
                     if !self.is_local(r) {
                         self.qualified(r, name);
                     }

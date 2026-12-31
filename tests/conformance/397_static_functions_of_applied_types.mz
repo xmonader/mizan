@@ -1,0 +1,107 @@
+// The static functions of a generic type, with its type arguments written or inferred.
+// expect-output: [1, 2, 3]
+// expect-output: [true, false]
+// expect-output: [[1], [2, 3]]
+// expect-output: {"a": 1}
+// expect-output: Pair(a: 4, b: true)
+// expect-output: Pair(a: 5, b: 6)
+// expect-output: [7, 8]
+// expect-output: Err("bad number `x`")
+// expect-output: 0 0 0
+// expect-output: Leaf(value: 3)
+// expect-output: Empty
+// expect-output: [[9], [10]]
+// expect-output: 12
+// expect-output: 2 5
+// expect-output: 11
+trait Decode {
+  fn decode(text: String) -> Result[Self, String]
+}
+
+impl Decode for Int {
+  fn decode(text: String) -> Result[Self, String] {
+    Int.parse(text).map_err(fn(_) => "bad number `${text}`")
+  }
+}
+
+impl Decode for Bool {
+  fn decode(text: String) -> Result[Self, String] = Ok(text == "yes")
+}
+
+impl[T: Decode] Decode for List[T] {
+  fn decode(text: String) -> Result[Self, String] {
+    var out: List[T] = []
+    for part in text.split(if text.contains(";") { ";" } else { "," }) {
+      out.push(T.decode(part)?)
+    }
+    Ok(out)
+  }
+}
+
+impl[V: Decode] Decode for Map[String, V] {
+  fn decode(text: String) -> Result[Self, String] {
+    let at = text.split("=")
+    Ok(Map.from([(at[0], V.decode(at[1])?)]))
+  }
+}
+
+record Pair[A, B] {
+  a: A
+  b: B
+}
+
+impl[A: Decode, B: Decode] Decode for Pair[A, B] {
+  fn decode(text: String) -> Result[Self, String] {
+    let at = text.split("/")
+    Ok(Pair(a: A.decode(at[0])?, b: B.decode(at[1])?))
+  }
+}
+
+enum Tree[T] {
+  Empty
+  Leaf(value: T)
+}
+
+// A type named like a constant.
+record ID[T] {
+  value: T
+}
+
+impl[T: Decode] ID[T] {
+  fn read(text: String) -> Result[T, String] = T.decode(text)
+}
+
+const TABLE: List[List[Int]] = [[1], [2, 3]]
+
+const N: Int = 1
+
+fn second() -> Result[List[Int], String] {
+  let xs: List[Int] = List.decode("7,8")?
+  Ok(xs)
+}
+
+fn many[T: Decode](text: String) -> Result[List[T], String] = List[T].decode(text)
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${List[Int].decode("1,2,3")?}")
+  sys.out.print_line("${List[Bool].decode("yes,no")?}")
+  sys.out.print_line("${List[List[Int]].decode("1;2,3")?}")
+  sys.out.print_line("${Map[String, Int].decode("a=1")?}")
+  sys.out.print_line("${Pair[Int, Bool].decode("4/yes")?}")
+  let p: Result[Pair[Int, Int], String] = Pair.decode("5/6")
+  sys.out.print_line("${p?}")
+  sys.out.print_line("${second()?}")
+  sys.out.print_line("${List[Int].decode("1,x")}")
+  let none = List[Int].empty()
+  let map = Map[String, Int].empty()
+  sys.out.print_line("${none.len()} ${map.len()} ${Set[Int].empty().len()}")
+  sys.out.print_line("${Tree[Int].Leaf(value: 3)}")
+  let e = Tree[Int].Empty
+  sys.out.print_line("${e}")
+  let f = List[List[Int]].decode
+  sys.out.print_line("${f("9;10")?}")
+  sys.out.print_line("${ID[Int].read("12")?}")
+  sys.out.print_line("${TABLE[N].len()} ${TABLE[N].sum()}")
+  sys.out.print_line("${many[Int]("11")?[0]}")
+  Ok(())
+}

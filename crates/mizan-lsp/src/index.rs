@@ -623,7 +623,7 @@ impl Walker<'_> {
 
     /// The member `name` of the value or type named by `recv`.
     fn member_of(&self, recv: &Expr, name: &str) -> Option<usize> {
-        if let ExprKind::Ident(n) = &recv.kind {
+        if let ExprKind::Ident(n) = &recv.applied().kind {
             if let Some(i) = self.lookup(n) {
                 let s = &self.ix.syms[i];
                 if s.kind.is_type() {

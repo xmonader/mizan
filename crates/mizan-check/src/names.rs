@@ -85,9 +85,66 @@ fn dotted(m: &Module) -> String {
     m.name.as_ref().map_or_else(|| "main".into(), |n| n.join("."))
 }
 
+fn is_type(it: &Item) -> bool {
+    matches!(it.kind, ItemKind::Record(_) | ItemKind::Enum(_) | ItemKind::Alias(_) | ItemKind::Actor(_))
+}
+
+/// `e` read as a type: `N`, `M.N`, `N[M]`.
+fn as_type(e: &Expr) -> Option<TypeExpr> {
+    let kind = match &e.kind {
+        ExprKind::Ident(n) => TypeKind::Named(n.clone(), Vec::new()),
+        ExprKind::Field { recv, name, .. } => match &recv.kind {
+            ExprKind::Ident(n) => TypeKind::Named(format!("{n}.{name}"), Vec::new()),
+            _ => return None,
+        },
+        ExprKind::Index { recv, index } => match as_type(recv)?.kind {
+            TypeKind::Named(n, args) if args.is_empty() => TypeKind::Named(n, vec![as_type(index)?]),
+            _ => return None,
+        },
+        ExprKind::Tuple(xs) => TypeKind::Tuple(xs.iter().map(as_type).collect::<Option<_>>()?),
+        _ => return None,
+    };
+    Some(TypeExpr { kind, span: e.span })
+}
+
+/// The parser reads `IP[T].parse(x)` like `TABLE[I].abs()`, an element of a constant. Where the
+/// name before the bracket is a type, what is in the bracket is its argument.
+fn applied_types(mods: &mut [Module]) {
+    // Every other type has a name that no constant can have.
+    let short = |it: &Item| is_type(it) && item_name(it).is_some_and(crate::desugar::is_const_name);
+    let types: HashMap<String, HashSet<String>> = mods.iter().map(|m| (dotted(m), m.items.iter().filter(|it| short(it)).filter_map(item_name).map(String::from).collect())).collect();
+    for m in mods {
+        let mut here = types[&dotted(m)].clone();
+        for imp in &m.imports {
+            if let Some(ts) = types.get(&imp.path.join(".")) {
+                here.extend(imp.names.iter().filter(|x| ts.contains(&x.name)).map(|x| x.local().to_string()));
+            }
+        }
+        // A type may get such a name where it is imported.
+        here.extend(m.imports.iter().flat_map(|i| &i.names).filter(|x| !crate::desugar::is_const_name(&x.name) && crate::desugar::is_const_name(x.local())).map(|x| x.local().to_string()));
+        if here.is_empty() {
+            continue;
+        }
+        for it in &mut m.items {
+            item_exprs_mut(it, &mut |e| {
+                visit_mut(e, &mut |x| {
+                    let (ExprKind::MethodCall { recv, .. } | ExprKind::Field { recv, .. }) = &mut x.kind else { return };
+                    let ExprKind::Index { recv: of, index } = &recv.kind else { return };
+                    if matches!(&of.kind, ExprKind::Ident(n) if here.contains(n)) {
+                        if let Some(t) = as_type(index) {
+                            recv.kind = ExprKind::TypeArgs { callee: of.clone(), targs: vec![t] };
+                        }
+                    }
+                })
+            });
+        }
+    }
+}
+
 /// Give every declaration of the modules `mods` a name of its own. `mods[0]` is the prelude,
 /// `users` are the modules of the program, and the rest is the library.
 pub(crate) fn separate(mods: &mut [Module], users: Range<usize>) -> Vec<Diagnostic> {
+    applied_types(mods);
     let decls: Vec<Decls> = mods.iter().map(Decls::of).collect();
     let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, d) in decls.iter().enumerate() {

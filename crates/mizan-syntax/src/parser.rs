@@ -1802,15 +1802,18 @@ impl Parser {
 
     /// `f[Int, List[String]](...)`: explicit type arguments after a function name. Tried only when
     /// the bracket holds CamelCase type names and is followed by `(`; otherwise it is an index.
+    /// `Name[Int].f`: a type with its arguments, where a function of it follows. `NAME[I].f` can
+    /// index a constant too; it stays an index until the types of the module are known.
     fn try_type_args(&mut self, callee: &Expr) -> Option<Vec<TypeExpr>> {
-        if !matches!(&callee.kind, ExprKind::Ident(_)) {
-            return None;
-        }
-        match self.peek_at(1) {
-            Tok::Ident(n) if n.starts_with(|c: char| c.is_ascii_uppercase()) && n.chars().any(|c| c.is_ascii_lowercase()) => {}
-            Tok::LParen | Tok::Fn => {}
+        let ExprKind::Ident(name) = &callee.kind else { return None };
+        let of_type = name.starts_with(|c: char| c.is_ascii_uppercase());
+        let camel = of_type && name.contains(|c: char| c.is_ascii_lowercase());
+        let before_call = match self.peek_at(1) {
+            Tok::Ident(n) if n.starts_with(|c: char| c.is_ascii_uppercase()) && n.chars().any(|c| c.is_ascii_lowercase()) => true,
+            Tok::LParen | Tok::Fn => true,
+            Tok::Ident(n) if camel || of_type && n.starts_with(|c: char| c.is_ascii_uppercase()) => false,
             _ => return None,
-        }
+        };
         let (pos, nd, nid) = (self.pos, self.diags.len(), self.next_id);
         self.bump();
         let mut ts = Vec::new();
@@ -1820,10 +1823,10 @@ impl Parser {
                 Err(()) => break false,
             }
             if !self.eat(&Tok::Comma) {
-                break self.eat(&Tok::RBracket) && *self.peek() == Tok::LParen;
+                break self.eat(&Tok::RBracket) && (before_call && *self.peek() == Tok::LParen || of_type && *self.peek() == Tok::Dot);
             }
         };
-        if ok {
+        if ok && !(of_type && !camel && *self.peek() == Tok::Dot && ts.len() == 1 && can_index(&ts[0])) {
             return Some(ts);
         }
         self.pos = pos;
@@ -2206,6 +2209,15 @@ impl Parser {
             None
         };
         Ok(self.mk(ExprKind::If { cond: Box::new(cond), then: Box::new(then), els }, start.to(self.prev_span())))
+    }
+}
+
+/// Is this type also an expression: `N`, `N[M]`, `(N, M)`?
+fn can_index(t: &TypeExpr) -> bool {
+    match &t.kind {
+        TypeKind::Named(_, args) => args.is_empty() || args.len() == 1 && can_index(&args[0]),
+        TypeKind::Tuple(ts) => ts.iter().all(can_index),
+        _ => false,
     }
 }
 

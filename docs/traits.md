@@ -78,6 +78,42 @@ use in the rest of the declaration: `impl[I: Source[Item = A], A: Show] Show for
 `dyn`, every associated type is written out: `dyn Source[Item = Int]`. What a trait takes and what
 it fixes can be mixed, arguments first: `T: Store[Key, Value = Int]`.
 
+## Functions of a type
+
+A trait function without `self` is called on the type. The arguments of a generic type are written
+after its name, or inferred where the result says them:
+
+```mizan
+trait Decode {
+  fn decode(text: String) -> Result[Self, String]
+}
+
+impl Decode for Int {
+  fn decode(text: String) -> Result[Self, String] = Int.parse(text)
+}
+
+impl[T: Decode] Decode for List[T] {
+  fn decode(text: String) -> Result[Self, String] {
+    var out: List[T] = []
+    for part in text.split(",") {
+      out.push(T.decode(part)?)
+    }
+    Ok(out)
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let a = List[Int].decode("1,2")?
+  let b: List[Int] = List.decode("3,4")?
+  sys.out.print_line("${a} ${b}")
+  Ok(())
+}
+```
+
+`List.decode("3,4")` where nothing says which list is M0109. The same holds for inherent functions
+and variants (`Tree[Int].Empty`). In `NAME[I].f`, the bracket holds a type argument if `NAME` is a
+type, and an index if it is a constant.
+
 ## `From` and `?`
 
 `From` is an ordinary trait of the prelude: `trait From[T] { fn from(value: T) -> Self }`. When `?`

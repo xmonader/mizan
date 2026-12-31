@@ -2409,7 +2409,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Call { callee, args, .. } => self.call(e, callee, args),
             ExprKind::MethodCall { recv, args, .. } => {
-                let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.lookup(n).is_none()) && self.res(recv.id).is_none();
+                let is_static = matches!(&recv.applied().kind, ExprKind::Ident(n) if self.lookup(n).is_none()) && self.res(recv.id).is_none();
                 self.method_like(e, recv, args, is_static)
             }
             ExprKind::Field { recv, name, .. } => self.field(e, recv, name),

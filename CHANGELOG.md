@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- A static function can be called on a type with its arguments: `List[Int].decode(text)`,
+  `Tree[Int].Empty`, `Map[String, Int].empty()`; arguments left out are inferred, or M0109.
 - `std.binary` and `@derive(Binary)`: a compact binary form of values that can gain fields later.
 - `Float64.to_bits` and `Float64.from_bits`.
 - `pkg/readline` edits lines on a terminal, with history, completion and multi-line input.

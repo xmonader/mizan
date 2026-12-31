@@ -489,6 +489,16 @@ pub struct Arm {
     pub span: Span,
 }
 
+impl Expr {
+    /// The type that `List[Int]` in `List[Int].f` applies; every other expression is itself.
+    pub fn applied(&self) -> &Expr {
+        match &self.kind {
+            ExprKind::TypeArgs { callee, .. } => callee,
+            _ => self,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     /// Integer literal; up to `u64::MAX` so that `UInt64` literals fit (`Int` literals are

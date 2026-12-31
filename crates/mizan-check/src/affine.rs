@@ -944,7 +944,7 @@ impl<'a> Ax<'a> {
                 self.default_method(d, self_ty, &name, e.span);
                 self.trait_types(trait_args, e.span);
                 self.check_targs(d, &name, &targs, e.span);
-                let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.lookup(n).is_none());
+                let is_static = matches!(&recv.applied().kind, ExprKind::Ident(n) if self.lookup(n).is_none());
                 if is_static {
                     self.args(None, args, false);
                 } else {

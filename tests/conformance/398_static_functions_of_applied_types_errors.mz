@@ -1,0 +1,35 @@
+// Errors of `Name[Args].function(...)`.
+// expect-error: M0109
+// expect-error: M0701
+// expect-error: M0108
+// expect-error: M0108
+// expect-error: M0105
+// expect-error: M0300
+// expect-error: M0300
+// expect-error: M0101
+trait Decode {
+  fn decode(text: String) -> Self
+}
+
+impl Decode for Int {
+  fn decode(text: String) -> Self = text.len()
+}
+
+impl[T: Decode] Decode for List[T] {
+  fn decode(text: String) -> Self = [T.decode(text)]
+}
+
+record Box[T] {
+  value: T
+}
+
+fn main() -> Unit {
+  let _ = List.decode("nothing says which list")
+  let _ = List[String].decode("String has no Decode")
+  let _ = List[Int, Int].decode("too many")
+  let _ = Int[String].decode("not generic")
+  let _ = Box[Int].decode("no such function")
+  let _: List[String] = List[Int].decode("another list")
+  let _ = Set[Int].from(["not an Int"])
+  let _ = List[Int]
+}

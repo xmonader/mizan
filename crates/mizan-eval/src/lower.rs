@@ -543,7 +543,7 @@ impl<'p, 'a> Lower<'p, 'a> {
             ExprKind::Range { lo, hi, inclusive } => Op::Range(self.two(lo, hi), *inclusive),
             ExprKind::Call { callee, args, .. } => self.call(e, callee, args),
             ExprKind::MethodCall { recv, args, .. } => {
-                let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.var(n).is_none()) && self.res(recv.id).is_none();
+                let is_static = matches!(&recv.applied().kind, ExprKind::Ident(n) if self.var(n).is_none()) && self.res(recv.id).is_none();
                 self.method(e, recv, args, is_static)
             }
             ExprKind::Field { recv, name, .. } => self.field(e, recv, name),
