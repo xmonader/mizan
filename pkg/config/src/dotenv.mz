@@ -1,0 +1,146 @@
+// The `.env` format: `NAME=value` lines.
+module dotenv
+
+// `line` counts from 1. The message never holds a value: these files hold secrets.
+pub record DotEnvError {
+  pub message: String
+  pub line: Int
+}
+
+record DeReader {
+  cs: List[Int]
+  at: Int
+  line: Int
+}
+
+fn de_fail[T](message: String, line: Int) -> Result[T, DotEnvError] = Err(
+  DotEnvError(message: message, line: line),
+)
+
+fn de_name_start(c: Int) -> Bool = c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95
+
+fn de_name_part(c: Int) -> Bool = de_name_start(c) or c >= 48 and c <= 57 or c == 46 or c == 45
+
+impl DeReader {
+  // The next character, or -1 at the end.
+  fn peek(self) -> Int = if self.at < self.cs.len() { self.cs[self.at] } else { -1 }
+
+  fn next(inout self) -> Int {
+    let c = self.peek()
+    self.at += 1
+    if c == 10 { self.line += 1 }
+    c
+  }
+
+  // Spaces, tabs and the carriage return of a CRLF line end.
+  fn blanks(inout self) {
+    while self.peek() == 32 or self.peek() == 9 or self.peek() == 13 {
+      self.at += 1
+    }
+  }
+
+  fn skip_line(inout self) {
+    while self.peek() != -1 {
+      if self.next() == 10 { break }
+    }
+  }
+
+  fn name(inout self) -> Result[String, DotEnvError] {
+    if not de_name_start(self.peek()) { return de_fail("expected a name", line: self.line) }
+    var out: List[String] = []
+    while de_name_part(self.peek()) {
+      out.push(self.next().to_char())
+    }
+    Ok(out.join(""))
+  }
+
+  // Between `quote`s; a value may span lines. Only in double quotes is `\` special.
+  fn quoted(inout self, quote: Int) -> Result[String, DotEnvError] {
+    let start = self.line
+    let _ = self.next()
+    var out: List[String] = []
+    while true {
+      let c = self.next()
+      if c == -1 { return de_fail("a quote that is not closed", line: start) }
+      if c == quote { break }
+      if c == 92 and quote == 34 {
+        let d = self.next()
+        if d == 110 {
+          out.push("\n")
+        } else if d == 114 {
+          out.push("\r")
+        } else if d == 116 {
+          out.push("\t")
+        } else if d == 34 or d == 92 or d == 36 {
+          out.push(d.to_char())
+        } else if d == -1 {
+          return de_fail("a quote that is not closed", line: start)
+        } else {
+          // Any other backslash stays.
+          out.push("\\")
+          out.push(d.to_char())
+        }
+        continue
+      }
+      // A line end in the file is `\n`, whichever the file uses.
+      if c == 13 and self.peek() == 10 { continue }
+      out.push(c.to_char())
+    }
+    self.blanks()
+    if self.peek() != -1 and self.peek() != 10 and self.peek() != 35 {
+      return de_fail("text after a closing quote", line: self.line)
+    }
+    self.skip_line()
+    Ok(out.join(""))
+  }
+
+  // To the end of the line, or to a `#` after a blank.
+  fn bare(inout self) -> String {
+    var out: List[String] = []
+    var blank = false
+    while self.peek() != -1 and self.peek() != 10 {
+      let c = self.peek()
+      if c == 35 and blank { break }
+      blank = c == 32 or c == 9
+      out.push(self.next().to_char())
+    }
+    self.skip_line()
+    out.join("").trim()
+  }
+}
+
+// The pairs of a `.env` file, in its order; a name may come twice. Nothing is expanded: `$HOME`
+// stays as it is written.
+pub fn parse_dotenv(text: String) -> Result[List[(String, String)], DotEnvError] {
+  var r = DeReader(cs: text.codes(), at: 0, line: 1)
+  // A byte order mark, as some editors write.
+  if r.peek() == 65279 { r.at += 1 }
+  var out: List[(String, String)] = []
+  while r.peek() != -1 {
+    r.blanks()
+    if r.peek() == 10 or r.peek() == 35 or r.peek() == -1 {
+      r.skip_line()
+      continue
+    }
+    var name = r.name()?
+    if name == "export" and (r.peek() == 32 or r.peek() == 9) {
+      r.blanks()
+      name = r.name()?
+    }
+    r.blanks()
+    if r.next() != 61 { return de_fail("expected `=` after `${name}`", line: r.line) }
+    let gap = r.peek() == 32 or r.peek() == 9
+    r.blanks()
+    let value = if r.peek() == 34 or r.peek() == 39 {
+      r.quoted(r.peek())?
+    } else if r.peek() == 35 and gap {
+      r.skip_line()
+      ""
+    } else {
+      r.bare()
+    }
+    if value.contains("\0") { return de_fail("a NUL in `${name}`", line: r.line) }
+    out.push((name, value))
+  }
+  Ok(out)
+}

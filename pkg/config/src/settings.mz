@@ -1,0 +1,98 @@
+// Settings from defaults, `.env` files and the environment, the later over the earlier.
+module settings
+
+import std.fs.{Path, FsRead, FsError}
+import std.env.{Env}
+import dotenv.{parse_dotenv}
+
+pub enum ConfigError {
+  // No source has a value.
+  ConfigMissing(name: String)
+  // The value of `name` is not a `kind`. The value itself is not repeated: it may be a secret.
+  ConfigInvalid(name: String, kind: String)
+  // A file that is there and cannot be read or parsed.
+  ConfigFile(path: String, message: String)
+}
+
+impl ConfigError {
+  pub fn message(self) -> String = match self {
+    ConfigMissing(name: name) => "`${name}` is not set"
+    ConfigInvalid(name: name, kind: kind) => "`${name}` is not ${kind}"
+    ConfigFile(path: path, message: message) => "${path}: ${message}"
+  }
+}
+
+// Build it from the weakest source to the strongest, usually `defaults`, `file`, `env`. It has no
+// `Show`, so that secrets do not end up in logs.
+pub record Config {
+  values: Map[String, String]
+}
+
+impl Config {
+  pub fn new() -> Config = Config(values: Map.from([]))
+
+  pub fn set(self, name: String, value: String) -> Config {
+    var values = self.values
+    values.insert(name, value)
+    Config(values: values)
+  }
+
+  pub fn defaults(self, pairs: List[(String, String)]) -> Config {
+    var values = self.values
+    for p in pairs {
+      values.insert(p.0, p.1)
+    }
+    Config(values: values)
+  }
+
+  // The `.env` file at `path`. One that is not there adds nothing, unless it is `required`.
+  pub fn file(self, fs: FsRead, path: Path, required: Bool = false) -> Result[Config, ConfigError] {
+    let shown = "${path}"
+    match fs.read_text(path) {
+      Ok(text) => match parse_dotenv(text) {
+        Ok(pairs) => Ok(self.defaults(pairs))
+        Err(e) => Err(ConfigFile(path: shown, message: "line ${e.line}: ${e.message}"))
+      }
+      Err(e) => match e {
+        FsNotFound(..) => if required {
+          Err(ConfigFile(path: shown, message: e.message()))
+        } else {
+          Ok(self)
+        }
+        _ => Err(ConfigFile(path: shown, message: e.message()))
+      }
+    }
+  }
+
+  // Every variable of the environment whose name starts with `prefix`, under the name without
+  // it; with no prefix, all of them.
+  pub fn env(self, env: Env, prefix: String = "") -> Config {
+    var values = self.values
+    for p in env.vars() {
+      if p.0.starts_with(prefix) { values.insert(p.0.slice(prefix.len(), p.0.len()), p.1) }
+    }
+    Config(values: values)
+  }
+
+  pub fn get(self, name: String) -> Option[String] = self.values.get(name)
+
+  pub fn require(self, name: String) -> Result[String, ConfigError] = match self.values.get(name) {
+    Some(v) => Ok(v)
+    None => Err(ConfigMissing(name: name))
+  }
+
+  pub fn int(self, name: String) -> Result[Int, ConfigError] {
+    match Int.parse(self.require(name)?) {
+      Ok(n) => Ok(n)
+      Err(_) => Err(ConfigInvalid(name: name, kind: "a whole number"))
+    }
+  }
+
+  // `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, in any case.
+  pub fn bool(self, name: String) -> Result[Bool, ConfigError] {
+    let v = self.require(name)?.to_lower()
+    if v == "true" or v == "1" or v == "yes" or v == "on" { return Ok(true) }
+    if v == "false" or v == "0" or v == "no" or v == "off" { return Ok(false) }
+    Err(ConfigInvalid(name: name, kind: "true or false"))
+  }
+}

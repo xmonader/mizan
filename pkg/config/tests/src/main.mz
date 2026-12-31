@@ -1,0 +1,168 @@
+// The tests of pkg/config.
+//
+//   mizan pkg lock pkg/config/tests && mizan run pkg/config/tests
+module main
+
+import check.{Checks}
+import vectors.{cases}
+import config.dotenv.{parse_dotenv}
+import config.settings.{Config, ConfigError}
+import std.env.{Env}
+import std.fs.{Path}
+import std.rand.{Rng}
+
+// The pairs with the last value of each name.
+fn last(pairs: List[(String, String)]) -> Map[String, String] {
+  var out: Map[String, String] = Map.from([])
+  for p in pairs {
+    out.insert(p.0, p.1)
+  }
+  out
+}
+
+fn python(inout t: Checks) {
+  var same = 0
+  let all = cases()
+  for c in all {
+    match parse_dotenv(c.text) {
+      Ok(pairs) => if last(pairs) == last(c.want) {
+        same += 1
+      } else {
+        t.that(false, what: "${c.text}: ${last(pairs)}, python-dotenv ${c.want}")
+      }
+      Err(e) => t.that(false, what: "${c.text}: ${e.line} ${e.message}")
+    }
+  }
+  t.eq(same, want: all.len(), what: "as python-dotenv reads")
+}
+
+fn shown(text: String) -> String = match parse_dotenv(text) {
+  Ok(pairs) => pairs.map(fn(p) => "${p.0}<${p.1}>").join(" ")
+  Err(e) => "!${e.line} ${e.message}"
+}
+
+fn syntax(inout t: Checks) {
+  for c in [
+    ("", ""),
+    ("A=1\nB=two words # c\n", "A<1> B<two words>"),
+    ("export A=1\nexport=2\nexport\tB=3", "A<1> export<2> B<3>"),
+    ("A=\nB=  \nC= # only a note\nD=#kept", "A<> B<> C<> D<#kept>"),
+    ("A=$HOME and \${X}", "A<$HOME and \${X}>"),
+    ("A='one\\n # $x'", "A<one\\n # $x>"),
+    ("A=\"a\\tb\\\"c\\\\d\\qe\"", "A<a\tb\"c\\d\\qe>"),
+    ("A=\"two\r\nlines\" # c\r\nB=2\r\n", "A<two\nlines> B<2>"),
+    ("\u{feff}A=1", "A<1>"),
+    ("=1", "!1 expected a name"),
+    ("A=1\n1B=2", "!2 expected a name"),
+    ("A 1", "!1 expected `=` after `A`"),
+    ("A", "!1 expected `=` after `A`"),
+    ("A=1\n\nB='s3cret", "!3 a quote that is not closed"),
+    ("A=\"s3cret\nB=2", "!1 a quote that is not closed"),
+    ("A=\"s3cret\\", "!1 a quote that is not closed"),
+    ("A='s3cret' extra", "!1 text after a closing quote"),
+    ("A=a\0b", "!1 a NUL in `A`"),
+  ] {
+    t.eq(shown(c.0), want: c.1, what: c.0)
+  }
+}
+
+fn told(r: Result[Config, ConfigError]) -> String = match r {
+  Ok(_) => "ok"
+  Err(e) => e.message()
+}
+
+fn said[T](r: Result[T, ConfigError]) -> String = match r {
+  Ok(v) => "${v}"
+  Err(e) => e.message()
+}
+
+fn layers(t: Checks) -> Result[Checks, ConfigError] {
+  var t = t
+  let fs = Fs.fake()
+  let _ = fs.write_text(
+    Path.from(".env"),
+    "PORT=81\nNAME=file\nDEBUG=Yes\nTOKEN=s3cret\nAPP_MODE=file",
+  )
+  let _ = fs.write_text(Path.from("broken"), "A=1\nTOKEN='s3cret")
+  let env = Env.fake([("APP_NAME", "env"), ("APP_MODE", "env"), ("PATH", "/bin")])
+  let c = Config.new().defaults([("PORT", "80"), ("HOST", "localhost")]).file(
+    fs.read_only(),
+    path: Path.from(".env"),
+  )?.file(
+    fs.read_only(),
+    path: Path.from(".env.local"),
+  )?.env(
+    env,
+    prefix: "APP_",
+  )
+  t.eq(said(c.int("PORT")), want: "81", what: "a file over a default")
+  t.eq(said(c.require("HOST")), want: "localhost", what: "a default")
+  t.eq(said(c.require("NAME")), want: "env", what: "the environment over a file")
+  t.eq(said(c.require("MODE")), want: "env", what: "the prefix is taken off")
+  t.eq(said(c.require("APP_MODE")), want: "file", what: "and only there")
+  t.that(c.get("PATH").is_none(), what: "other variables are left out")
+  t.eq(said(c.bool("DEBUG")), want: "true", what: "yes")
+  t.eq(said(c.set("DEBUG", value: "off").bool("DEBUG")), want: "false", what: "off")
+  t.eq(said(c.require("NOPE")), want: "`NOPE` is not set", what: "missing")
+  t.eq(said(c.int("TOKEN")), want: "`TOKEN` is not a whole number", what: "the value is not said")
+  t.eq(said(c.bool("TOKEN")), want: "`TOKEN` is not true or false", what: "nor here")
+  t.eq(
+    told(c.file(fs.read_only(), path: Path.from("broken"))),
+    want: "broken: line 2: a quote that is not closed",
+    what: "a broken file",
+  )
+  t.that(
+    told(c.file(fs.read_only(), path: Path.from("gone"), required: true)).starts_with("gone: "),
+    what: "a required file",
+  )
+  t.that(
+    told(c.file(fs.read_only().under(Path.from(".")), path: Path.from("../x"))).starts_with(
+      "../x: ",
+    ),
+    what: "outside",
+  )
+  t.eq(Config.new().env(env).get("PATH"), want: Some("/bin"), what: "no prefix")
+  Ok(t)
+}
+
+// Whatever the text, the answer is pairs or an error, and what was read reads again.
+fn damaged(inout t: Checks) {
+  let rng = Rng.seeded(3)
+  let all = cases()
+  let odd = ["\"", "'", "\\", "=", "#", " ", "\n", "\r", "$", "a", "\0", "é", "export "]
+  var read = 0
+  var again = 0
+  for _ in 0..<3000 {
+    var cs = all[rng.int_in(0, all.len() - 1)].text.chars()
+    for _ in 0..<rng.int_in(1, 5) {
+      cs.insert(rng.int_in(0, cs.len()), odd[rng.int_in(0, odd.len() - 1)])
+    }
+    match parse_dotenv(cs.join("")) {
+      Ok(pairs) => {
+        read += 1
+        // Written in double quotes, the same pairs come back.
+        let written = pairs.map(
+          fn(p) => "${p.0}=\"${p.1.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r")}\"",
+        ).join(
+          "\n",
+        )
+        if parse_dotenv(written) == Ok(pairs) { again += 1 }
+      }
+      Err(e) => t.that(e.line >= 1, what: "a line")
+    }
+  }
+  t.that(read > 300, what: "some damaged files still read: ${read}")
+  t.eq(again, want: read, what: "written and read again")
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  python(inout t)
+  syntax(inout t)
+  match layers(t) {
+    Ok(done) => { t = done }
+    Err(e) => t.that(false, what: e.message())
+  }
+  damaged(inout t)
+  t.done("config")
+}

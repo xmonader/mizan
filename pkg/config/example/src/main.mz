@@ -1,0 +1,28 @@
+// The settings of a server: defaults, then `.env`, then variables such as `APP_PORT`.
+//
+//   APP_PORT=9000 mizan run pkg/config/example
+module main
+
+import config.settings.{Config, ConfigError}
+import std.env.{Env}
+import std.fs.{Path, FsRead}
+
+fn settings(fs: FsRead, env: Env) -> Result[String, ConfigError] {
+  let config = Config.new().defaults([("PORT", "8080"), ("HOST", "127.0.0.1"), ("DEBUG", "no")]).file(
+    fs,
+    path: Path.from(".env"),
+  )?.env(
+    env,
+    prefix: "APP_",
+  )
+  let port = config.int("PORT")?
+  let debug = config.bool("DEBUG")?
+  Ok("${config.require("HOST")?}:${port}, debug ${debug}")
+}
+
+fn main(sys: System) {
+  match settings(sys.fs.read_only(), env: sys.env) {
+    Ok(text) => sys.out.print_line(text)
+    Err(e) => sys.err.print_line(e.message())
+  }
+}

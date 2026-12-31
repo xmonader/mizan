@@ -1,0 +1,1222 @@
+// What python-dotenv 1.2.5 reads; written by a generator, not by hand.
+module vectors
+
+pub record Case {
+  pub text: String
+  pub want: List[(String, String)]
+}
+
+fn some0(inout out: List[Case]) {
+  out.push(
+    Case(
+      text: "Mixed9 = '' \r\nexport A = X1a0:9Z#tight \r\nA = aa0 \r\nexport long_name =0/_  Y9c#tight \r\n  Mixed9=_.#tight # note\r\nexport B_1 = '' ",
+      want: [("Mixed9", "_.#tight"), ("A", "aa0"), ("long_name", "0/_  Y9c#tight"), ("B_1", "")],
+    ),
+  )
+  out.push(Case(text: "_x = '\"a=bZ\$' # note", want: [("_x", "\"a=bZ\$")]))
+  out.push(Case(text: "export _x= X._b:c0-#tight # note", want: [("_x", "X._b:c0-#tight")]))
+  out.push(
+    Case(
+      text: "Mixed9= ZcY_é /b # note\nlong_name=\n",
+      want: [("Mixed9", "ZcY_é /b"), ("long_name", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  B_1 =Z:   #note\r\nlong_name = '=é-é9_é/' \r\nexport A =Zcé9.c#tight   #note",
+      want: [("B_1", "Z:"), ("long_name", "=é-é9_é/"), ("A", "Zcé9.c#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9= '_-Z\"'   #note\n  # another = one\nexport long_name= \"\\t\\t\"   #note",
+      want: [("Mixed9", "_-Z\""), ("long_name", "\t\t")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "_x = a0Z=Z é # note\r\nA=é0b#tight # note\r\nMixed9 ='a./9:' ",
+      want: [("_x", "a0Z=Z é"), ("A", "é0b#tight"), ("Mixed9", "a./9:")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name= \"\\\\\\n\"\nMixed9= X-Y-/::#tight\n  _x = 9_é _é_Yéa   #note\n_x=\nexport A= 'b1é9Y__' \nexport Mixed9=\"\\t\"",
+      want: [("long_name", "\\\n"), ("Mixed9", "\t"), ("_x", ""), ("A", "b1é9Y__")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name =''\nexport Mixed9=:#tight \nMixed9= # only a note\nexport B_1 = 'a:\"_'",
+      want: [("long_name", ""), ("Mixed9", ""), ("B_1", "a:\"_")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export B_1 = :bc#tight # note\r\n  A=c/ébXX1 # note\r\n  long_name = Z:Z X#tight ",
+      want: [("B_1", ":bc#tight"), ("A", "c/ébXX1"), ("long_name", "Z:Z X#tight")],
+    ),
+  )
+  out.push(Case(text: "\nMixed9='-'   #note\n_x=", want: [("Mixed9", "-"), ("_x", "")]))
+  out.push(
+    Case(
+      text: "  B_1= c19_Y#tight \n_x =\"\n\"\n  Mixed9 = =é-Xa/b#tight \nA = /.1  /Y._:.b \n_x=Z é.a:é_:-#tight\nA =\"\" ",
+      want: [
+        ("B_1", "c19_Y#tight"),
+        ("_x", "Z é.a:é_:-#tight"),
+        ("Mixed9", "=é-Xa/b#tight"),
+        ("A", ""),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  B_1= \"_1\\\"\"\r\n  A= 1Zb0a1c/#tight # note\r\nexport B_1= =Z # note\r\n  A = =  bb. # note",
+      want: [("B_1", "=Z"), ("A", "=  bb.")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export A=\"\" \n_x=\"\\n1c-Xc#Z\$\\\\\" # note",
+      want: [("A", ""), ("_x", "\n1c-Xc#Z\$\\")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9 ='=1#X'\r\nexport long_name=-YYcé1c # note\r\nexport A =_.Xc#tight\r\nMixed9= '' ",
+      want: [("Mixed9", ""), ("long_name", "-YYcé1c"), ("A", "_.Xc#tight")],
+    ),
+  )
+  out.push(Case(text: "\r\nlong_name = 'c_ZY9' ", want: [("long_name", "c_ZY9")]))
+  out.push(
+    Case(
+      text: "long_name=''\r\nA= a1:Y.  Z   #note\r\n  long_name =::X--=1= \r\n  A =\"\\n\"   #note\r\nB_1= # only a note\r\nexport B_1 =1..1bé # note",
+      want: [("long_name", "::X--=1="), ("A", "\n"), ("B_1", "1..1bé")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "_x=\"\\n\\n\\n\" \nexport A='/ é#/=\"#' # note",
+      want: [("_x", "\n\n\n"), ("A", "/ é#/=\"#")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x=_cac.#tight \nexport A =c#tight\n  Mixed9 ='cX1-#:/a'   #note\n_x ='-X#.1X' # note\nexport long_name= c:Z :1:é1_:#tight",
+      want: [
+        ("_x", "-X#.1X"),
+        ("A", "c#tight"),
+        ("Mixed9", "cX1-#:/a"),
+        ("long_name", "c:Z :1:é1_:#tight"),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export B_1='_' \nMixed9=\nMixed9= ''\n  B_1=\"\n\" # note\nA= X=-ZX. 0-.Z#tight ",
+      want: [("B_1", "\n"), ("Mixed9", ""), ("A", "X=-ZX. 0-.Z#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9 = '\$'\n  B_1='-cé_aX'   #note",
+      want: [("Mixed9", "\$"), ("B_1", "-cé_aX")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export long_name =cX_:-c:b cY9Xé#tight # note\r\nexport Mixed9 =.YcaY.aa  cb00=aé\r\n  Mixed9 = Z#tight",
+      want: [("long_name", "cX_:-c:b cY9Xé#tight"), ("Mixed9", "Z#tight")],
+    ),
+  )
+  out.push(Case(text: "  # another = one\nexport _x='Y_0:c' ", want: [("_x", "Y_0:c")]))
+  out.push(Case(text: "_x= '._aXZ=c' \r\n_x = aé-= .a ", want: [("_x", "aé-= .a")]))
+  out.push(
+    Case(
+      text: "long_name= Y_c_  _.é=1Y#tight # note\n\nB_1 = ''\n   ",
+      want: [("long_name", "Y_c_  _.é=1Y#tight"), ("B_1", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9= \"\n\"\r\nlong_name= 'XX.\" 9\"'   #note",
+      want: [("Mixed9", "\n"), ("long_name", "XX.\" 9\"")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  B_1=0#tight   #note\r\nexport Mixed9= =.c   #note\r\n_x=\r\nexport B_1= 'éYX9' # note",
+      want: [("B_1", "éYX9"), ("Mixed9", "=.c"), ("_x", "")],
+    ),
+  )
+  out.push(Case(text: "_x =ZYb.Xa=b#tight # note", want: [("_x", "ZYb.Xa=b#tight")]))
+  out.push(Case(text: "_x=", want: [("_x", "")]))
+  out.push(
+    Case(
+      text: "Mixed9=_c9X/_9= é=/Y09#tight\nB_1= # only a note\nexport _x = YéZ=#tight \n   \n  long_name = '1Z:#9-_\$' \nexport B_1 = écXX-  b/Z#tight # note",
+      want: [
+        ("Mixed9", "_c9X/_9= é=/Y09#tight"),
+        ("B_1", "écXX-  b/Z#tight"),
+        ("_x", "YéZ=#tight"),
+        ("long_name", "1Z:#9-_\$"),
+      ],
+    ),
+  )
+  out.push(Case(text: "long_name= '-::c'", want: [("long_name", "-::c")]))
+  out.push(
+    Case(
+      text: "B_1==:  _   #note\nexport long_name=\"\\n\\\\\n\"   #note\nexport _x=\"\\n\n\" # note",
+      want: [("B_1", "=:  _"), ("long_name", "\n\\\n"), ("_x", "\n\n")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9= \"=é/\$\" # note\r\nMixed9 = 1Y1Zc=9=\r\nexport A= \"\" # note",
+      want: [("Mixed9", "1Y1Zc=9="), ("A", "")],
+    ),
+  )
+  out.push(Case(text: "# a comment\nMixed9= # only a note", want: [("Mixed9", "")]))
+  out.push(
+    Case(
+      text: "export Mixed9= Y_0baé#tight   #note\nexport long_name = ' -\$aZ\"éa' # note\nexport _x= \"\n\"",
+      want: [("Mixed9", "Y_0baé#tight"), ("long_name", " -\$aZ\"éa"), ("_x", "\n")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x =0 # note\r\nexport long_name= \"\" \r\n  Mixed9 = ' aY:'\r\n  # another = one\r\n   \r\nA = é_ca=0a=   #note",
+      want: [("_x", "0"), ("long_name", ""), ("Mixed9", " aY:"), ("A", "é_ca=0a=")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1= '1/'\n\nexport A ='ZX/00Y'   #note\n_x = '= 09'\nexport B_1 = 0-9b X:.Y_Z   #note\n  B_1 = \"\"",
+      want: [("B_1", ""), ("A", "ZX/00Y"), ("_x", "= 09")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "_x= .#tight\r\nexport Mixed9= /:=   #note\r\nexport _x=1c-Xc-:Z",
+      want: [("_x", "1c-Xc-:Z"), ("Mixed9", "/:=")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9=é0=_Y:9=\r\n  A= _:XZ.:c\r\nexport A= '-b=b\$1_'\r\nexport long_name= :0/:XYc=\r\nexport long_name==  X \r\nexport A= 1b:=_Z-#tight # note",
+      want: [("Mixed9", "é0=_Y:9="), ("A", "1b:=_Z-#tight"), ("long_name", "=  X")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A= \"\\\"\\\"\"   #note\r\nlong_name =\"\n\\\\\"   #note\r\n_x= \"\"   #note\r\n  B_1 = aX_X--.Z \r\n   ",
+      want: [("A", "\"\""), ("long_name", "\n\\"), ("_x", ""), ("B_1", "aX_X--.Z")],
+    ),
+  )
+  out.push(Case(text: "  _x =--1.", want: [("_x", "--1.")]))
+  out.push(
+    Case(text: "long_name =.- _c/Z1#tight\n# a comment", want: [("long_name", ".- _c/Z1#tight")]),
+  )
+  out.push(Case(text: "   \r\nMixed9= ''   #note", want: [("Mixed9", "")]))
+  out.push(Case(text: "B_1=\"\\\\\n\" ", want: [("B_1", "\\\n")]))
+  out.push(
+    Case(
+      text: "_x=a_c1  _Y0Z \nMixed9= # only a note\nlong_name =.é   #note\n  A =/9é-Y aé \nMixed9 =9/9  X1a19#tight # note",
+      want: [
+        ("_x", "a_c1  _Y0Z"),
+        ("Mixed9", "9/9  X1a19#tight"),
+        ("long_name", ".é"),
+        ("A", "/9é-Y aé"),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x = éb/b09- \r\n  _x ='\"\$\$'   #note\r\n# a comment",
+      want: [("_x", "\"\$\$")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  _x =\"='11-1Y\n#aYaé\$Y\"   #note\n\n_x=':# -1'\n  _x = - 099_ # note",
+      want: [("_x", "- 099_")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9 = :90.:a \nexport long_name =_Xé9  Y # note\nexport _x =-Zb::/  cXa-_=Y \nexport Mixed9= ': a=é_'",
+      want: [("Mixed9", ": a=é_"), ("long_name", "_Xé9  Y"), ("_x", "-Zb::/  cXa-_=Y")],
+    ),
+  )
+  out.push(Case(text: "Mixed9 =X1#tight   #note", want: [("Mixed9", "X1#tight")]))
+  out.push(
+    Case(
+      text: "  Mixed9= \"\" \nexport Mixed9 = -1-é901é\n  A= =   #note\n   \n  Mixed9 ='1c :Z' \n  _x = Z.éX=_c=#tight ",
+      want: [("Mixed9", "1c :Z"), ("A", "="), ("_x", "Z.éX=_c=#tight")],
+    ),
+  )
+}
+
+fn some1(inout out: List[Case]) {
+  out.push(Case(text: "  long_name= \"\" # note", want: [("long_name", "")]))
+  out.push(
+    Case(
+      text: "B_1 = '\$9::1'   #note\r\nB_1=\r\n  B_1 = :0#tight   #note",
+      want: [("B_1", ":0#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  # another = one\nexport B_1 ='9_é-Z'   #note\nexport A= é. \n  B_1= é0/#tight   #note\nMixed9= # only a note",
+      want: [("B_1", "é0/#tight"), ("A", "é."), ("Mixed9", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "# a comment\nA= 1Z#tight   #note\n  B_1 = é_/#tight \nexport long_name=é19cXcX # note\nexport B_1 = '\$.-\"9X '",
+      want: [("A", "1Z#tight"), ("B_1", "\$.-\"9X "), ("long_name", "é19cXcX")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A= # only a note\n  B_1 =XY=c0=c 01#tight\nexport Mixed9= \"\\\\\"\nexport Mixed9='9Yb/b:' \n  long_name = :1-.é:Xa   #note",
+      want: [
+        ("A", ""),
+        ("B_1", "XY=c0=c 01#tight"),
+        ("Mixed9", "9Yb/b:"),
+        ("long_name", ":1-.é:Xa"),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "_x= \"\\t\\n\\\"\" # note\nexport long_name ='0c_' # note\n  A = -YYa a#tight   #note\nexport _x = c-Zbca-X#tight\n   \n_x= # only a note",
+      want: [("_x", ""), ("long_name", "0c_"), ("A", "-YYa a#tight")],
+    ),
+  )
+  out.push(Case(text: "export B_1= .=01 # note", want: [("B_1", ".=01")]))
+  out.push(Case(text: "_x= # only a note", want: [("_x", "")]))
+  out.push(Case(text: "   \r\n  # another = one", want: []))
+  out.push(
+    Case(
+      text: "long_name= '90.#.'\n  _x =-bZ_   #note",
+      want: [("long_name", "90.#."), ("_x", "-bZ_")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  A =9b=1é1 # note\n  long_name =b  .Xa=#tight   #note\nMixed9= \"\\n\\t\\n\"   #note\nexport B_1=9:X/_#tight ",
+      want: [
+        ("A", "9b=1é1"),
+        ("long_name", "b  .Xa=#tight"),
+        ("Mixed9", "\n\t\n"),
+        ("B_1", "9:X/_#tight"),
+      ],
+    ),
+  )
+  out.push(Case(text: "B_1= 9/Z=#tight \r\nB_1= # only a note", want: [("B_1", "")]))
+  out.push(
+    Case(
+      text: "  A = '#_Za#é 0'\n  # another = one\n  A= \"\\t\" # note\n_x = Y911ZY # note\nexport _x = :bY  a_0/ \nexport _x =-Zc0=0.é",
+      want: [("A", "\t"), ("_x", "-Zc0=0.é")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1=:=11é#tight\r\nexport _x= éaYa#tight # note\r\n  Mixed9='/1=c##\$é'   #note\r\nexport long_name = .-1 \r\n  Mixed9=\"\\\\\\\\\\n\" # note\r\nexport long_name =11_éY0/ # note",
+      want: [
+        ("B_1", ":=11é#tight"),
+        ("_x", "éaYa#tight"),
+        ("Mixed9", "\\\\\n"),
+        ("long_name", "11_éY0/"),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "\r\nexport Mixed9 =aé-Y#tight   #note\r\n   \r\nexport long_name=Xca  9./:b9XZ",
+      want: [("Mixed9", "aé-Y#tight"), ("long_name", "Xca  9./:b9XZ")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A ='9Y#'\r\n  _x= ZY_Y.10=\r\nMixed9=\r\n  B_1 =-:Zb # note\r\nlong_name= # only a note",
+      want: [("A", "9Y#"), ("_x", "ZY_Y.10="), ("Mixed9", ""), ("B_1", "-:Zb"), ("long_name", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A=0é90 -Z/= \r\nB_1 ='Z:1\" \"' # note\r\n  # another = one\r\nexport B_1=0Y:  YZ=-a99_#tight",
+      want: [("A", "0é90 -Z/="), ("B_1", "0Y:  YZ=-a99_#tight")],
+    ),
+  )
+  out.push(Case(text: "export Mixed9= \"\" # note", want: [("Mixed9", "")]))
+  out.push(Case(text: "export long_name= \"\" \n  # another = one", want: [("long_name", "")]))
+  out.push(
+    Case(text: "export B_1=\"\"\nexport A= Xa:-b   #note", want: [("B_1", ""), ("A", "Xa:-b")]),
+  )
+  out.push(
+    Case(
+      text: "export B_1= 'X#1.Z' # note\n  B_1 ='-=é\$'   #note\n_x= # only a note",
+      want: [("B_1", "-=é\$"), ("_x", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export B_1 =_#tight   #note\n  _x = ' :#_.0éé' # note\nA ='/X\"_0XY' # note\n  _x =Y=/01. # note\nMixed9 = \"\\\\a0éc.-1\"   #note\n_x =\"\"   #note",
+      want: [("B_1", "_#tight"), ("_x", ""), ("A", "/X\"_0XY"), ("Mixed9", "\\a0éc.-1")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name=Z \r\n_x= '\"9Z' \r\nexport B_1 = /0c:b//c  99-écYX#tight \r\n  B_1=:a\r\nexport Mixed9==9éXY_  aYéX. # note",
+      want: [("long_name", "Z"), ("_x", "\"9Z"), ("B_1", ":a"), ("Mixed9", "=9éXY_  aYéX.")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export long_name=/c=   #note\r\n_x= 'b' # note\r\n# a comment\r\n  long_name = '0_'\r\nMixed9='c-'   #note",
+      want: [("long_name", "0_"), ("_x", "b"), ("Mixed9", "c-")],
+    ),
+  )
+  out.push(Case(text: "# a comment", want: []))
+  out.push(Case(text: "# a comment", want: []))
+  out.push(Case(text: "  B_1= 0ba= YbZYcZ__   #note", want: [("B_1", "0ba= YbZYcZ__")]))
+  out.push(
+    Case(
+      text: "export B_1 = /=- # note\r\nMixed9 =cb_Z1#tight \r\n# a comment\r\nB_1 = -Xb:b_Z\r\nexport Mixed9 =é-90:1   #note\r\nA= ''",
+      want: [("B_1", "-Xb:b_Z"), ("Mixed9", "é-90:1"), ("A", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export B_1 ='\$Y\"b_' # note\r\nA= # only a note\r\nexport _x = '1YZ11# ' \r\nlong_name= \"\\n-\\\\\"",
+      want: [("B_1", "\$Y\"b_"), ("A", ""), ("_x", "1YZ11# "), ("long_name", "\n-\\")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name=9 =.1#tight \n# a comment\nMixed9 = '#' # note\nB_1=\"\n\\n0é_a\$b'\" \nMixed9= \"ccc-__\n\n\"\nB_1= # only a note",
+      want: [("long_name", "9 =.1#tight"), ("Mixed9", "ccc-__\n\n"), ("B_1", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  B_1='9Y\$Y-a\" ' # note\r\nexport Mixed9= é0:-a/ a=aYX./ # note\r\n  A=\"\n\\t\"\r\nA = \"\\t\\n0Xé\"\r\nA =é:",
+      want: [("B_1", "9Y\$Y-a\" "), ("Mixed9", "é0:-a/ a=aYX./"), ("A", "é:")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name = \"\n\\\"\\t\"\n  A = .9c=  é=9=ab_c#tight",
+      want: [("long_name", "\n\"\t"), ("A", ".9c=  é=9=ab_c#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name='/9a\$9 YZ'   #note\r\nexport Mixed9= '#cZ -:'   #note",
+      want: [("long_name", "/9a\$9 YZ"), ("Mixed9", "#cZ -:")],
+    ),
+  )
+  out.push(Case(text: "export A= .é#tight", want: [("A", ".é#tight")]))
+  out.push(
+    Case(
+      text: "  long_name =.ZbX # note\nexport A= a0Xc#tight # note\nexport B_1=\"\\\\\\t\" \nMixed9= '=0\$b\$/Y'",
+      want: [("long_name", ".ZbX"), ("A", "a0Xc#tight"), ("B_1", "\\\t"), ("Mixed9", "=0\$b\$/Y")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  A= Z/9:#tight\nlong_name=_c \nB_1 ='' # note",
+      want: [("A", "Z/9:#tight"), ("long_name", "_c"), ("B_1", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A = :c0990#tight\r\n_x = \"\n#a\\\"\"",
+      want: [("A", ":c0990#tight"), ("_x", "\n#a\"")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export A=X0_--Y=  :a..X-1#tight\r\nlong_name ='0Y/' # note\r\n  _x = =Z//Z.1Z#tight",
+      want: [("A", "X0_--Y=  :a..X-1#tight"), ("long_name", "0Y/"), ("_x", "=Z//Z.1Z#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A=\n  A= c.c0Z9/a  a9YX   #note\n  A=\"-a- éa:/\n\" \nexport long_name=.:: # note\n  long_name=\"0ZZ1\" \nMixed9 = _ab#tight",
+      want: [("A", "-a- éa:/\n"), ("long_name", "0ZZ1"), ("Mixed9", "_ab#tight")],
+    ),
+  )
+  out.push(Case(text: "A =.#tight # note", want: [("A", ".#tight")]))
+  out.push(
+    Case(text: "  B_1 ='\"Y0' \r\nB_1 = c-X=#tight   #note\r\n", want: [("B_1", "c-X=#tight")]),
+  )
+  out.push(Case(text: "  long_name = 9- 0ab=#tight ", want: [("long_name", "9- 0ab=#tight")]))
+  out.push(Case(text: "  long_name= \"\" ", want: [("long_name", "")]))
+  out.push(
+    Case(
+      text: "  long_name = '# ZZ#X- ' \n  B_1 =éXX 0\nexport long_name = /00 /abaY\nexport long_name= b_Y=é1X   #note\n  A=\"\\n\"   #note",
+      want: [("long_name", "b_Y=é1X"), ("B_1", "éXX 0"), ("A", "\n")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export B_1= 'Z' \nA =:=ZéX1\nexport A =XY-/#tight\n\n  A =X:-.b1/ acb= \n_x =//  éc/X#tight",
+      want: [("B_1", "Z"), ("A", "X:-.b1/ acb="), ("_x", "//  éc/X#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name= __:Y1#tight\r\nA= # only a note",
+      want: [("long_name", "__:Y1#tight"), ("A", "")],
+    ),
+  )
+  out.push(Case(text: "_x= # only a note", want: [("_x", "")]))
+  out.push(
+    Case(
+      text: "  Mixed9= \"\ncéY\"\nlong_name= # only a note\n  Mixed9 =1#tight ",
+      want: [("Mixed9", "1#tight"), ("long_name", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x = \"Z0\"\r\n_x=_b  Xé # note\r\n  _x = a=bZYX9=   #note\r\n  long_name=\"\\t\" # note\r\n\r\nB_1= # only a note",
+      want: [("_x", "a=bZYX9="), ("long_name", "\t"), ("B_1", "")],
+    ),
+  )
+  out.push(Case(text: "A= # only a note", want: [("A", "")]))
+}
+
+fn some2(inout out: List[Case]) {
+  out.push(Case(text: "A= # only a note", want: [("A", "")]))
+  out.push(
+    Case(
+      text: "long_name=\n  _x = -.-Y9=a-#tight   #note\nlong_name =\"\\\\\"   #note",
+      want: [("long_name", "\\"), ("_x", "-.-Y9=a-#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name ='\"./' # note\r\nlong_name= # only a note\r\nexport A=0=\r\nB_1= /1_Y-_ \r\nexport _x= \"\\\\\"\r\n  A= X:9-cZ--   #note",
+      want: [("long_name", ""), ("A", "X:9-cZ--"), ("B_1", "/1_Y-_"), ("_x", "\\")],
+    ),
+  )
+  out.push(Case(text: "export long_name = 'Zc=-ba' # note\n", want: [("long_name", "Zc=-ba")]))
+  out.push(
+    Case(
+      text: "  long_name =\"\\t\\\\\" \r\nexport B_1 =0=Xc0c  /-0#tight",
+      want: [("long_name", "\t\\"), ("B_1", "0=Xc0c  /-0#tight")],
+    ),
+  )
+  out.push(Case(text: "  Mixed9=0:1/ # note\r\nMixed9=_1=.é1--", want: [("Mixed9", "_1=.é1--")]))
+  out.push(
+    Case(
+      text: "_x =c9   #note\r\nexport Mixed9 = '0c\"00##'   #note\r\nlong_name = a::1 é:#tight # note\r\n   ",
+      want: [("_x", "c9"), ("Mixed9", "0c\"00##"), ("long_name", "a::1 é:#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export long_name =c-#tight   #note\nB_1= # only a note",
+      want: [("long_name", "c-#tight"), ("B_1", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "   \r\n  long_name= cbZ9-é#tight\r\n  _x = X # note\r\n  long_name=Yb9#tight\r\n  Mixed9 =:=#tight \r\n  Mixed9 =:Z=__-#tight # note",
+      want: [("long_name", "Yb9#tight"), ("_x", "X"), ("Mixed9", ":Z=__-#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9 = éa b-9ZZ.Y\r\n_x=\"\" \r\n_x = \"\" # note\r\n  _x = \"\n\n\"\r\nexport long_name = \"\\\"\"\r\nexport long_name =' 0aé' ",
+      want: [("Mixed9", "éa b-9ZZ.Y"), ("_x", "\n\n"), ("long_name", " 0aé")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "\r\n_x = '=:Y#_9'   #note\r\nA=\"\" \r\nexport A =' /##.' \r\n_x=",
+      want: [("_x", ""), ("A", " /##.")],
+    ),
+  )
+  out.push(Case(text: "export _x =\"\\\"\" # note", want: [("_x", "\"")]))
+  out.push(Case(text: "B_1 =abc ", want: [("B_1", "abc")]))
+  out.push(Case(text: "export _x ='Z_'   #note", want: [("_x", "Z_")]))
+  out.push(Case(text: "  # another = one\n  A = \"\" # note", want: [("A", "")]))
+  out.push(
+    Case(
+      text: "export A=\"\n._:0\$\"   #note\n  A=bba9_a0 \n  Mixed9 =abc-#tight # note\nlong_name= Y1-9 -1b1\n  _x=X:_./b#tight",
+      want: [
+        ("A", "bba9_a0"),
+        ("Mixed9", "abc-#tight"),
+        ("long_name", "Y1-9 -1b1"),
+        ("_x", "X:_./b#tight"),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A = \"\"\n\n  A=\"\\t0= \\n\"\n  _x= Ya/   #note\nexport B_1 =\"\" ",
+      want: [("A", "\t0= \n"), ("_x", "Ya/"), ("B_1", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x =\"\\n\"   #note\n  B_1 =\"-=éc:\n\"   #note\n  B_1 ==c10 1_é-Y#tight   #note\nMixed9=09.X00#tight\n_x==:   #note",
+      want: [("_x", "=:"), ("B_1", "=c10 1_é-Y#tight"), ("Mixed9", "09.X00#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  B_1= \"\" \r\n  B_1 = \"\\t\" \r\n  long_name='#' # note\r\n   \r\nexport A= .-=a=Y.:#tight   #note\r\n  B_1= bb9é-9X  XZX9:éZ ",
+      want: [("B_1", "bb9é-9X  XZX9:éZ"), ("long_name", "#"), ("A", ".-=a=Y.:#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  _x=''   #note\r\n\r\n  # another = one\r\nexport A= 'Y0 '",
+      want: [("_x", ""), ("A", "Y0 ")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export B_1= éZ_1=/ba#tight \n  A ='\$\$a' # note\nMixed9= # only a note\nlong_name = b:.Z a1Z: # note\n",
+      want: [("B_1", "éZ_1=/ba#tight"), ("A", "\$\$a"), ("Mixed9", ""), ("long_name", "b:.Z a1Z:")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9='=X'\r\nexport _x= '-X'   #note",
+      want: [("Mixed9", "=X"), ("_x", "-X")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1= # only a note\r\n  # another = one\r\nexport _x= Z1éY9é:#tight # note\r\n  B_1= \"\\n\\\\\"   #note\r\nexport _x='ZX\"c\$'   #note",
+      want: [("B_1", "\n\\"), ("_x", "ZX\"c\$")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export A=.1/9  éb_ac\nexport _x=/Za- # note\n  long_name=19_=_1Y   #note\n_x = '/cb.' \n_x= # only a note",
+      want: [("A", ".1/9  éb_ac"), ("_x", ""), ("long_name", "19_=_1Y")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A =\"\\n\\\\\"\nlong_name =.Y/#tight\n  _x =010- aZ9.9:é1#tight ",
+      want: [("A", "\n\\"), ("long_name", ".Y/#tight"), ("_x", "010- aZ9.9:é1#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9= /X9 1a./X_   #note\r\n_x = '\"é'\r\nexport _x = aY. # note\r\nexport B_1 =\"\\t\n\"   #note\r\nA= XY:_9X 11--#tight\r\n  A = '\".abXc' # note",
+      want: [("Mixed9", "/X9 1a./X_"), ("_x", "aY."), ("B_1", "\t\n"), ("A", "\".abXc")],
+    ),
+  )
+  out.push(Case(text: "  Mixed9= =é-#tight   #note", want: [("Mixed9", "=é-#tight")]))
+  out.push(
+    Case(
+      text: "Mixed9=\n  A = 0:aZ.  _0Xcb:#tight # note",
+      want: [("Mixed9", ""), ("A", "0:aZ.  _0Xcb:#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  _x=ca.Z_-\r\n_x='-#XXa=_'\r\nexport _x ===:c.0 \r\nMixed9= \"\" # note\r\nlong_name =\"\" # note\r\nlong_name=0é#tight",
+      want: [("_x", "==:c.0"), ("Mixed9", ""), ("long_name", "0é#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9 ='b'   #note\nA= # only a note\n  B_1 = \"\\\\\\\"\" \nB_1=:Zéé1 # note\n  Mixed9=Y.cX 0b_-b/b#tight # note",
+      want: [("Mixed9", "Y.cX 0b_-b/b#tight"), ("A", ""), ("B_1", ":Zéé1")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x= Z1-= =://Zc   #note\r\nexport long_name= XéY  .1-Y-=YZ#tight\r\nA =\"\\\\\"",
+      want: [("_x", "Z1-= =://Zc"), ("long_name", "XéY  .1-Y-=YZ#tight"), ("A", "\\")],
+    ),
+  )
+  out.push(Case(text: "_x=\n_x=\"\\\"\\n\\n\"   #note", want: [("_x", "\"\n\n")]))
+  out.push(
+    Case(
+      text: "  # another = one\nMixed9= \"\"   #note\nexport _x= '-.-09-b'",
+      want: [("Mixed9", ""), ("_x", "-.-09-b")],
+    ),
+  )
+  out.push(
+    Case(text: "export Mixed9 =\"..b#YX.\\n\" # note\r\nexport Mixed9=: ", want: [("Mixed9", ":")]),
+  )
+  out.push(
+    Case(
+      text: "  _x = \"\\n\\\\\" \r\nB_1=\r\nMixed9= # only a note\r\n  # another = one\r\nexport B_1 = X1  _/céb0c#tight\r\n",
+      want: [("_x", "\n\\"), ("B_1", "X1  _/céb0c#tight"), ("Mixed9", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  A='9.=/-Z#'\r\n# a comment\r\nMixed9=9/:X00=#tight\r\nexport Mixed9='Z=é\$' # note",
+      want: [("A", "9.=/-Z#"), ("Mixed9", "Z=é\$")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9=- \n_x= 0-1-:#tight   #note\nMixed9= # only a note\n  A = Z:/#tight \nA= ' ' # note\nA= \":b\$0a\\n\n\" # note",
+      want: [("Mixed9", ""), ("_x", "0-1-:#tight"), ("A", ":b\$0a\n\n")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9=c.X.-__ # note\r\nlong_name = \"\\\"\n\"\r\nlong_name=\r\n# a comment\r\n  # another = one",
+      want: [("Mixed9", "c.X.-__"), ("long_name", "")],
+    ),
+  )
+  out.push(Case(text: "_x =\"é'-.\" # note", want: [("_x", "é'-.")]))
+  out.push(
+    Case(
+      text: "export _x =/.c0  ZZ-_\n  B_1 = :Y#tight \n_x=\nMixed9='9'\n   ",
+      want: [("_x", ""), ("B_1", ":Y#tight"), ("Mixed9", "9")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name=\"\" \n  B_1 = Xb.Y-XX  -9bé=Z-a#tight \nB_1= 'XbZb' # note\n  A='c0-' ",
+      want: [("long_name", ""), ("B_1", "XbZb"), ("A", "c0-")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name= '#/9a:\$_'   #note\r\n  A ='\"\$Z'   #note\r\nA= 19c#tight # note",
+      want: [("long_name", "#/9a:\$_"), ("A", "19c#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9 =\"\n\\\\\"   #note\n_x = .9 # note\nMixed9= # only a note\nA=",
+      want: [("Mixed9", ""), ("_x", ".9"), ("A", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9 =éa/#tight\n  long_name==a1Y.1/ # note\n   \nexport B_1='Y0\$'\nlong_name= :-/b:a_#tight ",
+      want: [("Mixed9", "éa/#tight"), ("long_name", ":-/b:a_#tight"), ("B_1", "Y0\$")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A = \"\" \r\n  A =\"\\n\"   #note\r\nlong_name ='..#=ab' # note",
+      want: [("A", "\n"), ("long_name", "..#=ab")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  B_1 = \"\" \r\n_x =:_:_  XbY=1a..#tight   #note\r\n   \r\nB_1= # only a note\r\nexport A= \"\\\"\" # note",
+      want: [("B_1", ""), ("_x", ":_:_  XbY=1a..#tight"), ("A", "\"")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1= '\$9Xa =' # note\r\nlong_name='X' # note\r\n\r\n  long_name = '\$0' \r\nexport B_1 ='Y/9'   #note\r\n  Mixed9= :c1bb::X 19ba1_#tight # note",
+      want: [("B_1", "Y/9"), ("long_name", "\$0"), ("Mixed9", ":c1bb::X 19ba1_#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  _x= \"\\t\\\"\\\"\"   #note\nB_1 = \"\\\"\\\"\n\" # note\nB_1 = '_\$'   #note",
+      want: [("_x", "\t\"\""), ("B_1", "_\$")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "_x=\"\\\\'=1Z\$a\"   #note\r\n_x='/0YYZ\"' \r\n# a comment\r\n   ",
+      want: [("_x", "/0YYZ\"")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name= \"_é.Z_-_-\n\\n\"   #note\nexport Mixed9 =Y1_/ é-=-1X.#tight \nexport A=.é.-.   #note\nexport _x =a-Z0bb#tight # note",
+      want: [
+        ("long_name", "_é.Z_-_-\n\n"),
+        ("Mixed9", "Y1_/ é-=-1X.#tight"),
+        ("A", ".é.-."),
+        ("_x", "a-Z0bb#tight"),
+      ],
+    ),
+  )
+}
+
+fn some3(inout out: List[Case]) {
+  out.push(
+    Case(
+      text: "export _x=\"\n\"\r\nlong_name= b=-_#tight # note\r\n   \r\nA= :cZa11 # note\r\n  long_name= .1.XcY9 0-_. \r\nexport B_1 = 'Zaa9Z' # note",
+      want: [("_x", "\n"), ("long_name", ".1.XcY9 0-_."), ("A", ":cZa11"), ("B_1", "Zaa9Z")],
+    ),
+  )
+  out.push(Case(text: "  Mixed9 =/9009Y0: ", want: [("Mixed9", "/9009Y0:")]))
+  out.push(Case(text: "export _x =Z/acX # note", want: [("_x", "Z/acX")]))
+  out.push(
+    Case(
+      text: "long_name= # only a note\n_x =':cX='\nA =\"\"   #note\n  # another = one\nexport Mixed9 = ' \"0' # note\nexport long_name=\"\" ",
+      want: [("long_name", ""), ("_x", ":cX="), ("A", ""), ("Mixed9", " \"0")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name ==  YYcX-Yb#tight\nA=\nB_1= \"\n\n\\t\" \nexport A= /é#tight ",
+      want: [("long_name", "=  YYcX-Yb#tight"), ("A", "/é#tight"), ("B_1", "\n\n\t")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  _x ='#.X' \n  long_name= \"\\\\\\t\\n\" # note\nB_1=\nexport _x = 1909 Z1// # note\n  long_name= -._9cc0#tight # note\nA= # only a note",
+      want: [("_x", "1909 Z1//"), ("long_name", "-._9cc0#tight"), ("B_1", ""), ("A", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9= # only a note\nlong_name =\"\n\\t\"   #note\nA=c.1=.1: b1a1:=X#tight ",
+      want: [("Mixed9", ""), ("long_name", "\n\t"), ("A", "c.1=.1: b1a1:=X#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1 =\"Z/\n\" # note\r\nlong_name= / b/Yc0. # note\r\nB_1 =cY  Z.0#tight # note",
+      want: [("B_1", "cY  Z.0#tight"), ("long_name", "/ b/Yc0.")],
+    ),
+  )
+  out.push(Case(text: "export Mixed9= Zé=a#tight", want: [("Mixed9", "Zé=a#tight")]))
+  out.push(
+    Case(
+      text: "  long_name= 'b'\nexport A= =-0Y0#tight \n   ",
+      want: [("long_name", "b"), ("A", "=-0Y0#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9 = \"\n\"\r\nexport B_1= \"\\nXc#ac' \\\"\" \r\nexport _x= '' \r\n_x = 0cX9c=1Z#tight \r\n  long_name= \"\" ",
+      want: [("Mixed9", "\n"), ("B_1", "\nXc#ac' \""), ("_x", "0cX9c=1Z#tight"), ("long_name", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9= ./0_ # note\r\nexport A =Y-_ 9ca   #note\r\n# a comment",
+      want: [("Mixed9", "./0_"), ("A", "Y-_ 9ca")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9 =caa#tight # note\r\n  A =\"\\\"\\n\\\"\" # note\r\nA=\r\nexport A = 0bé /:0#tight   #note",
+      want: [("Mixed9", "caa#tight"), ("A", "0bé /:0#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  B_1 =\"\\t\"   #note\r\n  long_name= cbX:Xa/  _._X.#tight # note",
+      want: [("B_1", "\t"), ("long_name", "cbX:Xa/  _._X.#tight")],
+    ),
+  )
+  out.push(
+    Case(text: "  B_1= cZ-a0=1_ # note\r\n\r\nMixed9=", want: [("B_1", "cZ-a0=1_"), ("Mixed9", "")]),
+  )
+  out.push(
+    Case(
+      text: "  # another = one\nexport A = '/.é'   #note\n  A =Xé/c/1/. =Y_/9\nMixed9= # only a note\nexport long_name = \"\"",
+      want: [("A", "Xé/c/1/. =Y_/9"), ("Mixed9", ""), ("long_name", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1= '1 '\r\nexport Mixed9 =.b_/ c#tight   #note\r\nlong_name= # only a note\r\nMixed9=.=9ZZ1Y: ",
+      want: [("B_1", "1 "), ("Mixed9", ".=9ZZ1Y:"), ("long_name", "")],
+    ),
+  )
+  out.push(Case(text: "export A =_0bYZ/=#tight # note", want: [("A", "_0bYZ/=#tight")]))
+  out.push(
+    Case(
+      text: "  # another = one\r\nlong_name = b9X9c: # note\r\n_x=",
+      want: [("long_name", "b9X9c:"), ("_x", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9= '=1=\$Y. '   #note\n_x= X#tight   #note\n  B_1 =XX#tight ",
+      want: [("Mixed9", "=1=\$Y. "), ("_x", "X#tight"), ("B_1", "XX#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9 = \"\" \r\n  _x= '-.' # note\r\n  _x=-09=Z bX_b \r\n  _x = \"\"   #note",
+      want: [("Mixed9", ""), ("_x", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name= 0.é#tight\r\nexport Mixed9 =Z9é",
+      want: [("long_name", "0.é#tight"), ("Mixed9", "Z9é")],
+    ),
+  )
+  out.push(
+    Case(text: "Mixed9 =0:b-0 Z\n  B_1= ''   #note", want: [("Mixed9", "0:b-0 Z"), ("B_1", "")]),
+  )
+  out.push(
+    Case(
+      text: "long_name =\"\" # note\r\nlong_name=\r\n  B_1=X=éb#tight ",
+      want: [("long_name", ""), ("B_1", "X=éb#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name = \"#a9XY'- =/\" \r\nlong_name =éé../Z-   #note\r\n  _x ==_1cé9b/  _=YbXé   #note\r\n  long_name='Za '   #note\r\n  B_1= \"\" # note\r\n  _x=_.  :..YX0 # note",
+      want: [("long_name", "Za "), ("_x", "_.  :..YX0"), ("B_1", "")],
+    ),
+  )
+  out.push(Case(text: "  Mixed9 = \"\\n\\n\"   #note", want: [("Mixed9", "\n\n")]))
+  out.push(Case(text: "  B_1=b=-_1c XYb=9Y/a#tight ", want: [("B_1", "b=-_1c XYb=9Y/a#tight")]))
+  out.push(
+    Case(text: "  long_name =c11:_0\r\n  long_name = '90-'   #note", want: [("long_name", "90-")]),
+  )
+  out.push(
+    Case(
+      text: "  B_1 =\"\\\"\\\"\n\"\r\n  # another = one\r\nexport _x = éZ_éZb\r\nB_1= '9-'\r\n   \r\n  # another = one",
+      want: [("B_1", "9-"), ("_x", "éZ_éZb")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1 =a # note\r\nB_1= ' = 0é' \r\n  A ='\":\"9b'   #note\r\nexport Mixed9 = \"\\\\\\\"\"   #note\r\n  long_name =_0é  1 # note",
+      want: [("B_1", " = 0é"), ("A", "\":\"9b"), ("Mixed9", "\\\""), ("long_name", "_0é  1")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name = \"\\\"\"\r\nA ='Y\$.X=.' # note",
+      want: [("long_name", "\""), ("A", "Y\$.X=.")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  A=\"\\\\\\\\\" \n  A= X-c_1ba  é1:.aa:c\nB_1=\nexport Mixed9 = '-\" \"b_'   #note",
+      want: [("A", "X-c_1ba  é1:.aa:c"), ("B_1", ""), ("Mixed9", "-\" \"b_")],
+    ),
+  )
+  out.push(Case(text: "   ", want: []))
+  out.push(
+    Case(
+      text: "export B_1 =é/\r\n\r\nMixed9 = \"/Z_Z\\n\\n\" # note\r\nexport Mixed9= bY # note\r\nexport Mixed9= \"'Y\n\\\\\" ",
+      want: [("B_1", "é/"), ("Mixed9", "'Y\n\\")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "Mixed9 =/-c_1-é   #note\r\nB_1=c911é#tight\r\nexport _x=\"\n\\\"\\t\"\r\nMixed9=\r\nexport long_name= '-a\":Zb' # note",
+      want: [("Mixed9", ""), ("B_1", "c911é#tight"), ("_x", "\n\"\t"), ("long_name", "-a\":Zb")],
+    ),
+  )
+  out.push(Case(text: "export A= '-9Yc:' ", want: [("A", "-9Yc:")]))
+  out.push(
+    Case(
+      text: "export Mixed9 = 1:é-1.Ya  9Z/91Y1   #note\n  _x = é # note\nA=\"\\n\" \n  A= '#' # note\nA ='#.ZZ9Xb\$'   #note",
+      want: [("Mixed9", "1:é-1.Ya  9Z/91Y1"), ("_x", "é"), ("A", "#.ZZ9Xb\$")],
+    ),
+  )
+  out.push(Case(text: "A ==:.bé", want: [("A", "=:.bé")]))
+  out.push(
+    Case(
+      text: "Mixed9=\r\nlong_name =Za_0/X9  YX0Xa\r\n  A= .==_aa.c  0Z_a#tight   #note\r\nexport _x = \"-cb\n\" # note\r\n  Mixed9 =0.  Y.#tight # note",
+      want: [
+        ("Mixed9", "0.  Y.#tight"),
+        ("long_name", "Za_0/X9  YX0Xa"),
+        ("A", ".==_aa.c  0Z_a#tight"),
+        ("_x", "-cb\n"),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A= # only a note\r\n# a comment\r\nexport _x ='\$\"'   #note\r\nlong_name = 1.b_é",
+      want: [("A", ""), ("_x", "\$\""), ("long_name", "1.b_é")],
+    ),
+  )
+  out.push(Case(text: "export A = \"\\t\"", want: [("A", "\t")]))
+  out.push(
+    Case(
+      text: "export B_1 = '9aZ'\r\nlong_name=\r\n# a comment\r\n\r\nA= # only a note",
+      want: [("B_1", "9aZ"), ("long_name", ""), ("A", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1= # only a note\nexport Mixed9='bé0ZZc '   #note\nMixed9 = _9   #note",
+      want: [("B_1", ""), ("Mixed9", "_9")],
+    ),
+  )
+  out.push(Case(text: "   \n# a comment\n_x=_.a#tight # note", want: [("_x", "_.a#tight")]))
+  out.push(Case(text: "long_name=a9 ", want: [("long_name", "a9")]))
+  out.push(
+    Case(
+      text: "A=\r\nA='--\"9a'\r\n  long_name = b9 \r\nMixed9=\"\n\\n\"   #note\r\n  B_1 = \"\n\nY0é9'\$Z=\" # note\r\n  _x= é=ac9 # note",
+      want: [
+        ("A", "--\"9a"),
+        ("long_name", "b9"),
+        ("Mixed9", "\n\n"),
+        ("B_1", "\n\nY0é9'\$Z="),
+        ("_x", "é=ac9"),
+      ],
+    ),
+  )
+  out.push(
+    Case(text: "Mixed9 = '=\$ébc :'\nexport _x=\"\"", want: [("Mixed9", "=\$ébc :"), ("_x", "")]),
+  )
+  out.push(Case(text: "  # another = one\n# a comment", want: []))
+  out.push(
+    Case(
+      text: "  _x=.9YYZZ\nB_1= \"\\\\/bc'\"   #note",
+      want: [("_x", ".9YYZZ"), ("B_1", "\\/bc'")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  # another = one\nlong_name= '1_'   #note\nexport Mixed9= \"\\\\\" # note\n_x=9.éa9Y#tight # note\n",
+      want: [("long_name", "1_"), ("Mixed9", "\\"), ("_x", "9.éa9Y#tight")],
+    ),
+  )
+}
+
+fn some4(inout out: List[Case]) {
+  out.push(
+    Case(
+      text: "  Mixed9 = \"\n\\n\" # note\nA= \"\\\"\\\"\"\n  # another = one",
+      want: [("Mixed9", "\n\n"), ("A", "\"\"")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  # another = one\r\n  B_1=_Zc \r\nA = Z.1  :YXa_#tight\r\nexport long_name ='XZ\"'   #note\r\n  Mixed9= '_-X9Y' \r\nexport A=\"\\\\\" ",
+      want: [("B_1", "_Zc"), ("A", "\\"), ("long_name", "XZ\""), ("Mixed9", "_-X9Y")],
+    ),
+  )
+  out.push(Case(text: "A = 0/Zc#tight   #note", want: [("A", "0/Zc#tight")]))
+  out.push(Case(text: "B_1 = .  Y   #note", want: [("B_1", ".  Y")]))
+  out.push(
+    Case(
+      text: "long_name = é=éX   #note\n  A=:1é-b1:1  ._Y#tight ",
+      want: [("long_name", "é=éX"), ("A", ":1é-b1:1  ._Y#tight")],
+    ),
+  )
+  out.push(Case(text: "  Mixed9= \"\" # note\r\n   ", want: [("Mixed9", "")]))
+  out.push(
+    Case(
+      text: "export A =./.X/9c # note\r\n  Mixed9 = 'ZéY1=aYZ' # note\r\n   ",
+      want: [("A", "./.X/9c"), ("Mixed9", "ZéY1=aYZ")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x='.-Z_Zb -' # note\r\n\r\nA= _a00#tight # note\r\n  long_name =-_b:Y9. \r\nB_1= '.' \r\nMixed9= ':01é.c/\"'",
+      want: [
+        ("_x", ".-Z_Zb -"),
+        ("A", "_a00#tight"),
+        ("long_name", "-_b:Y9."),
+        ("B_1", "."),
+        ("Mixed9", ":01é.c/\""),
+      ],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  A =0-c=a#tight\r\nMixed9 =1Zcb_99b \r\n  A = \"\\n\\\\\\\\\"\r\n  long_name =c0b#tight   #note",
+      want: [("A", "\n\\\\"), ("Mixed9", "1Zcb_99b"), ("long_name", "c0b#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9 =/c.  =Y.19.#tight # note\r\nexport A= \"\\\"\" \r\nMixed9 =_. ",
+      want: [("Mixed9", "_."), ("A", "\"")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "B_1= # only a note\r\nMixed9= \"/\" \r\n  long_name =:0:.é#tight \r\n  long_name= c-Y   #note",
+      want: [("B_1", ""), ("Mixed9", "/"), ("long_name", "c-Y")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  Mixed9=a=:9#tight\r\nexport long_name =1=_/é   #note\r\n_x= /Za1Za#tight \r\n  A = \"\\t\"   #note\r\n  A=\"\" ",
+      want: [("Mixed9", "a=:9#tight"), ("long_name", "1=_/é"), ("_x", "/Za1Za#tight"), ("A", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name= 'cb1\"=Y1'   #note\n  long_name ='Y :b-a-' \nexport _x = ' Y\$0.Y=\$' # note",
+      want: [("long_name", "Y :b-a-"), ("_x", " Y\$0.Y=\$")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name=ba_c9=  _=1#tight # note\n  _x= ZYé:X0Z0 :#tight ",
+      want: [("long_name", "ba_c9=  _=1#tight"), ("_x", "ZYé:X0Z0 :#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export _x=:9c  9.1- # note\r\nlong_name = '/-_\"_a' \r\n# a comment\r\n_x ='\"b'\r\nexport B_1 ='-0_=:cc0' # note\r\nB_1= /: ",
+      want: [("_x", "\"b"), ("long_name", "/-_\"_a"), ("B_1", "/:")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "_x = \"\\n\\t\\\\\"   #note\n  B_1=01 # note\nexport A= '' # note\nlong_name=",
+      want: [("_x", "\n\t\\"), ("B_1", "01"), ("A", ""), ("long_name", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  _x=9:cc_/a 1-a#tight\n  A =.1Z.b   #note",
+      want: [("_x", "9:cc_/a 1-a#tight"), ("A", ".1Z.b")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "\nA= # only a note\nexport long_name=éc1é0.é  _Xb9.Zb\n  _x = ':Z:#1X1' \n\nMixed9= 0.   #note",
+      want: [("A", ""), ("long_name", "éc1é0.é  _Xb9.Zb"), ("_x", ":Z:#1X1"), ("Mixed9", "0.")],
+    ),
+  )
+  out.push(Case(text: "  B_1 = \"_-é=\"\r\n  # another = one", want: [("B_1", "_-é=")]))
+  out.push(
+    Case(
+      text: "Mixed9= '' \r\nexport A= a/Z/=-01\r\nexport A = éé.ZYcX.#tight   #note\r\nexport A='bcb#\"_b'",
+      want: [("Mixed9", ""), ("A", "bcb#\"_b")],
+    ),
+  )
+  out.push(Case(text: "export _x ='\"' ", want: [("_x", "\"")]))
+  out.push(Case(text: "   ", want: []))
+  out.push(Case(text: "  A = '9X\"0.b-\$' # note", want: [("A", "9X\"0.b-\$")]))
+  out.push(Case(text: "Mixed9= # only a note", want: [("Mixed9", "")]))
+  out.push(
+    Case(
+      text: "  _x = \"\\\\\n\" \r\n  Mixed9 == # note\r\nMixed9 =Y=:Y1=#tight # note",
+      want: [("_x", "\\\n"), ("Mixed9", "Y=:Y1=#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "A =\"\\\\\\\"\\\\\" # note\nexport long_name = :0 .éZ9:",
+      want: [("A", "\\\"\\"), ("long_name", ":0 .éZ9:")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export long_name = -bc0#tight \n\nMixed9 = \"\"   #note\nA =\"\"   #note\nlong_name =\"\"",
+      want: [("long_name", ""), ("Mixed9", ""), ("A", "")],
+    ),
+  )
+  out.push(Case(text: "A = \"\"   #note\r\n  # another = one", want: [("A", "")]))
+  out.push(Case(text: "  long_name= 9Y#tight # note", want: [("long_name", "9Y#tight")]))
+  out.push(
+    Case(
+      text: "  _x = 1#tight # note\n  long_name = ._-b=Ya  aaccac=#tight \nlong_name= ::00 - \nexport B_1= ':' \n  A =.aYY /0/_:c#tight   #note",
+      want: [("_x", "1#tight"), ("long_name", "::00 -"), ("B_1", ":"), ("A", ".aYY /0/_:c#tight")],
+    ),
+  )
+  out.push(Case(text: "export B_1 =1#tight \r\n  B_1= Z ", want: [("B_1", "Z")]))
+  out.push(Case(text: "  Mixed9= 1cXZba:   #note", want: [("Mixed9", "1cXZba:")]))
+  out.push(
+    Case(
+      text: "  A ='éY # '   #note\r\n_x ==0.Y a9Yaa:a   #note\r\n  A= -/_cZ\r\nB_1=00:-9#tight\r\nB_1=",
+      want: [("A", "-/_cZ"), ("_x", "=0.Y a9Yaa:a"), ("B_1", "")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name= cY :_-X0#tight   #note\nMixed9=\n_x= # only a note\n  _x ='-=X.-\$'   #note\nlong_name = '-/b0'",
+      want: [("long_name", "-/b0"), ("Mixed9", ""), ("_x", "-=X.-\$")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "long_name=\r\nexport _x ='__X=' # note\r\nlong_name= X0/a1b- \r\n  # another = one\r\nexport Mixed9 = _9/aZbb-#tight ",
+      want: [("long_name", "X0/a1b-"), ("_x", "__X="), ("Mixed9", "_9/aZbb-#tight")],
+    ),
+  )
+  out.push(Case(text: "  A =é1/Y=_b   #note", want: [("A", "é1/Y=_b")]))
+  out.push(
+    Case(
+      text: "B_1='#/-'\r\nA= c-XX#tight # note\r\n  A = 'Z=éZZ-'",
+      want: [("B_1", "#/-"), ("A", "Z=éZZ-")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "# a comment\r\nlong_name =9.9X/ -01\r\n  B_1='/: '\r\nexport B_1=é=1110é#tight # note\r\n  long_name=b-a  _./ \r\n  Mixed9= :YX01: .090Za   #note",
+      want: [("long_name", "b-a  _./"), ("B_1", "é=1110é#tight"), ("Mixed9", ":YX01: .090Za")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name =':X' \r\n  A= \"\\\\0_0\$_X\n\"\r\nexport long_name=X.0b00X#tight \r\n  long_name= '.0-' # note\r\n  # another = one",
+      want: [("long_name", ".0-"), ("A", "\\0_0\$_X\n")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "  long_name =\"\\t\\t\n\" \r\n_x= # only a note\r\nexport long_name ='#1b-Y' \r\nB_1 = \"\" # note",
+      want: [("long_name", "#1b-Y"), ("_x", ""), ("B_1", "")],
+    ),
+  )
+  out.push(
+    Case(text: "  Mixed9 = YZ1 _/.1.a9#tight   #note", want: [("Mixed9", "YZ1 _/.1.a9#tight")]),
+  )
+  out.push(
+    Case(
+      text: "   \r\nexport A='#:X\".1Zb' # note\r\n  long_name = /__9=#tight\r\nexport Mixed9 = Z9bZ.  Xé\r\n  Mixed9 = /ba/0YX#tight   #note\r\n  Mixed9 = ba_/:1  a:",
+      want: [("A", "#:X\".1Zb"), ("long_name", "/__9=#tight"), ("Mixed9", "ba_/:1  a:")],
+    ),
+  )
+  out.push(Case(text: "  long_name=éa_bc00:", want: [("long_name", "éa_bc00:")]))
+  out.push(Case(text: "\nMixed9= ' c#=a-\$'", want: [("Mixed9", " c#=a-\$")]))
+  out.push(
+    Case(
+      text: "  B_1 ='0 ZY'\r\n  _x=\"\\\\\"\r\n_x =\"\\\\\" # note\r\n  long_name= 0   #note\r\nMixed9 = \"\\t\nX9a1:a\$_\" ",
+      want: [("B_1", "0 ZY"), ("_x", "\\"), ("long_name", "0"), ("Mixed9", "\t\nX9a1:a\$_")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export Mixed9 = \"\\\\\" \nexport long_name= Y_a90Y-#tight   #note\nexport A=.é0.Xé_  c=#tight\n  B_1= '=é=.' # note\n   \n   ",
+      want: [
+        ("Mixed9", "\\"),
+        ("long_name", "Y_a90Y-#tight"),
+        ("A", ".é0.Xé_  c=#tight"),
+        ("B_1", "=é=."),
+      ],
+    ),
+  )
+  out.push(Case(text: "   \nexport long_name = 0/:#tight ", want: [("long_name", "0/:#tight")]))
+  out.push(
+    Case(
+      text: "long_name=.#tight\nexport A = \"\\\\\"   #note\nA =\"\\n\n\\\\\" \nexport long_name= \"\"\nexport B_1 =/1c1c#tight\n",
+      want: [("long_name", ""), ("A", "\n\n\\"), ("B_1", "/1c1c#tight")],
+    ),
+  )
+  out.push(
+    Case(
+      text: "export B_1='b1aX/' \n# a comment\nB_1=\n  long_name='Z/éb'\n  A= \"\"   #note",
+      want: [("B_1", ""), ("long_name", "Z/éb"), ("A", "")],
+    ),
+  )
+  out.push(Case(text: "Mixed9 = '.#'   #note", want: [("Mixed9", ".#")]))
+}
+
+pub fn cases() -> List[Case] {
+  var out: List[Case] = []
+  some0(inout out)
+  some1(inout out)
+  some2(inout out)
+  some3(inout out)
+  some4(inout out)
+  out
+}
