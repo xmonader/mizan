@@ -1,0 +1,176 @@
+// std.stats: sums, means and the spread of numbers.
+//
+// ```
+// import std.stats.{Stats}
+// let xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+// assert Stats.mean(xs) == Some(5.0)
+// assert Stats.median(xs) == Some(4.5)
+// assert Stats.population_stddev(xs) == Some(2.0)
+// assert Stats.sum([0.1, 0.2, 0.3]) == 0.6
+// ```
+//
+// Sums are exact until the one rounding at the end. An empty list has no mean, median or
+// quantile (`None`); a NaN in the list makes the result NaN.
+module std.stats
+
+pub record Stats {}
+
+fn st_finite(x: Float64) -> Bool = x == x and x.abs() < 1.0 / 0.0
+
+// The sum as a few numbers that do not overlap, each the rounding error left by the one above
+// (Shewchuk, "Adaptive precision floating-point arithmetic").
+fn st_parts(xs: List[Float64]) -> List[Float64] {
+  var parts: List[Float64] = []
+  for value in xs {
+    var x = value
+    var kept = 0
+    for j in 0..<parts.len() {
+      var y = parts[j]
+      if x.abs() < y.abs() {
+        let held = x
+        x = y
+        y = held
+      }
+      let high = x + y
+      let low = y - (high - x)
+      if low != 0.0 {
+        parts[kept] = low
+        kept += 1
+      }
+      x = high
+    }
+    parts = parts.take(kept)
+    parts.push(x)
+  }
+  parts
+}
+
+// The parts added with a single rounding, halves to even (as Python's `math.fsum`).
+fn st_round(parts: List[Float64]) -> Float64 {
+  if parts.is_empty() { return 0.0 }
+  var n = parts.len() - 1
+  var high = parts[n]
+  var low = 0.0
+  while n > 0 {
+    let x = high
+    n -= 1
+    let y = parts[n]
+    high = x + y
+    low = y - (high - x)
+    if low != 0.0 { break }
+  }
+  // Half way between two numbers: what is further down decides which way to go.
+  if n > 0 and (low < 0.0 and parts[n - 1] < 0.0 or low > 0.0 and parts[n - 1] > 0.0) {
+    let twice = low * 2.0
+    let up = high + twice
+    if twice == up - high { high = up }
+  }
+  high
+}
+
+fn st_sum(xs: List[Float64]) -> Float64 {
+  var plain = 0.0
+  for x in xs {
+    // Infinities and NaN follow the rules of `+`.
+    if not st_finite(x) { plain += x }
+  }
+  if not st_finite(plain) { return plain }
+  let total = st_round(st_parts(xs))
+  if st_finite(total) { return total }
+  // The sum overflows.
+  for x in xs {
+    plain += x
+  }
+  plain
+}
+
+fn st_mean(xs: List[Float64]) -> Float64 {
+  let n = xs.len().to_float()
+  let total = st_sum(xs)
+  if st_finite(total) { return total / n }
+  // The sum of numbers near the largest one does not fit, though their mean does.
+  var shares: List[Float64] = []
+  for x in xs {
+    shares.push(x / n)
+  }
+  st_sum(shares)
+}
+
+// The sum of the squared distances to the mean, corrected for the rounding of the mean.
+fn st_squares(xs: List[Float64]) -> Float64 {
+  let mean = st_mean(xs)
+  var squares: List[Float64] = []
+  var rest: List[Float64] = []
+  for x in xs {
+    let d = x - mean
+    squares.push(d * d)
+    rest.push(d)
+  }
+  let left = st_sum(rest)
+  st_sum(squares) - left * left / xs.len().to_float()
+}
+
+fn st_has_nan(xs: List[Float64]) -> Bool = xs.any(fn(x) => x != x)
+
+// `q` of the way through `sorted`, which is not empty, in a straight line between neighbours.
+fn st_at(sorted: List[Float64], q: Float64) -> Float64 {
+  let at = q * (sorted.len() - 1).to_float()
+  let low = at.floor().to_int()
+  let part = at - low.to_float()
+  if part == 0.0 { return sorted[low] }
+  let (a, b) = (sorted[low], sorted[low + 1])
+  if a == b { a } else { a * (1.0 - part) + b * part }
+}
+
+impl Stats {
+  // The sum, rounded once: `[1e100, 1.0, -1e100]` gives 1.0, which adding in turn does not.
+  pub fn sum(xs: List[Float64]) -> Float64 = st_sum(xs)
+
+  // The arithmetic mean.
+  pub fn mean(xs: List[Float64]) -> Option[Float64] {
+    if xs.is_empty() { None } else { Some(st_mean(xs)) }
+  }
+
+  // The middle value, or the mean of the two middle ones.
+  pub fn median(xs: List[Float64]) -> Option[Float64] = Stats.quantile(xs, q: 0.5)
+
+  // The value below which the part `q` of the data lies, `q` from 0 to 1, in a straight line
+  // between the two nearest values (as NumPy and R do by default).
+  pub fn quantile(xs: List[Float64], q: Float64) -> Option[Float64]
+    requires q >= 0.0 and q <= 1.0
+  {
+    if xs.is_empty() { return None }
+    if st_has_nan(xs) { return Some(0.0 / 0.0) }
+    Some(st_at(xs.sorted(), q: q))
+  }
+
+  // `quantile` for each of `qs`, sorting once.
+  pub fn quantiles(xs: List[Float64], qs: List[Float64]) -> Option[List[Float64]]
+    requires qs.all(fn(q) => q >= 0.0 and q <= 1.0)
+  {
+    if xs.is_empty() { return None }
+    let nan = st_has_nan(xs)
+    let sorted = if nan { xs } else { xs.sorted() }
+    Some(qs.map(fn(q) => if nan { 0.0 / 0.0 } else { st_at(sorted, q: q) }))
+  }
+
+  // The variance of a sample (divided by n - 1); `None` for fewer than two values.
+  pub fn variance(xs: List[Float64]) -> Option[Float64] {
+    if xs.len() < 2 { return None }
+    Some(st_squares(xs) / (xs.len() - 1).to_float())
+  }
+
+  // The variance when the list is all there is (divided by n).
+  pub fn population_variance(xs: List[Float64]) -> Option[Float64] {
+    if xs.is_empty() { return None }
+    Some(st_squares(xs) / xs.len().to_float())
+  }
+
+  // The standard deviation of a sample: the square root of `variance`.
+  pub fn stddev(xs: List[Float64]) -> Option[Float64] = Stats.variance(xs).map(fn(v) => v.sqrt())
+
+  // The square root of `population_variance`.
+  pub fn population_stddev(xs: List[Float64]) -> Option[Float64] = Stats.population_variance(xs).map(
+    fn(v) => v.sqrt(),
+  )
+}

@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.stats`: exact sums, mean, median, variance, standard deviation and quantiles.
 - `List` has `group_by`, `partition`, `min_by`, `max_by`, `permutations` and `combinations`; `Map`
   has `first`, `last` and `range`.
 - `Float64` has `log2`, `log1p` and `expm1`.

@@ -1,0 +1,36 @@
+// Sums that keep precision, and the mean, median, variance and quantiles.
+// expect-output: 1.0 0.6 10000000000000002 0.0
+// expect-output: inf NaN -inf
+// expect-output: Some(5.0) Some(4.5) Some(4.0) Some(2.0)
+// expect-output: Some(4.571428571428571) Some(2.138089935299395)
+// expect-output: Some([2.0, 4.0, 5.5, 9.0])
+// expect-output: None None None None Some(1.0)
+// expect-output: Some(NaN) Some(NaN) true
+// expect-output: 100000000000000000000 true
+import std.stats.{Stats}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line(
+    "${Stats.sum([1e100, 1.0, -1e100])} ${Stats.sum([0.1, 0.2, 0.3])} ${Stats.sum([1e16, 1.0, 1.0])} ${Stats.sum([])}",
+  )
+  let inf = 1.0 / 0.0
+  out.print_line("${Stats.sum([1.0, inf])} ${Stats.sum([inf, -inf])} ${Stats.sum([-inf, 5.0])}")
+  let xs = [9.0, 2.0, 4.0, 4.0, 5.0, 4.0, 7.0, 5.0]
+  out.print_line(
+    "${Stats.mean(xs)} ${Stats.median(xs)} ${Stats.population_variance(xs)} ${Stats.population_stddev(xs)}",
+  )
+  out.print_line("${Stats.variance(xs)} ${Stats.stddev(xs)}")
+  out.print_line("${Stats.quantiles(xs, qs: [0.0, 0.25, 0.75, 1.0])}")
+  let empty: List[Float64] = []
+  out.print_line(
+    "${Stats.mean(empty)} ${Stats.median(empty)} ${Stats.variance([1.0])} ${Stats.quantile(empty, q: 0.5)} ${Stats.median([1.0])}",
+  )
+  let broken = [1.0, 0.0 / 0.0, 2.0]
+  out.print_line(
+    "${Stats.mean(broken)} ${Stats.median(broken)} ${Stats.sum(broken) != Stats.sum(broken)}",
+  )
+  // The sum of these does not fit; their mean does.
+  let huge = [1e308, 1e308]
+  out.print_line("${Stats.mean(huge).or(0.0) / 1e288} ${Stats.sum(huge) == inf}")
+}

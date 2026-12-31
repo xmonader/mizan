@@ -644,6 +644,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.template", include_str!("std/template.mz")),
     ("std.timezone", include_str!("std/timezone.mz")),
     ("std.glob", include_str!("std/glob.mz")),
+    ("std.stats", include_str!("std/stats.mz")),
     ("std.semver", include_str!("std/semver.mz")),
     ("std.random", include_str!("std/random.mz")),
 ];

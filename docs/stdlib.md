@@ -398,6 +398,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.url` | `Url`: URLs and relative references (RFC 3986), strict parsing | all |
 | `std.uuid` | `Uuid` (RFC 9562) | all |
 | `std.semver` | `Semver`, `SemverReq`: versions and version requirements | all |
+| `std.stats` | `Stats`: exact sums, mean, median, variance, standard deviation, quantiles | all |
 | `std.glob` | `Glob`: shell-style patterns; walking needs a file system | all |
 | `std.random` | `Random`: more draws from an `Rng`; not for secrets | all |
 | `std.template` | `Template`: text templates over `std.json` values | both |
@@ -1003,6 +1004,18 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${id.to_string()} ${id.version()} ${Uuid.parse(id.to_string()) == Ok(id)}")
 }
 ```
+
+## std.stats (*Mizan*, all backends)
+
+| Function | Description |
+| --- | --- |
+| `Stats.sum(xs)` | rounded once, as Python's `math.fsum`: no error grows with the length |
+| `Stats.mean(xs)`, `Stats.median(xs)` | `None` for an empty list |
+| `Stats.variance(xs)`, `Stats.stddev(xs)` | of a sample (n - 1); `None` for fewer than two values |
+| `Stats.population_variance(xs)`, `Stats.population_stddev(xs)` | divided by n |
+| `Stats.quantile(xs, q:)`, `Stats.quantiles(xs, qs:)` | `q` from 0 to 1, linear between neighbours (NumPy's default) |
+
+All take a `List[Float64]`. A NaN in it makes the result NaN.
 
 ## std.semver (*Mizan*, all backends)
 
