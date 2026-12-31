@@ -292,6 +292,35 @@ fn isolated_tasks_on_both_schedules() {
     files.sort();
     files.push(root().join("crates/mizan-cli/tests/parallel/isolated.mz"));
     assert_eq!(files.len(), 9, "{files:?}");
+    meet_on_both_schedules(&d, &files);
+}
+
+/// The deadline of a scope and the failure of a task end every wait (docs/parallel.md): what
+/// waits for a minute in these programs is over within seconds, in both schedules.
+#[test]
+fn waits_end_with_their_scope() {
+    if !has_cc() {
+        eprintln!("no C compiler: skipped");
+        return;
+    }
+    let d = tmp("waits");
+    let files = ["conformance/400_deadline_wakes_waits", "conformance/401_failure_wakes_waits", "conformance/402_deadline_order", "stdlib/570_deadline_wakes_std"];
+    meet_on_both_schedules(&d, &files.map(|f| root().join(format!("tests/{f}.mz"))));
+    // only the parallel schedule has an actor that is busy while another task runs
+    let backends: &[&str] = if has_llvm() { &["c", "llvm"] } else { &["c"] };
+    let src = root().join("crates/mizan-cli/tests/parallel/busy_actor.mz");
+    let want = expectations(&std::fs::read_to_string(&src).unwrap());
+    for be in backends {
+        let exe = d.join(format!("busy-{be}"));
+        build_with(&src, &exe, &["--backend", be]);
+        for t in ["2", "4"] {
+            let (code, so, se) = run_sched(&exe, "parallel", t);
+            assert!(code == 0 && so.lines().eq(want.out.iter()), "{be}, {t} threads: exit {code}\n{so}{se}");
+        }
+    }
+}
+
+fn meet_on_both_schedules(d: &Path, files: &[PathBuf]) {
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let probe = d.join("probe.c");
     std::fs::write(&probe, "int main(void) { return 0; }\n").unwrap();
@@ -300,7 +329,7 @@ fn isolated_tasks_on_both_schedules() {
     if !asan {
         eprintln!("`{cc} -fsanitize=address` is not available: the C build runs without it");
     }
-    for f in &files {
+    for f in files {
         let want = expectations(&std::fs::read_to_string(f).unwrap());
         let stem = f.file_stem().unwrap().to_str().unwrap();
         for be in ["c", "llvm"] {
@@ -325,7 +354,9 @@ fn isolated_tasks_on_both_schedules() {
             // memory live when a panic ends the program is not freed (docs/resources.md): only leaks go unchecked there
             let env: &[(&str, &str)] = if want.panics.is_empty() { &[] } else { &[("ASAN_OPTIONS", "detect_leaks=0")] };
             for (sched, t) in [("deterministic", "4"), ("parallel", "2"), ("parallel", "3"), ("parallel", "8")] {
+                let start = Instant::now();
                 let (code, so, se) = run_sched_env(&exe, sched, t, env);
+                assert!(start.elapsed().as_secs() < 40, "{stem} ({be}, {sched}, {t} threads) took {:?}", start.elapsed());
                 let mut lines: Vec<&str> = so.lines().collect();
                 let mut out: Vec<&str> = want.out.iter().map(String::as_str).collect();
                 if sched == "parallel" {
@@ -428,6 +459,8 @@ fn thread_sanitizer_finds_no_race() {
         root().join("tests/conformance/299_const_not_changed.mz"),
         root().join("crates/mizan-cli/tests/parallel/isolated.mz"),
         root().join("crates/mizan-cli/tests/parallel/sockets.mz"),
+        root().join("crates/mizan-cli/tests/parallel/busy_actor.mz"),
+        root().join("tests/conformance/401_failure_wakes_waits.mz"),
         root().join("tests/conformance/331_isolated_resources.mz"),
         root().join("tests/conformance/332_scope_cancel.mz"),
         root().join("tests/conformance/335_isolated_siblings.mz"),

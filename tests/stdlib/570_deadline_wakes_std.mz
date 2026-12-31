@@ -1,0 +1,121 @@
+// The deadline of a scope ends the waits of the library too: for a child process, a file's lock,
+// a change of a file, a name, and inside an actor. A fake clock counts it in its own time.
+// expect-output: child: scope deadline of 100ms exceeded
+// expect-output: output: scope deadline of 110ms exceeded
+// expect-output: lock: scope deadline of 120ms exceeded
+// expect-output: watch: scope deadline of 130ms exceeded
+// expect-output: asked: false
+// expect-output: ask: scope deadline of 140ms exceeded
+// expect-output: fake sleep: scope deadline of 5s exceeded
+// expect-output: at 5s
+// expect-output: at 10s
+// expect-output: own at 7s
+// expect-output: fake clock of the scope: scope deadline of 6s exceeded
+// expect-output: fake, outer scope: scope deadline of 2s exceeded
+// expect-output: at 12s
+// expect-output: in time: true
+import std.file.{File}
+import std.fs.{FsError}
+import std.path.{Path}
+import std.process.{Command}
+import std.time.{Clock}
+import std.watch.{Watcher}
+
+actor Sleeper {
+  on nap(clock: Clock) -> Int {
+    clock.sleep(1.minutes)
+    1
+  }
+}
+
+fn locked_twice(fs: Fs, p: Path) -> Result[Bool, FsError] {
+  let a = File.open(fs, path: p)?
+  let b = File.open(fs, path: p)?
+  let _ = a.try_lock()?
+  b.lock(1.minutes)
+}
+
+fn contained(out: Out, name: String, f: fn() -> Unit) -> Unit {
+  scope(deadline: none) { s =>
+    match s.spawn_isolated(f).join() {
+      Ok(_) => out.print_line("${name}: ended by itself")
+      Err(p) => out.print_line("${name}: ${p.message}")
+    }
+  }
+}
+
+fn main(sys: System) -> Result[Unit, FsError] {
+  let (out, clock) = (sys.out, sys.clock)
+  let start = clock.ticks()
+  let sleep = Command.new(sys.process, program: "sleep").args(["60"])
+  contained(out, name: "child", f: fn() {
+    scope(deadline: 100.millis) { _ =>
+      match sleep.spawn() {
+        Ok(child) => out.print_line("${child.wait()}")
+        Err(e) => out.print_line(e.message())
+      }
+    }
+  })
+  contained(out, name: "output", f: fn() {
+    scope(deadline: 110.millis) { s =>
+      let _ = s.spawn(fn() { out.print_line("${sleep.output()}") })
+    }
+  })
+  let fs = Fs.fake()
+  let p = Path.from("data")
+  fs.write_text(p, "x")?
+  contained(out, name: "lock", f: fn() {
+    scope(deadline: 120.millis) { _ =>
+      out.print_line("${locked_twice(fs, p: p)}")
+    }
+  })
+  contained(out, name: "watch", f: fn() {
+    scope(deadline: 130.millis) { _ =>
+      match Watcher.new(fs.read_only(), path: p, recursive: false) {
+        Ok(w) => {
+          var watcher = w
+          out.print_line("${watcher.wait(1.minutes).len()}")
+        }
+        Err(e) => out.print_line(e.message())
+      }
+    }
+  })
+  contained(out, name: "ask", f: fn() {
+    scope(deadline: 140.millis) { s =>
+      let a = s.start(Sleeper())
+      out.print_line("asked: ${a.ask(nap(clock)).is_ok()}")
+    }
+  })
+
+  // Time stands still on a fake clock, except where something sleeps on it.
+  let fake = Clock.fake(0)
+  contained(out, name: "fake sleep", f: fn() {
+    scope(deadline: 5.seconds) { _ =>
+      fake.sleep(3.seconds)
+      fake.sleep(3.seconds)
+    }
+  })
+  out.print_line("at ${fake.ticks()}")
+  scope(deadline: 5.seconds) { _ =>
+    fake.sleep(5.seconds)
+  }
+  out.print_line("at ${fake.ticks()}")
+  contained(out, name: "fake clock of the scope", f: fn() {
+    scope(deadline: 6.seconds) { _ =>
+      let own = Clock.fake(1000)
+      own.sleep(6.seconds)
+      out.print_line("own at ${own.ticks()}")
+      own.sleep(1.millis)
+    }
+  })
+  contained(out, name: "fake, outer scope", f: fn() {
+    scope(deadline: 2.seconds) { _ =>
+      scope(deadline: 9.seconds) { s =>
+        s.spawn(fn() { fake.sleep(8.seconds) }).join()
+      }
+    }
+  })
+  out.print_line("at ${fake.ticks()}")
+  out.print_line("in time: ${clock.ticks().sub(start) < 20.seconds}")
+  Ok(())
+}

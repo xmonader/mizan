@@ -1,0 +1,56 @@
+// An `ask` that waits for an actor busy on another worker ends at the deadline of the asking
+// task; the message it sent is handled all the same. A task that fails in the actor's scope ends
+// the nap of a handler.
+// expect-output: gave up: true
+// expect-output: calls: 2
+// expect-output: failed: integer overflow: 9223372036854775807 + 1
+// expect-output: in time: true
+import std.time.{Clock}
+
+actor Slow {
+  var calls: Int = 0
+  on nap(clock: Clock, d: Duration) -> Int {
+    calls += 1
+    clock.sleep(d)
+    calls
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let (out, clock) = (sys.out, sys.clock)
+  let start = clock.ticks()
+  scope(deadline: none) { s =>
+    let slow = s.start(Slow())
+    let _ = s.spawn(fn() { slow.ask(nap(clock, d: 2.seconds)).is_ok() })
+    // Another worker takes that task only while this one is busy.
+    while clock.ticks().sub(start) < 500.millis {}
+    let hasty = s.spawn_isolated(fn() {
+      scope(deadline: 100.millis) { _ =>
+        "${slow.ask(nap(clock, d: 0.seconds))}"
+      }
+    })
+    let ended = hasty.join().is_err()
+    out.print_line("gave up: ${ended and clock.ticks().sub(start) < 1900.millis}")
+    match slow.ask(nap(clock, d: 0.seconds)) {
+      Ok(n) => out.print_line("calls: ${n - 1}")
+      Err(e) => out.print_line("${e}")
+    }
+  }
+  scope(deadline: none) { s =>
+    let failed = s.spawn_isolated(fn() {
+      scope(deadline: none) { inner =>
+        let slow = inner.start(Slow())
+        let _ = inner.spawn(fn() { slow.ask(nap(clock, d: 1.minutes)).is_ok() })
+        let now = clock.ticks()
+        while clock.ticks().sub(now) < 300.millis {}
+        let big = 9223372036854775807
+        inner.spawn(fn() { out.print_line("${big + 1}") }).join()
+      }
+    })
+    match failed.join() {
+      Ok(_) => out.print_line("ended by itself")
+      Err(p) => out.print_line("failed: ${p.message}")
+    }
+  }
+  out.print_line("in time: ${clock.ticks().sub(start) < 20.seconds}")
+}

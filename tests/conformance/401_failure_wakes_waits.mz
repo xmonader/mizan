@@ -1,0 +1,90 @@
+// A task that panics ends the waits of its siblings at once, and those of the scope's body, also
+// inside a scope of its own: nothing here waits for the minute it asked for.
+// expect-output: dropped: asleep
+// expect-output: contained: integer overflow: 1 + 9223372036854775807
+// expect-output: dropped: body
+// expect-output: contained: integer overflow: 2 + 9223372036854775807
+// expect-output: dropped: below
+// expect-output: contained: integer overflow: 3 + 9223372036854775807
+// expect-output: dropped: late
+// expect-output: contained: integer overflow: 4 + 9223372036854775807
+// expect-output: contained: integer overflow: 5 + 9223372036854775807
+// expect-output: the outer scope goes on
+// expect-output: in time: true
+// expect-stderr: contained in task
+module main
+
+resource record Held {
+  name: String
+  out: Out
+  drop {
+    out.print_line("dropped: ${name}")
+  }
+}
+
+fn contained(out: Out, f: fn() -> Unit) -> Unit {
+  scope(deadline: none) { s =>
+    match s.spawn_isolated(f).join() {
+      Ok(_) => out.print_line("ended by itself")
+      Err(p) => out.print_line("contained: ${p.message}")
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let (out, clock) = (sys.out, sys.clock)
+  let start = clock.ticks()
+  let minute = fn(name: String) {
+    let held = Held(name: name, out: out)
+    clock.sleep(1.minutes)
+    out.print_line("slept: ${held.name}")
+  }
+  let boom = fn(n: Int) {
+    clock.sleep(30.millis)
+    out.print_line("${n + 9223372036854775807}")
+  }
+  contained(out, f: fn() {
+    scope(deadline: none) { s =>
+      let _ = s.spawn(fn() { minute("asleep") })
+      let _ = s.spawn(fn() { boom(1) })
+      clock.sleep(1.minutes)
+    }
+  })
+  contained(out, f: fn() {
+    let (tx, rx) = channel[Int](capacity: 1)
+    scope(deadline: 1.minutes) { s =>
+      let _ = s.spawn(fn() { boom(2) })
+      let held = Held(name: "body", out: out)
+      out.print_line("${held.name}: ${rx.recv()}")
+    }
+    tx.close()
+  })
+  contained(out, f: fn() {
+    scope(deadline: 1.minutes) { s =>
+      let _ = s.spawn(fn() { boom(3) })
+      scope(deadline: none) { inner =>
+        inner.spawn(fn() { minute("below") }).join()
+      }
+    }
+  })
+  // The body is over already, and only waits for its tasks.
+  contained(out, f: fn() {
+    scope(deadline: 1.minutes) { s =>
+      let _ = s.spawn(fn() { minute("late") })
+      let _ = s.spawn(fn() { boom(4) })
+    }
+  })
+  // What failed inside an isolated task ends with it: the scope around waits as before.
+  scope(deadline: 1.minutes) { s =>
+    contained(out, f: fn() {
+      scope(deadline: none) { inner =>
+        let _ = inner.spawn(fn() { boom(5) })
+        clock.sleep(1.minutes)
+      }
+    })
+    s.spawn(fn() { clock.sleep(10.millis) }).join()
+    clock.sleep(10.millis)
+    out.print_line("the outer scope goes on")
+  }
+  out.print_line("in time: ${clock.ticks().sub(start) < 20.seconds}")
+}

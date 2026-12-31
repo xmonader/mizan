@@ -195,6 +195,24 @@ fn strip_warnings(stderr: &str) -> String {
     out
 }
 
+/// The deadline of a scope ends waits of a minute at once (docs/parallel.md).
+#[test]
+fn a_deadline_ends_waits() {
+    if !stack_switching() {
+        eprintln!("no wasmtime with stack switching: skipped");
+        return;
+    }
+    let dir = root().join("tests/conformance");
+    let exe = std::env::temp_dir().join(format!("mizan-wasm-deadline-{}.wasm", std::process::id()));
+    let (code, _, err) = out(Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "--target", "wasm32-wasi", "402_deadline_order.mz", "-o"]).arg(&exe).current_dir(&dir));
+    assert_eq!(code, 0, "{err}");
+    let start = std::time::Instant::now();
+    let (_, so, err) = out(Command::new("wasmtime").args(["run", "-W", "stack-switching=y"]).arg(&exe));
+    assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+    assert!(so.starts_with("dropped: body\n") && err.contains("scope deadline of 200ms exceeded"), "{so}{err}");
+    let _ = std::fs::remove_file(&exe);
+}
+
 /// Constructs the wasm target cannot run are rejected with coded diagnostics, and the target
 /// flag is validated. A module with tasks needs stack switching, and only such a module does.
 #[test]

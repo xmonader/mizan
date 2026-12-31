@@ -1,0 +1,49 @@
+// Tasks that wait under the same deadline wake in the order of their creation, the body first, and
+// what they hold drops in that order; the task with a scope of its own waits for the task inside.
+// (No clock, so that it runs on wasm, too; tests/wasm.rs measures the time.)
+// expect-output: dropped: body
+// expect-output: dropped: first
+// expect-output: dropped: inside
+// expect-output: dropped: third
+// expect-output: dropped: second
+// expect-panic: scope deadline of 200ms exceeded
+// expect-stderr: 402_deadline_order.mz:43:
+module main
+
+resource record Held {
+  name: String
+  out: Out
+  drop {
+    out.print_line("dropped: ${name}")
+  }
+}
+
+fn hold(out: Out, name: String, rx: Receiver[Int]) {
+  let held = Held(name: name, out: out)
+  select {
+    v from rx => out.print_line("${held.name}: ${v}")
+    after 1.minutes => out.print_line("${held.name}: a minute")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let (tx, rx) = channel[Int](capacity: 1)
+  scope(deadline: 200.millis) { s =>
+    let _ = s.spawn(fn() { hold(out, name: "first", rx: rx) })
+    let _ = s.spawn(fn() {
+      let held = Held(name: "second", out: out)
+      scope(deadline: none) { inner =>
+        inner.spawn(fn() { hold(out, name: "inside", rx: rx) }).join()
+      }
+      out.print_line(held.name)
+    })
+    let _ = s.spawn(fn() { hold(out, name: "third", rx: rx) })
+    let held = Held(name: "body", out: out)
+    select {
+      v from rx => out.print_line("${held.name}: ${v}")
+      after 1.minutes => out.print_line("a minute")
+    }
+  }
+  tx.close()
+}

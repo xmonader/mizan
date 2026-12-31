@@ -1,0 +1,150 @@
+// When a scope's deadline passes, every wait inside the scope ends at once: what waits for a
+// minute here is over long before. Resources drop, and a scope that ends that way fails alone.
+// expect-output: dropped: sender in a task
+// expect-output: contained: scope deadline of 100ms exceeded
+// expect-output: contained: scope deadline of 110ms exceeded
+// expect-output: contained: scope deadline of 120ms exceeded
+// expect-output: contained: scope deadline of 130ms exceeded
+// expect-output: contained: scope deadline of 140ms exceeded
+// expect-output: contained: scope deadline of 150ms exceeded
+// expect-output: contained: scope deadline of 160ms exceeded
+// expect-output: contained: scope deadline of 170ms exceeded
+// expect-output: contained: scope deadline of 180ms exceeded
+// expect-output: contained: scope deadline of 190ms exceeded
+// expect-output: contained: scope deadline of 200ms exceeded
+// expect-output: the select's own timeout is earlier: 2
+// expect-output: in time: true
+// expect-stderr: contained in task
+module main
+
+resource record Held {
+  name: String
+  out: Out
+
+  drop {
+    out.print_line("dropped: ${name}")
+  }
+}
+
+fn contained(out: Out, f: fn() -> Unit) -> Unit {
+  scope(deadline: none) { s =>
+    match s.spawn_isolated(f).join() {
+      Ok(_) => out.print_line("ended by itself")
+      Err(p) => out.print_line("contained: ${p.message}")
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let (out, clock) = (sys.out, sys.clock)
+  let start = clock.ticks()
+  // A task that waits for a minute, so that nothing below is a deadlock.
+  let minute = fn() { clock.sleep(1.minutes) }
+
+  // A full channel, in a task that holds a resource.
+  contained(out, f: fn() {
+    let (tx, rx) = channel[Int](capacity: 1)
+    scope(deadline: 100.millis) { s =>
+      let _ = s.spawn(minute)
+      let t = s.spawn(fn() {
+        let held = Held(name: "sender in a task", out: out)
+        tx.send(1)
+        tx.send(2)
+        out.print_line("sent by ${held.name}")
+      })
+      t.join()
+    }
+    out.print_line("${rx.recv()}")
+  })
+  // An empty channel, in the body.
+  contained(out, f: fn() {
+    let (tx, rx) = channel[Int](capacity: 1)
+    scope(deadline: 110.millis) { s =>
+      let _ = s.spawn(minute)
+      out.print_line("${rx.recv()}")
+    }
+    tx.close()
+  })
+  // `sleep`, in the body and in a task the body does not wait for.
+  contained(out, f: fn() {
+    scope(deadline: 120.millis) { _ =>
+      minute()
+    }
+  })
+  contained(out, f: fn() {
+    scope(deadline: 130.millis) { s =>
+      let _ = s.spawn(minute)
+    }
+  })
+  // `select`, with and without a timeout.
+  contained(out, f: fn() {
+    let (tx, rx) = channel[Int](capacity: 1)
+    scope(deadline: 140.millis) { _ =>
+      select {
+        v from rx => out.print_line("${v}")
+        after 1.minutes => out.print_line("a minute")
+      }
+    }
+    tx.close()
+  })
+  contained(out, f: fn() {
+    let (tx, rx) = channel[Int](capacity: 1)
+    scope(deadline: 150.millis) { s =>
+      let _ = s.spawn(minute)
+      select {
+        v from rx => out.print_line("${v}")
+        closed => out.print_line("closed")
+      }
+    }
+    tx.close()
+  })
+  // `join`.
+  contained(out, f: fn() {
+    scope(deadline: 160.millis) { s =>
+      let t = s.spawn(minute)
+      t.join()
+    }
+  })
+  // The deadline of an outer scope, in the tasks of a scope without one or with a later one.
+  contained(out, f: fn() {
+    scope(deadline: 170.millis) { s =>
+      let _ = s.spawn(fn() {
+        scope(deadline: none) { inner =>
+          let _ = inner.spawn(minute)
+          let _ = inner.spawn(minute)
+        }
+      })
+    }
+  })
+  contained(out, f: fn() {
+    scope(deadline: 180.millis) { _ =>
+      scope(deadline: 1.minutes) { inner =>
+        inner.spawn(minute).join()
+      }
+    }
+  })
+  // An isolated task does not outlive the deadline of the scope around it either.
+  contained(out, f: fn() {
+    scope(deadline: 190.millis) { s =>
+      let _ = s.spawn_isolated(minute)
+    }
+  })
+  // A loop that only lets others run waits too.
+  contained(out, f: fn() {
+    scope(deadline: 200.millis) { _ =>
+      while true {
+        clock.yield_now()
+      }
+    }
+  })
+  let (tx, rx) = channel[Int](capacity: 1)
+  let got = scope(deadline: 20.seconds) { _ =>
+    select {
+      _ from rx => 1
+      after 10.millis => 2
+    }
+  }
+  tx.close()
+  out.print_line("the select's own timeout is earlier: ${got}")
+  out.print_line("in time: ${clock.ticks().sub(start) < 10.seconds}")
+}
