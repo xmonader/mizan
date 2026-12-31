@@ -1556,8 +1556,11 @@ static V mz_far_fs_under(V r, V a0, V a1, const char *site) {
 }
 BI(fs_under) { return mz_far_call(mz_far_fs_under, r, a0, a1, site); }
 
-#ifndef MZ_WIN /* processes and standard input are not there yet */
 /* ----- Process ----- */
+#ifdef MZ_WIN
+/* proc.c */
+static int mz_spawn(char *const *argv, MzSB out[2], int *status);
+#else
 /* A pipe whose ends are close-on-exec and above the standard descriptors. */
 static int mz_pipe(int fd[2]) {
 #if defined(__linux__)
@@ -1630,6 +1633,7 @@ unlock:
     *status = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
     return err;
 }
+#endif
 static V mz_far_process_run(V r, V a0, V a1, const char *site) {
     (void)site;
     V narrowed;
@@ -1651,7 +1655,8 @@ static V mz_far_process_run(V r, V a0, V a1, const char *site) {
         int status = -1;
         int e = mz_spawn(argv, out, &status);
         free(argv);
-        if (e) result = mz_io_errno(&cmd, e);
+        if (e < 0) result = mz_io_fail(&cmd, "batch files run through cmd.exe, which this program does not use");
+        else if (e) result = mz_io_errno(&cmd, e);
         else {
             V f[3] = {mz_int(status), mz_utf8_lossy((const unsigned char *)out[0].p, (int64_t)out[0].n),
                       mz_utf8_lossy((const unsigned char *)out[1].p, (int64_t)out[1].n)};
@@ -1668,9 +1673,16 @@ static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
     if (r.t == T_OS) mz_panic(site, "a narrowed or fake `Process` cannot end the program");
     static int exiting;
     /* `exit` is not thread-safe: a second task that gets here waits for the process to end */
-    if (__atomic_exchange_n(&exiting, 1, __ATOMIC_ACQ_REL)) for (;;) pause();
+    if (__atomic_exchange_n(&exiting, 1, __ATOMIC_ACQ_REL))
+#ifdef MZ_WIN
+        Sleep(INFINITE);
+#else
+        for (;;) pause();
+#endif
     exit(mz_out_end((int)a0.u.i));
 }
+
+#ifndef MZ_WIN /* standard input is not there yet */
 
 /* ----- standard input (`sys.stdin`) ----- */
 #include <termios.h>
@@ -1744,12 +1756,77 @@ BI(in_some) {
     if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("read_some", r, site);
     return mz_stdin_take(-1, site);
 }
-/* `In.set_raw(on)`: raw mode of the terminal that is the input. */
-static struct termios mz_cooked;
-static int mz_is_raw, mz_raw_hooked;
-static void mz_uncook(void) {
+/* `In.set_raw(on)` and `Out.set_screen(enter, leave)`: the modes of the terminal. Both are undone
+ * when the program ends, by a signal too, and while it is stopped. */
+static struct termios mz_cooked, mz_rawed;
+static volatile sig_atomic_t mz_is_raw, mz_screen_on, mz_screen_resumes;
+static char mz_screen_enter[256], mz_screen_left[256];
+static size_t mz_screen_entern, mz_screen_leftn;
+/* only calls that a signal handler may make */
+static void mz_screen_write(const char *p, size_t n) {
+    while (n) {
+        ssize_t k = write(1, p, n);
+        if (k > 0) { p += k; n -= (size_t)k; }
+        else if (k < 0 && errno != EINTR) return;
+    }
+}
+static void mz_terminal_restore(void) {
+    if (mz_screen_on) mz_screen_write(mz_screen_left, mz_screen_leftn);
     if (mz_is_raw) tcsetattr(0, TCSANOW, &mz_cooked);
+}
+static void mz_uncook(void) {
+    mz_terminal_restore();
+    mz_screen_on = 0;
     mz_is_raw = 0;
+}
+static void mz_screen_drop(void) {
+    if (mz_screen_on) mz_screen_write(mz_screen_left, mz_screen_leftn);
+    mz_screen_on = 0;
+}
+static void mz_term_end(int sig) {
+    mz_uncook();
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+static void mz_term_stop(int sig) {
+    (void)sig;
+    int e = errno;
+    mz_terminal_restore();
+    raise(SIGSTOP);
+    errno = e;
+}
+static void mz_term_continue(int sig) {
+    (void)sig;
+    int e = errno;
+    if (mz_is_raw) tcsetattr(0, TCSANOW, &mz_rawed);
+    if (mz_screen_on) {
+        mz_screen_write(mz_screen_enter, mz_screen_entern);
+        mz_screen_resumes++;
+    }
+    errno = e;
+}
+/* Take a signal that nothing else in the program has a use for. */
+static void mz_take_signal(int sig, void (*handler)(int)) {
+    struct sigaction now, mine;
+    if (sigaction(sig, NULL, &now) || now.sa_handler != SIG_DFL) return;
+    memset(&mine, 0, sizeof mine);
+    mine.sa_handler = handler;
+    sigemptyset(&mine.sa_mask);
+    mine.sa_flags = SA_RESTART;
+    sigaction(sig, &mine, NULL);
+}
+static void mz_terminal_hook(void) {
+    static int hooked;
+    if (hooked) return;
+    hooked = 1;
+    atexit(mz_uncook);
+    mz_screen_leave = mz_screen_drop;
+    mz_take_signal(SIGHUP, mz_term_end);
+    mz_take_signal(SIGINT, mz_term_end);
+    mz_take_signal(SIGQUIT, mz_term_end);
+    mz_take_signal(SIGTERM, mz_term_end);
+    mz_take_signal(SIGTSTP, mz_term_stop);
+    mz_take_signal(SIGCONT, mz_term_continue);
 }
 BI(in_raw) {
     UNUSED;
@@ -1757,7 +1834,8 @@ BI(in_raw) {
     mz_out_show();
     if (!a0.u.i) {
         int was = mz_is_raw;
-        mz_uncook();
+        if (was) tcsetattr(0, TCSANOW, &mz_cooked);
+        mz_is_raw = 0;
         return mz_bool(was);
     }
     if (mz_is_raw) return mz_bool(1);
@@ -1770,13 +1848,60 @@ BI(in_raw) {
     t.c_cc[VMIN] = 1;
     t.c_cc[VTIME] = 0;
     if (tcsetattr(0, TCSANOW, &t)) return mz_bool(0);
-    if (!mz_raw_hooked) { atexit(mz_uncook); mz_raw_hooked = 1; }
+    mz_rawed = t;
+    mz_terminal_hook();
     mz_is_raw = 1;
     return mz_bool(1);
 }
+BI(out_screen) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("set_screen", r, site);
+    MzStr *enter = STR(a0), *leave = STR(a1);
+    if (enter->len > (int64_t)sizeof mz_screen_enter || leave->len > (int64_t)sizeof mz_screen_left)
+        mz_panic(site, "`set_screen` takes at most 256 bytes of each");
+    mz_out_show();
+    mz_screen_drop();
+    memcpy(mz_screen_enter, enter->s, (size_t)enter->len);
+    memcpy(mz_screen_left, leave->s, (size_t)leave->len);
+    mz_screen_entern = (size_t)enter->len;
+    mz_screen_leftn = (size_t)leave->len;
+    if (mz_screen_entern || mz_screen_leftn) {
+        mz_terminal_hook();
+        mz_screen_on = 1;
+        mz_screen_write(mz_screen_enter, mz_screen_entern);
+    }
+    return MZ_UNIT;
+}
+BI(out_resumes) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("resumes", r, site);
+    return mz_int(mz_screen_resumes);
+}
+BI(out_suspend) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("suspend", r, site);
+    mz_out_show();
+    if (mz_screen_on) raise(SIGTSTP);
+    return MZ_UNIT;
+}
+/* `In.ready(within)`: whether a read would not wait. */
+BI(in_ready) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("ready", r, site);
+    MzPoll wait = {mz_after_ms(a0.u.i > 0 ? a0.u.i : 0), -1};
+    static const int fd0 = 0;
+    for (;;) {
+        pthread_mutex_lock(&mz_in.mu);
+        int have = mz_in.n > mz_in.at;
+        pthread_mutex_unlock(&mz_in.mu);
+        struct pollfd f = {0, POLLIN, 0};
+        if (have || poll(&f, 1, 0) > 0) return mz_bool(1);
+        mz_out_show();
+        if (!mz_io_pause("standard input", &fd0, 0, POLLIN, &wait, site)) return mz_bool(0);
+    }
+}
 
 #else /* MZ_WIN */
-static void mz_runner_free(MzRunner *r) { (void)r; }
 #endif
 
 /* ----- `sys` ----- */

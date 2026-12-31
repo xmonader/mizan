@@ -496,6 +496,10 @@ write_bytes(data: Bytes) -> Unit | Writes the bytes as they are.
 flush() -> Result[Unit, IoError] | Writes what is buffered and returns the first failure since the last `flush`.
 is_terminal() -> Bool | Whether the output is a terminal.
 width() -> Option[Int] | The columns of the terminal; `None` when the output is not one.
+height() -> Option[Int] | The rows of the terminal; `None` when the output is not one.
+set_screen(enter: String, leave: String) -> Unit | Writes `enter` now, and `leave` when the program ends, also by a panic or a signal, or is stopped; `enter` again when it goes on. `("", "")` writes `leave` now and forgets both.
+resumes() -> Int | How often the program was stopped and went on while a screen was set: what is shown has to be drawn again.
+suspend() -> Unit | Stops the program as Ctrl-Z does, until it is told to go on; nothing without a screen set.
 
 == In
 import std.io.{In, IoError}
@@ -510,6 +514,7 @@ read_text() -> Result[String, IoError] | All that is left, as text.
 read_bytes() -> Result[Bytes, IoError] | All that is left.
 read_some() -> Result[Bytes, IoError] | What has arrived, waiting for at least one byte; empty at the end of the input.
 set_raw(raw: Bool) -> Bool | Turns the terminal's raw mode on or off (no echo, no line editing, Ctrl-C is a byte); `false` when the input is not a terminal. It is turned off when the program ends.
+ready(within: Duration) -> Bool | Whether `read_some` would not wait, giving input up to `within` to arrive.
 
 == System
 // What the operating system grants a program: the argument of `main`, and the only source of real

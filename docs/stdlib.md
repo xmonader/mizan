@@ -245,8 +245,8 @@ and contracts cannot use one (`M0501`).
 
 | Capability | Functions | Backends |
 | --- | --- | --- |
-| `Out` (`sys.out`, `sys.err`) | `print_line(s)`, `print(s)`, `write_bytes(data)`, `flush() -> Result[Unit, IoError]`, `is_terminal()`, `width() -> Option[Int]`; see [Output](#output) | all |
-| `In` (`sys.stdin`) | `read_line() -> Result[Option[String], IoError]`, `read_text() -> Result[String, IoError]`, `read_bytes() -> Result[Bytes, IoError]`, `read_some()`, `set_raw(raw) -> Bool`; see [Input](#input) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `Out` (`sys.out`, `sys.err`) | `print_line(s)`, `print(s)`, `write_bytes(data)`, `flush() -> Result[Unit, IoError]`, `is_terminal()`, `width()`, `height() -> Option[Int]`, `set_screen(enter, leave)`, `resumes()`, `suspend()`; see [Output](#output) | all (the last three not on wasm or native Windows) |
+| `In` (`sys.stdin`) | `read_line() -> Result[Option[String], IoError]`, `read_text() -> Result[String, IoError]`, `read_bytes() -> Result[Bytes, IoError]`, `read_some()`, `set_raw(raw) -> Bool`, `ready(within) -> Bool`; see [Input](#input) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)` (other tasks run meanwhile), `yield_now()` ([parallel.md](parallel.md#sleeping-and-yielding)), `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
@@ -281,6 +281,14 @@ cannot know whether its text will reach the file or terminal. A failed write is 
 - When nobody reads the output any more (`mizan run x.mz | head -1`), the program stops, with SIGPIPE as
   a native program and with exit code 141 under `mizan run`.
 
+For a program that takes over the terminal (`pkg/tui` does), `set_screen(enter, leave)` writes
+`enter` (the alternate screen, a hidden cursor) and sees to it that `leave` is written however the
+program ends: at its end, at a panic (before the message, so that it stays readable), at the signals
+above, and while it is stopped by Ctrl-Z or SIGTSTP. When it goes on, raw mode and `enter` come back
+and `resumes()` is one higher: draw everything again. `suspend()` stops the program as Ctrl-Z does,
+which in raw mode arrives as a byte. `set_screen("", "")` leaves the screen. Each string has at most
+256 bytes. Only SIGKILL and SIGSTOP, which no program can catch, leave the terminal as it was.
+
 All backends agree (`crates/mizan-cli/tests/output.rs`, on Linux); wasm runs the same C code but is not
 tested for failing writes.
 
@@ -304,7 +312,10 @@ tested for failing writes.
   the input comes.
 - `set_raw(true)` puts a terminal into raw mode (nothing is echoed or edited, and Ctrl-C arrives as
   a byte), and is `false` when the input is not a terminal. The mode is turned off when the program
-  ends, by a panic too, but not when a signal kills it. `pkg/readline` edits lines with it.
+  ends, by a panic too, and by SIGHUP, SIGINT, SIGQUIT or SIGTERM unless the program watches them
+  ([Signals](#signals)). While the program is stopped it is off too. `pkg/readline` edits lines with it.
+- `ready(within)` is whether `read_some()` would not wait, giving input up to `within` to arrive: for a
+  program that also has other things to do, such as noticing that the terminal changed its size.
 
 In the REPL a program's standard input is empty.
 

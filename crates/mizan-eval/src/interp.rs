@@ -3350,6 +3350,8 @@ impl<'a> Interp<'a> {
         let vals = if d.params.is_empty() { Vec::new() } else { vec![Value::Cap(Cap::System)] };
         let r = self.call_named("main", vals, d.name_span);
         self.flush();
+        // What is printed next, a panic for one, is to stay on the screen.
+        stdin::raw::leave_screen();
         match r {
             Ok(Value::Variant(x)) if x.name == "Err" => Ok(Some(show(&x.fields[0].1, false))),
             Ok(_) => Ok(None),

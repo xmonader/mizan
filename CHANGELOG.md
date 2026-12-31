@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- For full-screen terminal programs: `In.ready(within)`, `Out.height()`, and `Out.set_screen`, which
+  restores the terminal at exit, panic, signals and stop. Raw mode is now also undone when a signal
+  ends the program.
 - `pkg/brotli`: Brotli decompression with a limit, and compression. `pkg/web`: `compress` sends Brotli to
   clients that take it, else gzip; it replaces `gzip`.
 - `mizan build` leaves no temporary files behind when it is interrupted.

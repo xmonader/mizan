@@ -1199,6 +1199,9 @@ static void mz_backtrace(MzSB *b) {
     }
     free(here);
 }
+/* Leave the screen that `Out.set_screen` set up, if any (os.c). */
+static void (*mz_screen_leave)(void);
+
 static MZ_NORET void mz_die(MzSB *b) {
     mz_unlock_all();
 #ifndef __wasm__
@@ -1243,6 +1246,8 @@ static MZ_NORET void mz_die(MzSB *b) {
     }
     mz_unwind(0, b);
     fflush(stdout);
+    /* the message is to be read on the screen the program leaves behind */
+    if (mz_screen_leave) mz_screen_leave();
     fwrite(b->p, 1, b->n, stderr);
     fflush(stderr);
     exit(1);
@@ -2689,15 +2694,18 @@ BI(out_is_terminal) {
     if (!mz_is_out(r)) mz_nomethod("is_terminal", r, site);
     return mz_bool(mz_isatty(r.u.i == CAP_OUT ? 1 : 2) != 0);
 }
-BI(out_width) {
-    UNUSED;
-    if (!mz_is_out(r)) mz_nomethod("width", r, site);
+static V mz_terminal_size(V r, int rows, const char *name, const char *site) {
+    if (!mz_is_out(r)) mz_nomethod(name, r, site);
 #ifdef TIOCGWINSZ
     struct winsize w;
-    if (ioctl(r.u.i == CAP_OUT ? 1 : 2, TIOCGWINSZ, &w) == 0 && w.ws_col > 0) return mz_some(mz_int(w.ws_col));
+    if (ioctl(r.u.i == CAP_OUT ? 1 : 2, TIOCGWINSZ, &w) == 0 && (rows ? w.ws_row : w.ws_col) > 0) return mz_some(mz_int(rows ? w.ws_row : w.ws_col));
+#else
+    (void)rows;
 #endif
     return mz_none();
 }
+BI(out_width) { UNUSED; return mz_terminal_size(r, 0, "width", site); }
+BI(out_height) { UNUSED; return mz_terminal_size(r, 1, "height", site); }
 /* the OS capabilities (os.c) exist on Unix only */
 #if !((defined(__unix__) || defined(__APPLE__) || defined(MZ_WIN)) && !defined(__wasm__))
 #define MZ_OS_CAPS 0

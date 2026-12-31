@@ -640,10 +640,32 @@ impl<'a> Interp<'a> {
                 let _ = self.out.flush();
                 Value::Bool(!self.std.borrow().no_stdin && super::stdin::raw::set(matches!(a0, Value::Bool(true))))
             }
-            ("out_width", Cap::Out | Cap::ErrOut) => match super::stdin::raw::width(if matches!(c, Cap::Out) { 1 } else { 2 }) {
-                Some(n) => some(Value::Int(i64::from(n))),
-                None => none(),
-            },
+            ("out_width" | "out_height", Cap::Out | Cap::ErrOut) => {
+                let size = super::stdin::raw::size(if matches!(c, Cap::Out) { 1 } else { 2 });
+                match size.map(|(rows, columns)| if m == "out_width" { columns } else { rows }).filter(|n| *n > 0) {
+                    Some(n) => some(Value::Int(i64::from(n))),
+                    None => none(),
+                }
+            }
+            ("out_screen", Cap::Out) => {
+                let (enter, leave) = (str_of(a0).to_string(), str_of(a1).to_string());
+                if enter.len() > 256 || leave.len() > 256 {
+                    return self.panic(span, "`set_screen` takes at most 256 bytes of each");
+                }
+                let _ = self.out.flush();
+                // A host that reads the real input itself keeps its terminal as it is.
+                if !self.std.borrow().no_stdin {
+                    super::stdin::raw::screen(&enter, &leave);
+                }
+                Value::Unit
+            }
+            ("out_resumes", Cap::Out) => Value::Int(super::stdin::raw::resumes()),
+            ("out_suspend", Cap::Out) => {
+                let _ = self.out.flush();
+                super::stdin::raw::suspend();
+                Value::Unit
+            }
+            ("in_ready", Cap::In) => self.stdin_ready(dur(a0), span)?,
             ("read_only", Cap::FsAt { id, .. }) => Value::Cap(Cap::FsAt { write: false, id }),
             ("clock_now", Cap::Clock) => {
                 let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);

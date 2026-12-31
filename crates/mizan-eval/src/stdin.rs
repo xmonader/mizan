@@ -15,6 +15,8 @@ pub(super) enum Want {
     All,
     /// Whatever there is, at least one byte.
     Some,
+    /// Nothing is taken: only that a read would not wait.
+    Ready,
 }
 
 /// What has been read from standard input and not taken yet: `buf[at..]`. One for the process.
@@ -47,6 +49,9 @@ impl Input {
         loop {
             if want == Want::Some && self.buf.len() > self.at {
                 return Ok(Some(self.take(self.buf.len())));
+            }
+            if want == Want::Ready && self.buf.len() > self.at {
+                return Ok(Some(Vec::new()));
             }
             if want == Want::Line {
                 if let Some(i) = self.buf[self.seen..].iter().position(|b| *b == b'\n') {
@@ -135,9 +140,38 @@ impl<'a> Interp<'a> {
     }
 }
 
-/// Raw mode of the terminal that is the input, turned off when the process ends.
+impl<'a> Interp<'a> {
+    /// `In.ready(within)`: whether a read would not wait.
+    pub(super) fn stdin_ready(&mut self, within: i64, span: Span) -> R<Value<'a>> {
+        if self.std.borrow().no_stdin {
+            return Ok(Value::Bool(true));
+        }
+        let deadline = std::time::Instant::now().checked_add(Duration::from_millis(within.max(0) as u64));
+        let mut wait = Poll { deadline, hard: None };
+        loop {
+            let (r, fd) = {
+                let mut input = INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let r = input.poll(Want::Ready);
+                (r, input.signal.as_ref().map_or(0, |(_, s)| s.fd()))
+            };
+            // An error is there to be read.
+            if !matches!(r, Ok(None)) {
+                return Ok(Value::Bool(true));
+            }
+            let _ = self.out.flush();
+            if !self.io_pause("standard input", fd, false, &mut wait, span)? {
+                return Ok(Value::Bool(false));
+            }
+        }
+    }
+}
+
+/// The modes of the terminal: raw mode of the input, and the screen that `Out.set_screen` set
+/// up. Both are undone when the process ends, by a signal too, and while it is stopped.
 #[cfg(unix)]
 pub(super) mod raw {
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicI64, AtomicPtr, Ordering::SeqCst};
     use std::sync::Mutex;
 
     // Room for `struct termios` of every Unix (60 bytes on Linux, 72 on macOS).
@@ -150,24 +184,127 @@ pub(super) mod raw {
         fn tcsetattr(fd: i32, action: i32, t: *const Termios) -> i32;
         fn cfmakeraw(t: *mut Termios);
         fn atexit(f: extern "C" fn()) -> i32;
+        fn signal(signum: i32, handler: usize) -> usize;
+        fn raise(signum: i32) -> i32;
+        fn write(fd: i32, buf: *const u8, n: usize) -> isize;
     }
 
-    /// The mode to go back to, while raw.
-    static COOKED: Mutex<Option<Termios>> = Mutex::new(None);
+    const LINUX: bool = cfg!(any(target_os = "linux", target_os = "android"));
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIGQUIT: i32 = 3;
+    const SIGTERM: i32 = 15;
+    const SIGSTOP: i32 = if LINUX { 19 } else { 17 };
+    const SIGTSTP: i32 = if LINUX { 20 } else { 18 };
+    const SIGCONT: i32 = if LINUX { 18 } else { 19 };
+    const DEFAULT: usize = 0;
 
-    extern "C" fn restore() {
-        set(false);
+    /// The mode to go back to and the raw one, while raw. Read by signal handlers, so it is a
+    /// pointer; what it points to is never freed.
+    static MODES: AtomicPtr<(Termios, Termios)> = AtomicPtr::new(null_mut());
+    /// What to write to set the screen up and to leave it, likewise.
+    static SCREEN: AtomicPtr<(Vec<u8>, Vec<u8>)> = AtomicPtr::new(null_mut());
+    static RESUMES: AtomicI64 = AtomicI64::new(0);
+    static CHANGING: Mutex<()> = Mutex::new(());
+
+    /// Only calls that a signal handler may make.
+    fn put(mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            // SAFETY: the buffer and its length are those of the slice.
+            let k = unsafe { write(1, bytes.as_ptr(), bytes.len()) };
+            if k <= 0 {
+                return;
+            }
+            bytes = &bytes[k as usize..];
+        }
+    }
+
+    fn give_back() {
+        // SAFETY: the pointers are null or point to values that stay.
+        unsafe {
+            if let Some((_, leave)) = SCREEN.load(SeqCst).as_ref() {
+                put(leave);
+            }
+            if let Some((cooked, _)) = MODES.load(SeqCst).as_ref() {
+                tcsetattr(0, 0, cooked);
+            }
+        }
+    }
+
+    extern "C" fn at_end() {
+        give_back();
+        SCREEN.store(null_mut(), SeqCst);
+        MODES.store(null_mut(), SeqCst);
+    }
+
+    extern "C" fn on_end(signum: i32) {
+        at_end();
+        // SAFETY: the default action ends the process by this signal.
+        unsafe {
+            signal(signum, DEFAULT);
+            raise(signum);
+        }
+    }
+
+    extern "C" fn on_stop(_: i32) {
+        give_back();
+        // SAFETY: stops the process until it is continued.
+        unsafe {
+            raise(SIGSTOP);
+        }
+    }
+
+    extern "C" fn on_continue(_: i32) {
+        // SAFETY: as in `give_back`.
+        unsafe {
+            if let Some((_, raw)) = MODES.load(SeqCst).as_ref() {
+                tcsetattr(0, 0, raw);
+            }
+            if let Some((enter, _)) = SCREEN.load(SeqCst).as_ref() {
+                put(enter);
+                RESUMES.fetch_add(1, SeqCst);
+            }
+        }
+    }
+
+    /// Restore at exit and take the signals that nothing else has a use for.
+    fn hook() {
+        static HOOK: std::sync::Once = std::sync::Once::new();
+        HOOK.call_once(|| {
+            let end = on_end as extern "C" fn(i32) as usize;
+            let handlers = [
+                (SIGHUP, end),
+                (SIGINT, end),
+                (SIGQUIT, end),
+                (SIGTERM, end),
+                (SIGTSTP, on_stop as extern "C" fn(i32) as usize),
+                (SIGCONT, on_continue as extern "C" fn(i32) as usize),
+            ];
+            // SAFETY: the handlers make only calls that are safe in a handler.
+            unsafe {
+                atexit(at_end);
+                for (signum, handler) in handlers {
+                    let before = signal(signum, handler);
+                    if before != DEFAULT {
+                        signal(signum, before);
+                    }
+                }
+            }
+        });
     }
 
     /// Turn raw mode on or off; on: whether it is on, off: whether it was.
     pub fn set(on: bool) -> bool {
-        static HOOK: std::sync::Once = std::sync::Once::new();
-        let mut cooked = COOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _changing = CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: null or a value that stays.
+        let modes = unsafe { MODES.load(SeqCst).as_ref() };
         if !on {
             // SAFETY: the attributes were read by `tcgetattr`; action 0 is TCSANOW.
-            return cooked.take().map(|t| unsafe { tcsetattr(0, 0, &t) }).is_some();
+            let was = modes.map(|(cooked, _)| unsafe { tcsetattr(0, 0, cooked) }).is_some();
+            MODES.store(null_mut(), SeqCst);
+            return was;
         }
-        if cooked.is_some() {
+        if modes.is_some() {
             return true;
         }
         let mut now = Termios([0; 256]);
@@ -181,18 +318,47 @@ pub(super) mod raw {
             cfmakeraw(&mut raw);
             // Newlines are still translated on the way out: put back `c_oflag`, the second
             // field, a `tcflag_t`.
-            let flag = if cfg!(any(target_os = "linux", target_os = "android")) { 4 } else { 8 };
+            let flag = if LINUX { 4 } else { 8 };
             raw.0[flag..2 * flag].copy_from_slice(&now.0[flag..2 * flag]);
             tcsetattr(0, 0, &raw) == 0
         };
         if done {
-            *cooked = Some(now);
-            // SAFETY: `restore` may run at any exit.
-            HOOK.call_once(|| unsafe {
-                atexit(restore);
-            });
+            hook();
+            MODES.store(Box::into_raw(Box::new((now, raw))), SeqCst);
         }
         done
+    }
+
+    /// Leave the screen that is set, if any, and set up the new one.
+    pub fn screen(enter: &str, leave: &str) {
+        let _changing = CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        leave_screen();
+        if enter.is_empty() && leave.is_empty() {
+            return;
+        }
+        hook();
+        SCREEN.store(Box::into_raw(Box::new((enter.as_bytes().to_vec(), leave.as_bytes().to_vec()))), SeqCst);
+        put(enter.as_bytes());
+    }
+
+    pub fn leave_screen() {
+        // SAFETY: null or a value that stays.
+        if let Some((_, leave)) = unsafe { SCREEN.swap(null_mut(), SeqCst).as_ref() } {
+            put(leave);
+        }
+    }
+
+    pub fn resumes() -> i64 {
+        RESUMES.load(SeqCst)
+    }
+
+    pub fn suspend() {
+        if !SCREEN.load(SeqCst).is_null() {
+            // SAFETY: the handler above takes it.
+            unsafe {
+                raise(SIGTSTP);
+            }
+        }
     }
 
     #[repr(C)]
@@ -203,8 +369,8 @@ pub(super) mod raw {
         y: u16,
     }
 
-    /// The columns of the terminal behind descriptor `fd`.
-    pub fn width(fd: i32) -> Option<u16> {
+    /// The rows and columns of the terminal behind descriptor `fd`.
+    pub fn size(fd: i32) -> Option<(u16, u16)> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         const TIOCGWINSZ: std::ffi::c_ulong = 0x5413;
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -214,7 +380,7 @@ pub(super) mod raw {
         }
         let mut w = Window { rows: 0, columns: 0, x: 0, y: 0 };
         // SAFETY: `TIOCGWINSZ` writes one `struct winsize`.
-        (unsafe { ioctl(fd, TIOCGWINSZ, &mut w) } == 0 && w.columns > 0).then_some(w.columns)
+        (unsafe { ioctl(fd, TIOCGWINSZ, &mut w) } == 0).then_some((w.rows, w.columns))
     }
 }
 
@@ -224,7 +390,17 @@ pub(super) mod raw {
         false
     }
 
-    pub fn width(_: i32) -> Option<u16> {
+    pub fn size(_: i32) -> Option<(u16, u16)> {
         None
     }
+
+    pub fn screen(_: &str, _: &str) {}
+
+    pub fn leave_screen() {}
+
+    pub fn resumes() -> i64 {
+        0
+    }
+
+    pub fn suspend() {}
 }

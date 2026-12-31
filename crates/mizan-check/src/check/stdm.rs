@@ -85,6 +85,10 @@ impl<'a> Ck<'a> {
             (Named(o, _), "write_bytes") if o == "Out" => pure(vec![Ty::named("Bytes")], Unit, "out_write_bytes"),
             (Named(o, _), "is_terminal") if o == "Out" => pure(vec![], Bool, "out_is_terminal"),
             (Named(o, _), "width") if o == "Out" => pure(vec![], Ty::option(Int), "out_width"),
+            (Named(o, _), "height") if o == "Out" => pure(vec![], Ty::option(Int), "out_height"),
+            (Named(o, _), "set_screen") if o == "Out" => pure(vec![Str, Str], Unit, "out_screen"),
+            (Named(o, _), "resumes") if o == "Out" => pure(vec![], Int, "out_resumes"),
+            (Named(o, _), "suspend") if o == "Out" => pure(vec![], Unit, "out_suspend"),
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
             (Named(p, _), "copy_bytes" | "copy_cstr") if p == "Ptr" => {
                 if !self.trusted_files.contains(&e.span.file) {
@@ -256,6 +260,7 @@ impl<'a> Ck<'a> {
                     "read_bytes" => pure(vec![], io(Ty::named("Bytes")), "in_read_bytes"),
                     "read_some" => pure(vec![], io(Ty::named("Bytes")), "in_some"),
                     "set_raw" => pure(vec![Bool], Bool, "in_raw"),
+                    "ready" => pure(vec![Duration], Bool, "in_ready"),
                     // The primitive of the three, which are written in Mizan.
                     "take" if Some(e.span.file) == self.core_file => pure(vec![Bool], io(Ty::named("Bytes")), "in_take"),
                     _ => None,

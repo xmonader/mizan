@@ -1,0 +1,31 @@
+// Driven by drive.py: a screen, and a letter for each thing to do.
+fn say(out: Out, text: String) {
+  out.print_line(text)
+  let _ = out.flush()
+}
+
+fn main(sys: System) -> Unit {
+  let _ = sys.stdin.set_raw(true)
+  sys.out.set_screen("<ENTER>", "<LEAVE>")
+  say(sys.out, text: "size ${sys.out.width().or(0)} ${sys.out.height().or(0)}")
+  var idle = false
+  while true {
+    if not sys.stdin.ready(50.millis) {
+      if not idle { say(sys.out, text: "idle") }
+      idle = true
+      continue
+    }
+    let got = match sys.stdin.read_some() {
+      Ok(b) => b.to_text_lossy()
+      Err(_) => break
+    }
+    say(sys.out, text: "got ${got} resumes ${sys.out.resumes()}")
+    if got == "q" { break }
+    if got == "z" { sys.out.suspend() }
+    if got == "l" { sys.out.set_screen("", "") }
+    if got == "p" {
+      let none: List[Int] = []
+      say(sys.out, text: "${none[0]}")
+    }
+  }
+}
