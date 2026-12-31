@@ -378,6 +378,8 @@ struct Fx {
     /// The variable names taken in the function, and its symbol, which its closures are named after.
     used: std::collections::HashSet<String>,
     symbol: String,
+    /// The function as a backtrace names it.
+    display: String,
     /// The function's debug subprogram and where the code being written comes from.
     sp: Option<usize>,
     at: Option<Span>,
@@ -554,7 +556,7 @@ declare void @mzl_drop(ptr)
 declare void @mzl_rdrop(ptr, ptr)
 declare void @mzl_own(ptr, ptr)
 declare void @mzl_disown(i64)
-declare void @mzl_enter(ptr)
+declare void @mzl_enter(ptr, ptr, ptr)
 declare void @mzl_leave()
 declare void @mzl_kstr(ptr, ptr, i64)
 declare ptr @mzl_sb_new()
@@ -958,6 +960,13 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(self.fx.body, "  {s}");
             }
         }
+    }
+
+    /// Count the call and note the frame for backtraces.
+    fn enter(&mut self) {
+        let name = self.cs(&self.fx.display.clone());
+        self.fx.decls.push_str("  %mz_frame = alloca [3 x ptr], align 8\n");
+        self.emit(&format!("call void @mzl_enter(ptr %mz_frame, ptr {name}, ptr %site)"));
     }
 
     /// The debug location of the code being written, if the function has debug information.
@@ -1648,10 +1657,7 @@ impl<'a> Gen<'a> {
         if let Some(c) = self.insts.get(&key) {
             return c.clone();
         }
-        let self_type = tyenv.iter().find(|(k, _)| k == "Self").map(|(_, t)| match t {
-            Ty::Named(n, _) => n.clone(),
-            t => format!("{t:?}").split(['(', ' ']).next().unwrap_or_default().to_string(),
-        });
+        let self_type = mizan_codegen_c::names::self_type(&tyenv);
         let c = mizan_codegen_c::names::symbol(&mut self.symbols, &d.name, self_type.as_deref());
         let sig = self.sig_of(d, &tyenv);
         self.sigs.insert(c.clone(), sig);
@@ -1707,7 +1713,8 @@ impl<'a> Gen<'a> {
     fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
         let sig = self.sigs[cname].clone();
         let core = d.name.starts_with(mizan_check::CORE_PREFIX);
-        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, core, ..Fx::default() });
+        let display = mizan_codegen_c::names::display(&d.name, mizan_codegen_c::names::self_type(&tyenv).as_deref());
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, core, display, ..Fx::default() });
         let mut ps = Vec::new();
         if sig.ret == Rep::P {
             ps.push("ptr %out".to_string());
@@ -1745,7 +1752,7 @@ impl<'a> Gen<'a> {
         let rs = Slot { ptr: self.slot(sig.ret), rep: sig.ret };
         self.fx.ret_slot = Some(rs.clone());
         if !core {
-            self.emit("call void @mzl_enter(ptr %site)");
+            self.enter();
         }
         for s in sinks {
             self.add_owner(&s);
@@ -1865,6 +1872,7 @@ impl<'a> Gen<'a> {
         let name = mizan_codegen_c::names::symbol(&mut self.symbols, &format!("{}::drop", r.name), None);
         let Some(body) = &r.drop else { return name };
         let saved = std::mem::take(&mut self.fx);
+        self.fx.display = format!("drop of {}", mizan_codegen_c::names::display(&r.name, None));
         self.debug_function(&name, body.span);
         let rv = self.tmpv();
         self.emit(&format!("%rt32 = trunc i64 %rt to i32\n  store i32 %rt32, ptr {rv}"));
@@ -1878,7 +1886,7 @@ impl<'a> Gen<'a> {
         let dummy = Slot { ptr: self.tmpv(), rep: Rep::P };
         self.fx.ret_slot = Some(dummy);
         self.rs_push(RK::Boundary);
-        self.emit("call void @mzl_enter(ptr %site)");
+        self.enter();
         let v = self.expr(body);
         self.rel(&v);
         self.rs_pop();
@@ -3062,11 +3070,12 @@ impl<'a> Gen<'a> {
         let tyenv = self.fx.tyenv.clone();
         let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
         let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        self.fx.display = format!("closure in {}", saved.display);
         self.debug_function(&name, body.span);
         let rs = Slot { ptr: self.tmpv(), rep: Rep::P };
         self.fx.ret_slot = Some(rs.clone());
         self.rs_push(RK::Boundary);
-        self.emit("call void @mzl_enter(ptr %site)");
+        self.enter();
         for (i, (n, c)) in captured.iter().enumerate() {
             let l = self.new_local(n, c.rep);
             let p = self.ins(&format!("call ptr @mzl_env(ptr %self, i32 {i})"));
@@ -4739,6 +4748,7 @@ impl<'a> Gen<'a> {
         let mut hs = Vec::new();
         for hd in &a.handlers {
             let name = mizan_codegen_c::names::unique(&mut self.symbols, format!("{base}__{}", hd.name));
+            self.fx.display = mizan_codegen_c::names::display(&format!("{}::{}", a.name, hd.name), None);
             self.debug_function(&name, hd.body.as_ref().map_or(hd.span, |b| b.span));
             let rs = Slot { ptr: self.tmpv(), rep: Rep::P };
             self.fx.ret_slot = Some(rs.clone());
@@ -4751,7 +4761,7 @@ impl<'a> Gen<'a> {
                 self.fx.owned.push(q.clone());
                 self.fx.env.push((p.name.clone(), Slot { ptr: q, rep: Rep::P }));
             }
-            self.emit("call void @mzl_enter(ptr %site)");
+            self.enter();
             let body = hd.body.as_ref().expect("handler body");
             let v = self.expr(body);
             self.store_into(&rs, &v);

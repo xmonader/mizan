@@ -4,6 +4,26 @@ A development build (`mizan build` without `--release`, on both backends) carrie
 variables that point at the `.mz` source. `-g` adds them to an optimized build too: lines and
 backtraces stay right, variables are often gone.
 
+## Backtraces of panics
+
+A program built by `mizan build`, on either backend and with or without `--release`, prints the Mizan
+functions it was in when `MIZAN_BACKTRACE=1` is set and it panics:
+
+```text
+panic: division by zero: 1 / 0
+  --> p.mz:1:37
+  ...
+backtrace:
+  0: divide at p.mz:1:37
+  1: closure in main at p.mz:4:25
+  2: main at p.mz:5:25
+```
+
+Each line has the place that function had reached. For a broken precondition, which blames the
+caller, the first line is the called function at that place. A panic in a task shows the calls of
+that task. Of more than 30 calls the middle is left out. Without the variable nothing changes.
+`mizan run` and wasm modules have no backtrace.
+
 ## gdb
 
 ```sh

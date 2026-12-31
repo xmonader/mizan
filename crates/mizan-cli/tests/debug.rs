@@ -25,6 +25,39 @@ fn main(sys: System) -> Unit {
 }
 "#;
 
+const PANIC: &str = r#"fn divide(a: Int, by: Int) -> Int = a / by
+
+fn main(sys: System) -> Unit {
+  let f = fn(x: Int) => divide(x, by: 0)
+  sys.out.print_line("${f(1)}")
+}
+"#;
+
+#[test]
+fn a_panic_has_a_backtrace_when_asked_for_the_same_on_both_backends() {
+    if cfg!(windows) || !runs("cc") {
+        eprintln!("note: skipping the backtrace test: it needs a C compiler");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mizan-backtrace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.mz"), PANIC).unwrap();
+    let mut modes = vec![vec![], vec!["--release"]];
+    if mizan_codegen_llvm::tools_available() {
+        modes.extend([vec!["--backend", "llvm"], vec!["--backend", "llvm", "--release"]]);
+    }
+    let want = "backtrace:\n  0: divide at p.mz:1:37\n  1: closure in main at p.mz:4:25\n  2: main at p.mz:5:25\n";
+    for mode in modes {
+        let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "p.mz", "-o", "p"]).args(&mode).current_dir(&dir).output().unwrap();
+        assert!(o.status.success(), "{mode:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let run = |asked: &str| String::from_utf8_lossy(&Command::new(dir.join("p")).env("MIZAN_BACKTRACE", asked).output().unwrap().stderr).into_owned();
+        let (with, without) = (run("1"), run("0"));
+        assert!(with.starts_with(&without) && !without.contains("backtrace"), "{mode:?}:\n{without}");
+        assert!(with.ends_with(want), "{mode:?}:\n{with}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn runs(tool: &str) -> bool {
     Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success())
 }

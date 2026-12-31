@@ -259,6 +259,7 @@ typedef struct MzTask {
     MzCatch *catch_top;
     MzDS ds;
     int64_t depth;
+    const MzFrame *frames;
     int hdepth;
     int64_t *turns;
     int64_t nturns;
@@ -550,9 +551,9 @@ static void mz_switch(int to) {
     int me = mz_run_id;
     if (to == me) return;
     MzTask *a = mz_task(me), *b = mz_task(to);
-    a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth; a->ds = mz_ds; a->cur = mz_reg;
+    a->catch_top = mz_catch_top; a->depth = mz_depth; a->frames = mz_frames; a->hdepth = mz_hdepth; a->ds = mz_ds; a->cur = mz_reg;
     mz_run_id = to;
-    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth; mz_ds = b->ds; mz_reg = b->cur;
+    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_frames = b->frames; mz_hdepth = b->hdepth; mz_ds = b->ds; mz_reg = b->cur;
 #ifdef MZ_THREADS
     mz_ctx_swap(&a->ctx, &b->ctx);
 #elif defined(MZ_WASM_TASKS)
@@ -816,13 +817,13 @@ static void mz_park(void) {
     int me = mz_run_id;
     MzTask *t = mz_task(me);
     MzWorker *w = mz_w;
-    t->catch_top = mz_catch_top; t->depth = mz_depth; t->hdepth = mz_hdepth; t->lockn = mz_lockn; t->ds = mz_ds; t->cur = mz_reg;
+    t->catch_top = mz_catch_top; t->depth = mz_depth; t->frames = mz_frames; t->hdepth = mz_hdepth; t->lockn = mz_lockn; t->ds = mz_ds; t->cur = mz_reg;
     mz_lockn = 0;
     pthread_mutex_unlock(&mz_lk);
     MZ_FIBER_TO(w->fiber);
     mz_ctx_swap(&t->ctx, &w->sched);
     pthread_mutex_lock(&mz_lk);
-    mz_lockn = t->lockn; mz_catch_top = t->catch_top; mz_depth = t->depth; mz_hdepth = t->hdepth; mz_ds = t->ds; mz_reg = t->cur; mz_run_id = me;
+    mz_lockn = t->lockn; mz_catch_top = t->catch_top; mz_depth = t->depth; mz_frames = t->frames; mz_hdepth = t->hdepth; mz_ds = t->ds; mz_reg = t->cur; mz_run_id = me;
 }
 static void mz_task_main(int id);
 /* Run task `id` on worker `w` until it parks (the lock is held before and after). */
@@ -1231,7 +1232,7 @@ static void mz_task_main(int id) {
     mz_unlock();
     /* a task starts with empty per-task state: in the parallel schedule its worker's thread
      * still holds the state of the task that parked last (each task saves its own on parking) */
-    mz_depth = 0; mz_catch_top = NULL; mz_hdepth = 0; mz_ds = (MzDS){0}; mz_reg = t->reg;
+    mz_depth = 0; mz_frames = NULL; mz_catch_top = NULL; mz_hdepth = 0; mz_ds = (MzDS){0}; mz_reg = t->reg;
     mz_got(t->fn);
     MzCatch c;
     V volatile r = MZ_UNIT;
@@ -1975,14 +1976,14 @@ static V mz_b_par_map(V r, V xs, V f, const char *site) {
             for (int64_t k = 0; k < nt; k++) ok[k] = pthread_create(&th[k], &at, mz_par_thread, &ws[k]) == 0;
             for (int64_t k = 0; k < nt; k++) {
                 if (ok[k]) pthread_join(th[k], NULL);
-                else { int64_t d = mz_depth; mz_depth = 0; mz_par_run(&ws[k]); mz_depth = d; }
+                else { int64_t d = mz_depth; const MzFrame *f = mz_frames; mz_depth = 0; mz_frames = NULL; mz_par_run(&ws[k]); mz_depth = d; mz_frames = f; }
             }
             pthread_attr_destroy(&at);
             free(th); free(ok);
             ran = 1;
         }
 #endif
-        if (!ran) { int64_t d = mz_depth; mz_depth = 0; mz_par_run(&ws[0]); mz_depth = d; }
+        if (!ran) { int64_t d = mz_depth; const MzFrame *f = mz_frames; mz_depth = 0; mz_frames = NULL; mz_par_run(&ws[0]); mz_depth = d; mz_frames = f; }
         char *panic = NULL;
         for (int64_t k = 0; k < nt; k++) {
             if (!ws[k].reg) {

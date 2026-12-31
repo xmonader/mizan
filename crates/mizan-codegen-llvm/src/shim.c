@@ -18,8 +18,8 @@ MZL void mzl_drop(V *p) { V v = *p; if (ISHEAP(v)) mzl_drop_heap(v); }
 MZL void mzl_rdrop(V *p, const char *s) { mz_rdrop(*p, s); }
 MZL void mzl_own(V *p, const char *s) { mz_own(p, s); }
 MZL void mzl_disown(int64_t k) { mz_disown(k); }
-MZL void mzl_enter(const char *s) { mz_enter(s); }
-MZL void mzl_leave(void) { mz_depth--; }
+MZL void mzl_enter(MzFrame *f, const char *name, const char *s) { mz_enter(f, name, s); }
+MZL void mzl_leave(void) { mz_leave(); }
 MZL void mzl_kstr(V *o, const char *s, int64_t n) { *o = mz_str_imm(s, n); }
 MZL void *mzl_sb_new(void) { MzSB *b = mz_alloc(sizeof *b); sb_init(b); return b; }
 MZL void mzl_sb_put(void *b, const char *s, int64_t n) { sb_put((MzSB *)b, s, (size_t)n); }

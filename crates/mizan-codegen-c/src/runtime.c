@@ -81,6 +81,11 @@ extern const char *const mz_fnames[];
 static const MzDesc *mz_ioerror_desc;
 static V mz_args_v;
 static _Thread_local int64_t mz_depth;
+/* The Mizan functions that are running, innermost first, for the backtrace of a panic
+ * (`MIZAN_BACKTRACE`, docs/debugging.md): each has its frame on its own stack. `site` is where
+ * it was called from. Saved and restored together with `mz_depth`. */
+typedef struct MzFrame { const struct MzFrame *prev; const char *name, *site; } MzFrame;
+static _Thread_local const MzFrame *mz_frames;
 /* A panic catcher (tasks, scope bodies, actor handlers): `mz_die` jumps to the innermost one
  * with the rendered panic text in `mz_caught` instead of exiting. */
 /* The owners of resources (docs/resources.md), innermost last: every variable that owns a
@@ -94,6 +99,7 @@ typedef struct MzCatch {
     jmp_buf jb;
     struct MzCatch *prev;
     int64_t depth, ds;
+    const MzFrame *frames;
     MzRegion *reg;
 #ifdef __wasm__
     /* wasm cannot jump: what a panic does instead (wasm_tasks.c) */
@@ -108,11 +114,11 @@ static _Thread_local char *mz_caught;
 static _Thread_local MzRegion *mz_reg;
 #ifdef __wasm__
 enum { MZ_CK_JUMP, MZ_CK_SCOPE, MZ_CK_TASK, MZ_CK_TRY, MZ_CK_PAR };
-static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->ds = mz_ds.n; c->reg = mz_reg; c->kind = MZ_CK_JUMP; mz_catch_top = c; }
+static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->frames = mz_frames; c->ds = mz_ds.n; c->reg = mz_reg; c->kind = MZ_CK_JUMP; mz_catch_top = c; }
 /* The catcher of a scope body: a panic in the body ends the scope, then goes on outwards. */
 static void mz_catch_scope(MzCatch *c, void *scope, const char *site) { c->kind = MZ_CK_SCOPE; c->scope = scope; c->site = site; }
 #else
-static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->ds = mz_ds.n; c->reg = mz_reg; mz_catch_top = c; }
+static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->frames = mz_frames; c->ds = mz_ds.n; c->reg = mz_reg; mz_catch_top = c; }
 #endif
 static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res);
@@ -1122,8 +1128,52 @@ static void mz_unwind(int64_t to, MzSB *b) {
 #ifdef MZ_WASM_TASKS
 static MZ_NORET void mz_ss_unwind(MzCatch *c, char *text);
 #endif
+/* The line of `site`, the text `  --> file:line:col`, into `b`. */
+static void mz_bt_site(MzSB *b, const char *site) {
+    const char *p = strstr(site, "--> ");
+    if (!p) return;
+    p += 4;
+    const char *e = strchr(p, '\n');
+    sb_puts(b, " at ");
+    sb_put(b, p, e ? (size_t)(e - p) : strlen(p));
+}
+/* The backtrace of the panic text `b`, when `MIZAN_BACKTRACE` asks for it: each function with
+ * the line it had reached, which for the innermost is the line of the panic. A text that has one,
+ * from the task where it happened, keeps that one. Of a deep stack the middle is left out. */
+static void mz_backtrace(MzSB *b) {
+    const char *want = getenv("MIZAN_BACKTRACE");
+    if (!want || !*want || !strcmp(want, "0") || !mz_frames) return;
+    sb_ch(b, 0); b->n--;
+    if (strstr(b->p, "\nbacktrace:\n")) return;
+    const char *at = strstr(b->p, "--> ");
+    char *here = NULL;
+    if (at) {
+        const char *e = strchr(at, '\n');
+        size_t n = e ? (size_t)(e - at) : strlen(at);
+        here = mz_galloc(n + 1); memcpy(here, at, n); here[n] = 0;
+    }
+    int64_t depth = 0;
+    for (const MzFrame *f = mz_frames; f; f = f->prev) depth++;
+    sb_puts(b, "backtrace:\n");
+    const char *site = here;
+    int64_t i = 0;
+    for (const MzFrame *f = mz_frames; f; f = f->prev, i++) {
+        if (i < 20 || i >= depth - 10) {
+            sb_puts(b, "  "); sb_i64(b, i); sb_puts(b, ": "); sb_puts(b, f->name);
+            if (site) mz_bt_site(b, site);
+            sb_ch(b, '\n');
+        } else if (i == 20 && depth > 30) {
+            sb_puts(b, "  ... "); sb_i64(b, depth - 30); sb_puts(b, " more\n");
+        }
+        site = f->site;
+    }
+    free(here);
+}
 static MZ_NORET void mz_die(MzSB *b) {
     mz_unlock_all();
+#ifndef __wasm__
+    mz_backtrace(b);
+#endif
 #ifdef __wasm__
     /* A `drop` block panicked while a panic unwound (under the same catcher, so in the same
      * task): finish the unwinding it interrupted, then go on with the first panic. */
@@ -1146,6 +1196,7 @@ static MZ_NORET void mz_die(MzSB *b) {
         mz_unwind(c->ds, b);
         mz_catch_top = c->prev;
         mz_depth = c->depth;
+        mz_frames = c->frames;
         if (c->kind == MZ_CK_PAR) continue;
         mz_ss_unwind(c, mz_sb_keep(b));
     }
@@ -1156,6 +1207,7 @@ static MZ_NORET void mz_die(MzSB *b) {
         mz_unwind(c->ds, b);
         mz_catch_top = c->prev;
         mz_depth = c->depth;
+        mz_frames = c->frames;
         mz_caught = mz_sb_keep(b);
         longjmp(c->jb, 1);
     }
@@ -1196,9 +1248,21 @@ static MZ_NORET void mz_panic_refine(const char *site, V msg) {
     sb_puts(&b, "panic: refinement violated: "); sb_put(&b, STR(msg)->s, (size_t)STR(msg)->len); sb_ch(&b, '\n'); sb_puts(&b, site);
     mz_die(&b);
 }
-MZ_INLINE void mz_enter(const char *site) {
+MZ_INLINE void mz_enter(MzFrame *frame, const char *name, const char *site) {
     if (mz_depth >= 10000) mz_panic(site, "call depth limit of 10000 exceeded (unbounded recursion?)");
     mz_depth++;
+#ifdef __wasm__
+    (void)frame; (void)name;
+#else
+    frame->prev = mz_frames; frame->name = name; frame->site = site;
+    mz_frames = frame;
+#endif
+}
+MZ_INLINE void mz_leave(void) {
+    mz_depth--;
+#ifndef __wasm__
+    mz_frames = mz_frames->prev;
+#endif
 }
 static MZ_NORET void mz_nomethod(const char *m, V r, const char *site) {
     MzSB b; sb_init(&b);

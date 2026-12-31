@@ -774,6 +774,8 @@ struct Fx {
     /// The C variables of the function, and its own name, which its closures are named after.
     used: HashSet<String>,
     symbol: String,
+    /// The function as a backtrace names it.
+    display: String,
     /// Where the code being written comes from, for `#line`.
     at: Option<Span>,
 }
@@ -1320,6 +1322,13 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// Count the call and note the frame for backtraces.
+    fn enter(&mut self) {
+        let name = cstr(&self.fx.display);
+        self.fx.decls.push_str("    MzFrame mz_frame;\n");
+        self.emit(&format!("    mz_enter(&mz_frame, {name}, site);"));
+    }
+
     /// The C name of a new variable for the Mizan variable `name`.
     fn var(&mut self, name: &str) -> String {
         names::variable(&mut self.fx.used, name, &self.foreign_names)
@@ -1659,17 +1668,18 @@ impl<'a> Gen<'a> {
         let Some(body) = &r.drop else { return };
         let saved = std::mem::take(&mut self.fx);
         self.fx.symbol = cname.to_string();
+        self.fx.display = format!("drop of {}", names::display(&r.name, None));
         self.fx.at = Some(body.span).filter(|s| s.line > 0);
         self.fx.env.push(("self".into(), "self".into()));
         for (i, f) in r.fields.iter().enumerate() {
             self.fx.env.push((f.name.clone(), format!("AGG(self)->f[{i}]")));
         }
         self.rs_push(RK::Boundary);
-        self.emit("    mz_enter(site);");
+        self.enter();
         let v = self.expr(body);
         self.rel(&v);
         self.fx.rs.pop();
-        self.emit("mz_done: ;\nmz_depth--;");
+        self.emit("mz_done: ;\nmz_leave();");
         let drops = self.drops();
         let text = format!("static void {cname}(V self, const char *site) {{\n    V ret = MZ_UNIT; (void)ret;\n{}{}{drops}}}\n", self.fx.decls, self.fx.body);
         let text = self.located(text, body.span);
@@ -1803,10 +1813,7 @@ impl<'a> Gen<'a> {
         if let Some(c) = self.insts.get(&key) {
             return c.clone();
         }
-        let self_type = tyenv.iter().find(|(k, _)| k == "Self").map(|(_, t)| match t {
-            Ty::Named(n, _) => n.clone(),
-            t => format!("{t:?}").split(['(', ' ']).next().unwrap_or_default().to_string(),
-        });
+        let self_type = names::self_type(&tyenv);
         let c = names::symbol(&mut self.symbols, &d.name, self_type.as_deref());
         let sig = self.sig_of(d, &tyenv);
         let _ = writeln!(self.protos, "{};", Self::sig(d, &c, &sig, None));
@@ -1846,7 +1853,8 @@ impl<'a> Gen<'a> {
 
     fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
         let core = d.name.starts_with(mizan_check::CORE_PREFIX);
-        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, core, ..Fx::default() });
+        let display = names::display(&d.name, names::self_type(&tyenv).as_deref());
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, core, display, ..Fx::default() });
         self.rs_push(RK::Boundary);
         let mut sinks = Vec::new();
         let sig = self.sigs.get(cname).cloned().unwrap_or_default();
@@ -1874,7 +1882,7 @@ impl<'a> Gen<'a> {
             }
         }
         if !core {
-            self.emit("    mz_enter(site);");
+            self.enter();
         }
         for a in sinks {
             self.add_owner(&a);
@@ -1925,7 +1933,7 @@ impl<'a> Gen<'a> {
             }
         }
         if !core {
-            self.emit("mz_depth--;");
+            self.emit("mz_leave();");
         }
         let drops = self.drops();
         let ret = sig.ret.as_ref().map_or("ret".into(), |t| payload(t, "ret"));
@@ -2720,12 +2728,13 @@ impl<'a> Gen<'a> {
             let body = hd.body.as_ref().expect("handler body");
             let name = names::unique(&mut self.symbols, format!("{base}__{}", hd.name));
             self.fx.symbol = name.clone();
+            self.fx.display = names::display(&format!("{}::{}", a.name, hd.name), None);
             self.fx.used.extend(["a".to_string(), "f".to_string()]);
             self.fx.at = Some(body.span).filter(|s| s.line > 0);
-            self.emit("    mz_enter(site);");
+            self.enter();
             let v = self.expr(body);
             let t = self.take(&v);
-            self.emit(&format!("ret = {t};\nmz_done: ;\nmz_depth--;"));
+            self.emit(&format!("ret = {t};\nmz_done: ;\nmz_leave();"));
             let drops = self.drops();
             let _ = writeln!(self.protos, "static V {name}(V *f, V *a, const char *site);");
             let text = format!(
@@ -2944,10 +2953,11 @@ impl<'a> Gen<'a> {
         let tyenv = self.fx.tyenv.clone();
         let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
         let used = ["a".to_string()].into_iter().collect();
+        let display = format!("closure in {}", self.fx.display);
         let at = Some(body.span).filter(|s| s.line > 0);
-        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, used, at, symbol: name.clone(), ..Fx::default() });
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, used, at, symbol: name.clone(), display, ..Fx::default() });
         self.rs_push(RK::Boundary);
-        self.emit("    mz_enter(site);");
+        self.enter();
         for (i, (n, _)) in captured.iter().enumerate() {
             if let Some(t) = &cap_ty[i] {
                 let l = self.new_scalar(n, t.clone());
@@ -2980,7 +2990,7 @@ impl<'a> Gen<'a> {
         let t = self.take(&v);
         self.emit(&format!("ret = {t};"));
         self.rs_pop();
-        self.emit("mz_done: ;\nmz_depth--;");
+        self.emit("mz_done: ;\nmz_leave();");
         let drops = self.drops();
         let _ = writeln!(self.protos, "static V {name}(MzFn *self, V *a, const char *site);");
         let text = format!(
