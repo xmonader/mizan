@@ -1,0 +1,368 @@
+// smtp.client: one connection to a mail server (RFC 5321), with STARTTLS (RFC 3207), TLS from
+// the start (RFC 8314) and AUTH (RFC 4954). Credentials are never sent without TLS.
+module client
+
+import error.{SmtpError, SmtpAddress, SmtpTooLarge, SmtpInsecure, SmtpConnect, SmtpTlsFailed, SmtpAuthFailed, SmtpRejected, SmtpProtocol}
+import mime.{Email, check_address, recipients, render}
+import std.encoding.{Base64}
+import std.net.{Net, NetError, TcpStream}
+import std.rand.{SecureRandom}
+import std.secret.{Secret}
+import std.tls.{TlsStream, TlsClientConfig, TlsError}
+import std.time.{Clock}
+
+pub enum SmtpSecurity {
+  // Plain at first, then STARTTLS; a server that does not offer it is refused. Port 587.
+  SmtpStartTls
+  // TLS from the first byte. Port 465.
+  SmtpImplicitTls
+  // No encryption, for a server on the same machine. No authentication.
+  SmtpPlaintext
+}
+
+pub enum SmtpAuth {
+  SmtpNoAuth
+  // AUTH PLAIN, or LOGIN where PLAIN is not offered.
+  SmtpPassword(user: String, password: Secret[String])
+  // AUTH XOAUTH2, with an OAuth 2 access token.
+  SmtpXOauth2(user: String, token: Secret[String])
+}
+
+pub record SmtpConfig {
+  pub host: String
+  pub port: Int
+  pub security: SmtpSecurity = SmtpStartTls
+  pub auth: SmtpAuth = SmtpNoAuth
+  // Trusted authorities other than the system's: `Some(TlsClientConfig.trusting(pem))`.
+  pub tls: Option[TlsClientConfig] = None
+  // The name this side gives in EHLO.
+  pub client_name: String = "localhost"
+  // For connecting and for each command with its answer.
+  pub timeout: Duration = 30.seconds
+}
+
+enum Wire {
+  WirePlain(tcp: TcpStream)
+  WireTls(tls: TlsStream)
+}
+
+record Reply {
+  status: Int
+  lines: List[String]
+}
+
+pub record SmtpClient {
+  wire: Wire
+  clock: Clock
+  random: SecureRandom
+  timeout: Duration
+  // What the server said it can do, by keyword in capitals.
+  features: Map[String, String]
+}
+
+fn net_failed(e: NetError) -> SmtpError = SmtpConnect(message: e.message())
+
+fn set_deadline(wire: Wire, limit: Duration) {
+  match wire {
+    WirePlain(tcp: s) => s.set_deadline(limit)
+    WireTls(tls: s) => s.set_deadline(limit)
+  }
+}
+
+fn write(wire: Wire, data: Bytes) -> Result[Unit, SmtpError] {
+  let sent = match wire {
+    WirePlain(tcp: s) => s.write(data)
+    WireTls(tls: s) => s.write(data)
+  }
+  match sent {
+    Ok(_) => Ok(())
+    Err(e) => Err(net_failed(e))
+  }
+}
+
+fn read_line(wire: Wire) -> Result[String, SmtpError] {
+  let got = match wire {
+    WirePlain(tcp: s) => s.read_line_max(4096)
+    WireTls(tls: s) => s.read_line_max(4096)
+  }
+  match got {
+    Ok(Some(line)) => Ok(line)
+    Ok(None) => Err(SmtpConnect(message: "the server closed the connection"))
+    Err(e) => Err(net_failed(e))
+  }
+}
+
+fn close(wire: Wire) {
+  match wire {
+    WirePlain(tcp: s) => s.close()
+    WireTls(tls: s) => s.close()
+  }
+}
+
+// One answer of the server: `250-...` lines and a last `250 ...`.
+fn read_reply(wire: Wire) -> Result[Reply, SmtpError] {
+  var lines: List[String] = []
+  var status = 0
+  while lines.len() < 100 {
+    let line = read_line(wire)?
+    let codes = line.codes()
+    if codes.len() < 3 or not codes.take(3).all(fn(c) => c >= 48 and c <= 57) {
+      return Err(SmtpProtocol(message: "the answer does not start with three digits"))
+    }
+    let n = (codes[0] - 48) * 100 + (codes[1] - 48) * 10 + codes[2] - 48
+    if not lines.is_empty() and n != status {
+      return Err(SmtpProtocol(message: "the lines of an answer have different codes"))
+    }
+    status = n
+    lines.push(if codes.len() > 4 { String.from_codes(codes.skip(4)) } else { "" })
+    if codes.len() == 3 or codes[3] == 32 { return Ok(Reply(status: status, lines: lines)) }
+    if codes[3] != 45 { return Err(SmtpProtocol(message: "a malformed answer")) }
+  }
+  Err(SmtpProtocol(message: "an answer of more than 100 lines"))
+}
+
+fn rejected(command: String, reply: Reply) -> SmtpError {
+  let text = reply.lines.join(" ")
+  let short = if text.len() > 200 { text.slice(0, 200) } else { text }
+  SmtpRejected(status: reply.status, command: command, text: short)
+}
+
+fn features_of(reply: Reply) -> Map[String, String] {
+  var out: Map[String, String] = Map.empty()
+  for line in reply.lines.skip(1) {
+    let words = line.words()
+    if not words.is_empty() { out.insert(words[0].to_upper(), words.skip(1).join(" ").to_upper()) }
+  }
+  out
+}
+
+fn is_word(text: String) -> Bool = not text.is_empty() and text.len() <= 255 and text.codes().all(
+  fn(c) => c > 32 and c < 127,
+)
+
+impl SmtpClient {
+  // Connects, sets up TLS and signs in as `config` says.
+  pub fn connect(net: Net, clock: Clock, random: SecureRandom, config: SmtpConfig) -> Result[SmtpClient, SmtpError] {
+    // Before anything is opened: these credentials must not travel in the clear.
+    if config.security == SmtpPlaintext and config.auth != SmtpNoAuth {
+      return Err(SmtpInsecure(message: "authentication needs STARTTLS or TLS"))
+    }
+    if not is_word(config.client_name) or not is_word(config.host) or config.port < 1 or config.port > 65535 {
+      return Err(SmtpAddress(message: "the host, port or client name of the configuration"))
+    }
+    let address = if config.host.contains(":") {
+      "[${config.host}]:${config.port}"
+    } else {
+      "${config.host}:${config.port}"
+    }
+    let tls = config.tls.or(TlsClientConfig.system()).with_handshake_timeout(config.timeout)
+    let wire = match config.security {
+      SmtpImplicitTls => match net.tls_connect_with(address, tls) {
+        Ok(s) => WireTls(tls: s)
+        Err(e) => return Err(SmtpTlsFailed(message: e.message()))
+      }
+      _ => match net.connect_timeout(address, config.timeout) {
+        Ok(s) => WirePlain(tcp: s)
+        Err(e) => return Err(net_failed(e))
+      }
+    }
+    set_deadline(wire, limit: config.timeout)
+    var c = SmtpClient(
+      wire: wire,
+      clock: clock,
+      random: random,
+      timeout: config.timeout,
+      features: Map.empty(),
+    )
+    let greeting = read_reply(wire)?
+    if greeting.status != 220 { return Err(rejected("the connection", reply: greeting)) }
+    c.hello(config.client_name)?
+    if config.security == SmtpStartTls {
+      if not c.features.contains_key("STARTTLS") {
+        close(wire)
+        return Err(SmtpTlsFailed(message: "the server does not offer STARTTLS"))
+      }
+      let _ = c.command("STARTTLS", line: "STARTTLS", expect: 220)?
+      let tcp = match wire {
+        WirePlain(tcp: s) => s
+        WireTls(..) => return Err(SmtpProtocol(message: "STARTTLS over TLS"))
+      }
+      match net.tls_upgrade(tcp, config.host, tls) {
+        Ok(s) => { c.wire = WireTls(tls: s) }
+        Err(e) => return Err(SmtpTlsFailed(message: e.message()))
+      }
+      // What was said in the clear is forgotten.
+      c.hello(config.client_name)?
+    }
+    c.sign_in(config.auth)?
+    Ok(c)
+  }
+
+  // Sends one command line and returns the answer.
+  fn talk(self, line: String) -> Result[Reply, SmtpError] {
+    set_deadline(self.wire, limit: self.timeout)
+    write(self.wire, data: Bytes.from_text(line + "\r\n"))?
+    read_reply(self.wire)
+  }
+
+  // As `talk`, with the answer that must come.
+  fn command(self, name: String, line: String, expect: Int) -> Result[Reply, SmtpError] {
+    let reply = self.talk(line)?
+    if reply.status != expect and not (expect == 250 and reply.status == 251) {
+      return Err(rejected(name, reply: reply))
+    }
+    Ok(reply)
+  }
+
+  fn hello(inout self, name: String) -> Result[Unit, SmtpError] {
+    let reply = self.command("EHLO", line: "EHLO " + name, expect: 250)?
+    self.features = features_of(reply)
+    Ok(())
+  }
+
+  // The answer to a step of AUTH. Its text is left out of errors, since a server may repeat
+  // what it was sent.
+  fn auth_step(self, line: String, expect: Int) -> Result[Reply, SmtpError] {
+    let reply = self.talk(line)?
+    if reply.status != expect { return Err(SmtpAuthFailed(status: reply.status)) }
+    Ok(reply)
+  }
+
+  fn sign_in(self, auth: SmtpAuth) -> Result[Unit, SmtpError] {
+    let offered = self.features.get("AUTH").or("").words()
+    match auth {
+      SmtpNoAuth => Ok(())
+      SmtpPassword(user: user, password: password) => {
+        if user.contains("\u{0}") or password.expose().contains("\u{0}") {
+          return Err(SmtpAddress(message: "a NUL character in the user name or password"))
+        }
+        if offered.contains("PLAIN") {
+          let token = Base64.encode(Bytes.from_text("\u{0}${user}\u{0}${password.expose()}"))
+          let _ = self.auth_step("AUTH PLAIN " + token, expect: 235)?
+        } else if offered.contains("LOGIN") {
+          let _ = self.auth_step("AUTH LOGIN", expect: 334)?
+          let _ = self.auth_step(Base64.encode(Bytes.from_text(user)), expect: 334)?
+          let _ = self.auth_step(Base64.encode(Bytes.from_text(password.expose())), expect: 235)?
+        } else {
+          return Err(SmtpProtocol(message: "the server offers neither AUTH PLAIN nor LOGIN"))
+        }
+        Ok(())
+      }
+      SmtpXOauth2(user: user, token: token) => {
+        if user.contains("\u{1}") or token.expose().contains("\u{1}") {
+          return Err(SmtpAddress(message: "a control character in the user name or token"))
+        }
+        if not offered.contains("XOAUTH2") {
+          return Err(SmtpProtocol(message: "the server does not offer AUTH XOAUTH2"))
+        }
+        let text = "user=${user}\u{1}auth=Bearer ${token.expose()}\u{1}\u{1}"
+        let reply = self.talk("AUTH XOAUTH2 " + Base64.encode(Bytes.from_text(text)))?
+        if reply.status == 334 {
+          // The reason for a refusal; an empty line gets the final answer.
+          let last = self.talk("")?
+          return Err(SmtpAuthFailed(status: last.status))
+        }
+        if reply.status != 235 { return Err(SmtpAuthFailed(status: reply.status)) }
+        Ok(())
+      }
+    }
+  }
+
+  // Sends `email` to all of `to`, `cc` and `bcc`. When the server refuses one of them, nothing
+  // is sent. Returns what the server said on taking the message.
+  pub fn send(self, email: Email) -> Result[String, SmtpError] {
+    let to = recipients(email)?
+    let data = render(email, at: self.clock.now(), unique: self.random.token_hex(16))?
+    self.send_raw(email.sender.address, to: to, data: data)
+  }
+
+  // Sends a message that is already in its final form, with CRLF line ends.
+  pub fn send_raw(self, sender: String, to: List[String], data: Bytes) -> Result[String, SmtpError] {
+    check_address(sender)?
+    if to.is_empty() or to.len() > 100 {
+      return Err(SmtpAddress(message: "from 1 to 100 recipients"))
+    }
+    var international = not sender.codes().all(fn(c) => c < 128)
+    for r in to {
+      check_address(r)?
+      if not r.codes().all(fn(c) => c < 128) { international = true }
+    }
+    if international and not self.features.contains_key("SMTPUTF8") {
+      return Err(SmtpAddress(message: "the server takes no addresses outside ASCII"))
+    }
+    let body = stuffed(data)?
+    match self.features.get("SIZE") {
+      Some(text) => match Int.parse(text) {
+        Ok(most) => if most > 0 and data.len() > most {
+          return Err(SmtpTooLarge(message: "the server takes at most ${most} bytes"))
+        }
+        Err(_) => {}
+      }
+      None => {}
+    }
+    let extension = if international { " SMTPUTF8" } else { "" }
+    let done = self.transaction(sender, to: to, body: body, extension: extension)
+    if done.is_err() {
+      // Leaves the connection ready for another message, if it still works.
+      let _ = self.talk("RSET")
+    }
+    done
+  }
+
+  fn transaction(self, sender: String, to: List[String], body: Bytes, extension: String) -> Result[String, SmtpError] {
+    let _ = self.command("MAIL", line: "MAIL FROM:<${sender}>${extension}", expect: 250)?
+    for r in to {
+      let _ = self.command("RCPT TO:<${r}>", line: "RCPT TO:<${r}>", expect: 250)?
+    }
+    let _ = self.command("DATA", line: "DATA", expect: 354)?
+    set_deadline(self.wire, limit: self.timeout)
+    write(self.wire, data: body)?
+    let reply = read_reply(self.wire)?
+    if reply.status != 250 { return Err(rejected("the message", reply: reply)) }
+    Ok(reply.lines.join(" "))
+  }
+
+  // Says goodbye and closes the connection.
+  pub fn quit(self) -> Unit {
+    let _ = self.talk("QUIT")
+    close(self.wire)
+  }
+}
+
+// The message with a dot before each line that starts with one, and the closing `.` line. A CR
+// or LF alone is refused: servers differ on whether it ends a line, which lets one message hide
+// another.
+fn stuffed(data: Bytes) -> Result[Bytes, SmtpError] {
+  var out = Bytes.empty()
+  var start = 0
+  var from = 0
+  let n = data.len()
+  for i in 0..<n {
+    let b = data.get(i).or(0)
+    if b == 10 and (i == 0 or data.get(i - 1).or(0) != 13) {
+      return Err(SmtpProtocol(message: "a line feed without a carriage return"))
+    }
+    if b == 13 and data.get(i + 1).or(0) != 10 {
+      return Err(SmtpProtocol(message: "a carriage return without a line feed"))
+    }
+    if b == 0 { return Err(SmtpProtocol(message: "a NUL byte in the message")) }
+    if b == 46 and i == start {
+      out.append(data.slice(from, i))
+      out.push(46)
+      from = i
+    }
+    if b == 10 { start = i + 1 }
+  }
+  out.append(data.slice(from, n))
+  if not data.ends_with(Bytes.from_text("\r\n")) { out.append(Bytes.from_text("\r\n")) }
+  out.append(Bytes.from_text(".\r\n"))
+  Ok(out)
+}
+
+// Connects, sends one message and leaves.
+pub fn smtp_send(net: Net, clock: Clock, random: SecureRandom, config: SmtpConfig, email: Email) -> Result[String, SmtpError] {
+  let c = SmtpClient.connect(net, clock: clock, random: random, config: config)?
+  let done = c.send(email)
+  c.quit()
+  done
+}

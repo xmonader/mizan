@@ -1,0 +1,45 @@
+// smtp.error: what can go wrong. No message holds a password or a token.
+module error
+
+pub enum SmtpError {
+  // An address or a name that cannot be used.
+  SmtpAddress(message: String)
+  // A header, subject or file name that cannot be used.
+  SmtpHeader(message: String)
+  // More recipients or bytes than allowed.
+  SmtpTooLarge(message: String)
+  // Credentials would have gone over a connection without TLS, so nothing was sent.
+  SmtpInsecure(message: String)
+  // The server could not be reached, or the connection broke or timed out.
+  SmtpConnect(message: String)
+  // TLS could not be set up: a bad certificate, or a server without STARTTLS.
+  SmtpTlsFailed(message: String)
+  // The server refused the user name and password or the token.
+  SmtpAuthFailed(status: Int)
+  // The server answered a command with an error. `status` 4xx may work later, 5xx will not.
+  SmtpRejected(status: Int, command: String, text: String)
+  // The server answered with something that is not SMTP, or lacks what is needed.
+  SmtpProtocol(message: String)
+}
+
+impl SmtpError {
+  pub fn message(self) -> String = match self {
+    SmtpAddress(message: m) => "bad address: ${m}"
+    SmtpHeader(message: m) => "bad header: ${m}"
+    SmtpTooLarge(message: m) => "too large: ${m}"
+    SmtpInsecure(message: m) => "refused without TLS: ${m}"
+    SmtpConnect(message: m) => "connection failed: ${m}"
+    SmtpTlsFailed(message: m) => "TLS failed: ${m}"
+    SmtpAuthFailed(status: n) => "authentication failed (${n})"
+    SmtpRejected(status: n, command: c, text: t) => "the server refused ${c}: ${n} ${t}"
+    SmtpProtocol(message: m) => "protocol error: ${m}"
+  }
+
+  // Whether sending the same again later may succeed.
+  pub fn is_temporary(self) -> Bool = match self {
+    SmtpConnect(..) => true
+    SmtpRejected(status: n, ..) => n >= 400 and n < 500
+    SmtpAuthFailed(status: n) => n >= 400 and n < 500
+    _ => false
+  }
+}

@@ -1,0 +1,341 @@
+// smtp.mime: an email and its bytes as RFC 5322 and RFC 2045-2049 describe them. Text from the
+// caller never becomes a header line of its own: CR, LF and other control characters are refused
+// in addresses, names, the subject, extra headers and file names.
+module mime
+
+import error.{SmtpError, SmtpAddress, SmtpHeader, SmtpTooLarge}
+import std.encoding.{Base64}
+import std.time.{Date, Instant}
+
+// A sender or recipient: an address such as `ada@example.com` and optionally a name.
+pub record Mailbox {
+  pub address: String
+  pub name: String = ""
+}
+
+pub record Attachment {
+  // The file name the reader sees; no directories.
+  pub name: String
+  pub data: Bytes
+  pub content_type: String = "application/octet-stream"
+}
+
+pub record Email {
+  pub sender: Mailbox
+  pub to: List[Mailbox]
+  pub subject: String
+  // The plain text, the HTML or both (as alternatives of each other).
+  pub text: Option[String] = None
+  pub html: Option[String] = None
+  pub cc: List[Mailbox] = []
+  // Recipients that no header names.
+  pub bcc: List[Mailbox] = []
+  pub reply_to: List[Mailbox] = []
+  pub attachments: List[Attachment] = []
+  // More headers, such as `("In-Reply-To", "<id@host>")`; printable ASCII only.
+  pub headers: List[(String, String)] = []
+}
+
+const MAX_RECIPIENTS: Int = 100
+
+const MAX_MESSAGE: Int = 52_428_800
+
+const MAX_HEADER_TEXT: Int = 2000
+
+// Whether the text has a control character, a tab included only when `tabs` is false.
+fn has_control(text: String) -> Bool {
+  for c in text.codes() {
+    if c < 32 or c == 127 or c >= 128 and c < 160 or c == 8232 or c == 8233 { return true }
+  }
+  false
+}
+
+fn is_ascii(text: String) -> Bool = text.codes().all(fn(c) => c < 128)
+
+// An address for the envelope and the headers: `local@domain` without spaces, quotes or
+// brackets. Characters outside ASCII are allowed, and need a server with SMTPUTF8.
+pub fn check_address(address: String) -> Result[Unit, SmtpError] {
+  if address.len() > 254 or has_control(address) {
+    return Err(SmtpAddress(message: "too long or with control characters"))
+  }
+  for bad in [" ", "<", ">", "(", ")", "[", "]", ",", ";", ":", "\\", "\""] {
+    if address.contains(bad) { return Err(SmtpAddress(message: "`${address}` has `${bad}`")) }
+  }
+  let parts = address.split("@")
+  if parts.len() != 2 or parts[0].is_empty() or parts[1].is_empty() {
+    return Err(SmtpAddress(message: "`${address}` is not `local@domain`"))
+  }
+  if parts[0].len() > 64 or parts[1].starts_with(".") or parts[1].ends_with(".") or parts[1].contains(
+    "..",
+  ) {
+    return Err(SmtpAddress(message: "`${address}` is not `local@domain`"))
+  }
+  Ok(())
+}
+
+fn check_text(what: String, text: String) -> Result[Unit, SmtpError] {
+  if has_control(text) { return Err(SmtpHeader(message: "${what} has a control character")) }
+  if text.len() > MAX_HEADER_TEXT { return Err(SmtpHeader(message: "${what} is too long")) }
+  Ok(())
+}
+
+// Who the message goes to: every address of `to`, `cc` and `bcc`, checked, each once.
+pub fn recipients(email: Email) -> Result[List[String], SmtpError] {
+  var out: List[String] = []
+  var seen: Set[String] = Set.empty()
+  for list in [email.to, email.cc, email.bcc] {
+    for m in list {
+      check_address(m.address)?
+      if not seen.contains(m.address) {
+        seen.insert(m.address)
+        out.push(m.address)
+      }
+    }
+  }
+  if out.is_empty() { return Err(SmtpAddress(message: "no recipient")) }
+  if out.len() > MAX_RECIPIENTS {
+    return Err(SmtpTooLarge(message: "more than ${MAX_RECIPIENTS} recipients"))
+  }
+  Ok(out)
+}
+
+// RFC 2047 encoded words, each at most 75 characters, cut between characters.
+fn encoded_words(text: String) -> List[String] {
+  var words: List[String] = []
+  var chunk = ""
+  var size = 0
+  for c in text.chars() {
+    let n = Bytes.from_text(c).len()
+    if size + n > 39 {
+      words.push("=?UTF-8?B?" + Base64.encode(Bytes.from_text(chunk)) + "?=")
+      chunk = ""
+      size = 0
+    }
+    chunk = chunk + c
+    size += n
+  }
+  if size > 0 { words.push("=?UTF-8?B?" + Base64.encode(Bytes.from_text(chunk)) + "?=") }
+  words
+}
+
+// A header of free text: as it is when short printable ASCII, else encoded and folded.
+fn text_header(name: String, value: String) -> String {
+  if is_ascii(value) and not value.contains("=?") and name.len() + value.len() <= 74 {
+    return "${name}: ${value}\r\n"
+  }
+  let fold = if name.len() > 12 { "\r\n " } else { "" }
+  "${name}: ${fold}${encoded_words(value).join("\r\n ")}\r\n"
+}
+
+fn mailbox(m: Mailbox) -> Result[String, SmtpError] {
+  check_address(m.address)?
+  check_text("a name", text: m.name)?
+  if m.name.is_empty() { return Ok(m.address) }
+  if is_ascii(m.name) and not m.name.contains("=?") and m.name.len() <= 60 {
+    let quoted = m.name.replace("\\", "\\\\").replace("\"", "\\\"")
+    return Ok("\"${quoted}\" <${m.address}>")
+  }
+  Ok("${encoded_words(m.name).join("\r\n ")}\r\n <${m.address}>")
+}
+
+fn address_header(name: String, list: List[Mailbox]) -> Result[String, SmtpError] {
+  var parts: List[String] = []
+  for m in list {
+    parts.push(mailbox(m)?)
+  }
+  Ok("${name}: ${parts.join(",\r\n ")}\r\n")
+}
+
+fn two(n: Int) -> String = n.to_string().pad_left(2, "0")
+
+// The date of RFC 5322, in UTC.
+pub fn mail_date(at: Instant) -> String {
+  let t = at.to_datetime()
+  let day = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+  let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  let weekday = Date(year: t.year, month: t.month, day: t.day).weekday()
+  "${day[weekday - 1]}, ${two(t.day)} ${month[t.month - 1]} ${t.year} ${two(t.hour)}:${two(
+    t.minute,
+  )}:${two(t.second)} +0000"
+}
+
+// Base64 in lines of 76 characters.
+fn wrapped(data: Bytes) -> String {
+  let text = Base64.encode(data)
+  var lines: List[String] = []
+  var at = 0
+  while at < text.len() {
+    lines.push(text.slice(at, (at + 76).min(text.len())))
+    at += 76
+  }
+  lines.join("\r\n")
+}
+
+// The header lines and body of a text part. Plain ASCII with short lines goes as it is.
+fn text_part(subtype: String, text: String) -> String {
+  let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+  var plain = true
+  for line in lines {
+    if line.len() > 998 or not line.codes().all(fn(c) => c == 9 or c >= 32 and c < 127) {
+      plain = false
+      break
+    }
+  }
+  let body = lines.join("\r\n")
+  if plain {
+    return "Content-Type: text/${subtype}; charset=us-ascii\r\nContent-Transfer-Encoding: 7bit\r\n\r\n${body}"
+  }
+  "Content-Type: text/${subtype}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapped(
+    Bytes.from_text(body),
+  )}"
+}
+
+// `type/subtype`, both of the characters RFC 2045 allows.
+fn is_content_type(text: String) -> Bool {
+  let parts = text.split("/")
+  if parts.len() != 2 or text.len() > 100 { return false }
+  for part in parts {
+    if part.is_empty() { return false }
+    for c in part.codes() {
+      let letter = c >= 65 and c <= 90 or c >= 97 and c <= 122 or c >= 48 and c <= 57
+      if not letter and c != 43 and c != 45 and c != 46 and c != 95 { return false }
+    }
+  }
+  true
+}
+
+// A parameter that names a file: quoted when ASCII, else as RFC 2231 writes it, in pieces.
+fn file_parameter(name: String) -> String {
+  if is_ascii(name) and name.len() <= 60 and not name.contains("\"") and not name.contains("\\") {
+    return "filename=\"${name}\""
+  }
+  var pieces: List[String] = []
+  var piece = ""
+  for b in Bytes.from_text(name).to_list() {
+    let plain = b >= 65 and b <= 90 or b >= 97 and b <= 122 or b >= 48 and b <= 57 or b == 46 or b == 45 or b == 95
+    let next = if plain {
+      b.to_char()
+    } else {
+      "%" + "0123456789ABCDEF".slice(b / 16, b / 16 + 1) + "0123456789ABCDEF".slice(
+        b % 16,
+        b % 16 + 1,
+      )
+    }
+    if piece.len() + next.len() > 60 {
+      pieces.push(piece)
+      piece = ""
+    }
+    piece = piece + next
+  }
+  pieces.push(piece)
+  if pieces.len() == 1 { return "filename*=UTF-8''${pieces[0]}" }
+  var out: List[String] = []
+  for i in pieces.indices {
+    let charset = if i == 0 { "UTF-8''" } else { "" }
+    out.push("filename*${i}*=${charset}${pieces[i]}")
+  }
+  out.join(";\r\n ")
+}
+
+fn attachment_part(a: Attachment) -> Result[String, SmtpError] {
+  check_text("a file name", text: a.name)?
+  if a.name.is_empty() or a.name.len() > 255 or a.name.contains("/") or a.name.contains("\\") {
+    return Err(SmtpHeader(message: "`${a.name}` is not a file name"))
+  }
+  if not is_content_type(a.content_type) {
+    return Err(SmtpHeader(message: "`${a.content_type}` is not a content type"))
+  }
+  Ok(
+    "Content-Type: ${a.content_type}\r\nContent-Disposition: attachment;\r\n ${file_parameter(
+      a.name,
+    )}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapped(a.data)}",
+  )
+}
+
+fn multipart(subtype: String, boundary: String, parts: List[String]) -> String {
+  var out = "Content-Type: multipart/${subtype};\r\n boundary=\"${boundary}\"\r\n\r\n"
+  for p in parts {
+    out = out + "--${boundary}\r\n${p}\r\n"
+  }
+  out + "--${boundary}--"
+}
+
+fn reserved(name: String) -> Bool {
+  let n = name.to_lower()
+  n.starts_with("content-") or [
+    "from",
+    "to",
+    "cc",
+    "bcc",
+    "reply-to",
+    "subject",
+    "date",
+    "message-id",
+    "mime-version",
+  ].contains(
+    n,
+  )
+}
+
+fn extra_header(name: String, value: String) -> Result[String, SmtpError] {
+  if name.is_empty() or not name.codes().all(fn(c) => c > 32 and c < 127 and c != 58) {
+    return Err(SmtpHeader(message: "`${name.len()}` characters that are not a header name"))
+  }
+  if reserved(name) { return Err(SmtpHeader(message: "`${name}` is set by a field of `Email`")) }
+  check_text("the header `${name}`", text: value)?
+  if not is_ascii(value) or name.len() + value.len() > 996 {
+    return Err(SmtpHeader(message: "the header `${name}` must be short ASCII"))
+  }
+  Ok("${name}: ${value}\r\n")
+}
+
+// The message as it is sent: CRLF line ends, ASCII except in addresses outside ASCII. `unique`
+// makes the boundaries and the `Message-ID`; give it random hex digits.
+pub fn render(email: Email, at: Instant, unique: String) -> Result[Bytes, SmtpError] {
+  let _ = recipients(email)?
+  var size = email.text.or("").len() + email.html.or("").len()
+  for a in email.attachments {
+    size += a.data.len()
+  }
+  // Base64 adds a third.
+  if size > MAX_MESSAGE / 4 * 3 { return Err(SmtpTooLarge(message: "the message is too large")) }
+  check_text("the subject", text: email.subject)?
+  let _ = mailbox(email.sender)?
+  var head = address_header("From", list: [email.sender])?
+  if not email.to.is_empty() { head = head + address_header("To", list: email.to)? }
+  if not email.cc.is_empty() { head = head + address_header("Cc", list: email.cc)? }
+  if not email.reply_to.is_empty() {
+    head = head + address_header("Reply-To", list: email.reply_to)?
+  }
+  head = head + text_header("Subject", value: email.subject)
+  let domain = email.sender.address.split("@")[1]
+  head = head + "Date: ${mail_date(at)}\r\nMessage-ID: <${unique}@${domain}>\r\nMIME-Version: 1.0\r\n"
+  for (name, value) in email.headers {
+    head = head + extra_header(name, value: value)?
+  }
+
+  var texts: List[String] = []
+  match email.text {
+    Some(t) => texts.push(text_part("plain", text: t))
+    None => {}
+  }
+  match email.html {
+    Some(t) => texts.push(text_part("html", text: t))
+    None => {}
+  }
+  if texts.is_empty() { texts.push(text_part("plain", text: "")) }
+  // `=_` cannot occur in base64, and the random part not in text written before it.
+  var body = if texts.len() == 1 {
+    texts[0]
+  } else {
+    multipart("alternative", boundary: "=_alt_${unique}", parts: texts)
+  }
+  if not email.attachments.is_empty() {
+    var parts = [body]
+    for a in email.attachments {
+      parts.push(attachment_part(a)?)
+    }
+    body = multipart("mixed", boundary: "=_mix_${unique}", parts: parts)
+  }
+  Ok(Bytes.from_text(head + body + "\r\n"))
+}

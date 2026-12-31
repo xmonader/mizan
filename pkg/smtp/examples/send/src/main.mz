@@ -1,0 +1,35 @@
+// Sends one mail: `send host port from to subject text`, with `SMTP_USER` and `SMTP_PASSWORD` in
+// the environment if the server wants them. STARTTLS, or TLS from the start on port 465.
+module main
+
+import smtp.client.{SmtpConfig, SmtpNoAuth, SmtpPassword, SmtpStartTls, SmtpImplicitTls, smtp_send}
+import smtp.mime.{Email, Mailbox}
+import std.secret.{Secret}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  if args.len() != 6 {
+    sys.err.print_line("usage: send host port from to subject text")
+    sys.process.exit(2)
+  }
+  let port = Int.parse(args[1]).or(587)
+  let auth = match (sys.env.get("SMTP_USER"), sys.env.get("SMTP_PASSWORD")) {
+    (Some(user), Some(password)) => SmtpPassword(user: user, password: Secret.new(password))
+    _ => SmtpNoAuth
+  }
+  let security = if port == 465 { SmtpImplicitTls } else { SmtpStartTls }
+  let config = SmtpConfig(host: args[0], port: port, security: security, auth: auth)
+  let email = Email(
+    sender: Mailbox(address: args[2]),
+    to: [Mailbox(address: args[3])],
+    subject: args[4],
+    text: Some(args[5]),
+  )
+  match smtp_send(sys.net, clock: sys.clock, random: sys.random, config: config, email: email) {
+    Ok(reply) => sys.out.print_line("sent: ${reply}")
+    Err(e) => {
+      sys.err.print_line(e.message())
+      sys.process.exit(1)
+    }
+  }
+}

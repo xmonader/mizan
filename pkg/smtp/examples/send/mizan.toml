@@ -1,0 +1,6 @@
+[package]
+name = "send"
+version = "0.1.0"
+
+[dependencies]
+smtp = { path = "../..", allow = ["Clock", "Net", "SecureRandom"] }

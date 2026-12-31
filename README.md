@@ -594,6 +594,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [postgres](pkg/postgres) | A PostgreSQL client: protocol 3.0, SCRAM-SHA-256, the `sql.db.Database` trait and a connection pool |
 | [ratelimit](pkg/ratelimit) | Token buckets and sliding windows per key, in bounded memory, shared by the tasks of a program |
 | [redis](pkg/redis) | A Redis client: RESP2 and RESP3 over TCP or TLS |
+| [smtp](pkg/smtp) | Sending mail: SMTP with STARTTLS or TLS, AUTH PLAIN, LOGIN and XOAUTH2, and MIME messages with attachments |
 | [sqlite](pkg/sqlite) | SQLite through the system's `libsqlite3`, with the `sql.db.Database` trait, prepared statements, transactions and a connection pool |
 | [sql](pkg/sql) | The part of database access that does not depend on the database: values, rows, errors, the `Database` trait, transactions and migrations |
 | [tar](pkg/tar) | Tar archives in memory: reading ustar, pax and GNU long names, writing, `.tar.gz` through `std.compress`, and safe extraction |

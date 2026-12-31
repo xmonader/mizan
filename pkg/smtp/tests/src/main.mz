@@ -1,0 +1,285 @@
+// `mizan run pkg/smtp/tests` checks the package against a scripted server on a network in
+// memory. With arguments it is the program that `compare.py` runs against its server in Python:
+// `port security ca-file user secret`.
+module main
+
+import smtp.client.{SmtpClient, SmtpConfig, SmtpSecurity, SmtpAuth, SmtpPlaintext, SmtpStartTls, SmtpImplicitTls, SmtpNoAuth, SmtpPassword, SmtpXOauth2, smtp_send}
+import smtp.error.{SmtpError, SmtpAddress, SmtpHeader, SmtpInsecure, SmtpTlsFailed, SmtpRejected, SmtpProtocol}
+import smtp.mime.{Email, Mailbox, Attachment, render, mail_date}
+import std.fs.{Path}
+import std.net.{Net, NetError, TcpListener, TcpStream}
+import std.secret.{Secret}
+import std.tls.{TlsClientConfig}
+import std.time.{Instant}
+
+fn check(out: Out, name: String, ok: Bool) {
+  if ok { out.print_line("ok ${name}") } else { out.print_line("FAIL ${name}") }
+}
+
+fn to(address: String) -> List[Mailbox] = [Mailbox(address: address)]
+
+fn simple() -> Email = Email(
+  sender: Mailbox(address: "ada@example.com", name: "Ada"),
+  to: to("bob@example.org"),
+  subject: "Hi",
+  text: Some("one\n.two\n"),
+)
+
+fn text_of(r: Result[Bytes, SmtpError]) -> String {
+  match r {
+    Ok(b) => b.to_text_lossy()
+    Err(e) => e.message()
+  }
+}
+
+fn refused(email: Email) -> Bool = render(email, at: Instant(unix_millis: 0), unique: "u").is_err()
+
+fn messages(out: Out) {
+  check(
+    out,
+    name: "date",
+    ok: mail_date(Instant(unix_millis: 1_700_000_000_000)) == "Tue, 14 Nov 2023 22:13:20 +0000",
+  )
+  let plain = text_of(render(simple(), at: Instant(unix_millis: 0), unique: "u"))
+  check(
+    out,
+    name: "a plain message",
+    ok: plain == "From: \"Ada\" <ada@example.com>\r\nTo: bob@example.org\r\nSubject: Hi\r\nDate: Thu, 01 Jan 1970 00:00:00 +0000\r\nMessage-ID: <u@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=us-ascii\r\nContent-Transfer-Encoding: 7bit\r\n\r\none\r\n.two\r\n\r\n",
+  )
+  let wide = text_of(
+    render(
+      simple() with { subject: "Grüße " + "é".repeat(60), bcc: to("secret@example.com") },
+      at: Instant(unix_millis: 0),
+      unique: "u",
+    ),
+  )
+  check(
+    out,
+    name: "encoded words, short lines, no Bcc",
+    ok: wide.contains("Subject: =?UTF-8?B?") and wide.split("\r\n").all(fn(l) => l.len() <= 78) and not wide.contains(
+      "secret@",
+    ),
+  )
+  let evil = "x\r\nBcc: eve@example.com"
+  let tries = [
+    simple() with { subject: evil },
+    simple() with { subject: "a\nb" },
+    simple() with { sender: Mailbox(address: "ada@example.com", name: evil) },
+    simple() with { to: to("bob@example.org>\r\nRCPT TO:<eve@example.com") },
+    simple() with { to: to("bob@example.org\n") },
+    simple() with { to: [] },
+    simple() with { headers: [("X-A", evil)] },
+    simple() with { headers: [("X-A: 1\r\nBcc", "eve@example.com")] },
+    simple() with { headers: [("Bcc", "eve@example.com")] },
+    simple() with { headers: [("Content-Type", "text/html")] },
+    simple() with { attachments: [Attachment(name: "a\r\n.txt", data: Bytes.empty())] },
+    simple() with { attachments: [Attachment(name: "../a", data: Bytes.empty())] },
+    simple() with {
+      attachments: [Attachment(name: "a", data: Bytes.empty(), content_type: "a/b\r\nX: y")],
+    },
+  ]
+  var all = true
+  for i in tries.indices {
+    if not refused(tries[i]) {
+      out.print_line("accepted: ${i}")
+      all = false
+    }
+  }
+  check(out, name: "no header injection", ok: all)
+}
+
+// A server that offers `features`, refuses the recipient `no@..` and keeps what it was sent.
+fn serve(listener: TcpListener, features: List[String]) -> String {
+  var seen = ""
+  let s = match listener.accept() {
+    Ok(s) => s
+    Err(_) => return seen
+  }
+  let _ = s.write_text("220 test ESMTP\r\n")
+  var data = false
+  while true {
+    let line = match s.read_line() {
+      Ok(Some(l)) => l
+      _ => break
+    }
+    seen = seen + line + "\n"
+    if data {
+      if line == "." {
+        data = false
+        let _ = s.write_text("250 2.0.0 taken\r\n")
+      }
+    } else if line.starts_with("EHLO") {
+      var reply = "250-test\r\n"
+      for f in features {
+        reply = reply + "250-${f}\r\n"
+      }
+      let _ = s.write_text(reply + "250 OK\r\n")
+    } else if line == "DATA" {
+      data = true
+      let _ = s.write_text("354 go on\r\n")
+    } else if line == "QUIT" {
+      let _ = s.write_text("221 bye\r\n")
+      break
+    } else if line.starts_with("RCPT TO:<no@") {
+      let _ = s.write_text("550 5.1.1 no such user\r\n")
+    } else {
+      let _ = s.write_text("250 OK\r\n")
+    }
+  }
+  s.close()
+  seen
+}
+
+fn name_of(r: Result[String, SmtpError]) -> String {
+  match r {
+    Ok(_) => "sent"
+    Err(SmtpInsecure(..)) => "insecure"
+    Err(SmtpTlsFailed(..)) => "tls"
+    Err(SmtpAddress(..)) => "address"
+    Err(SmtpRejected(status: n, ..)) => "rejected ${n}"
+    Err(e) => e.message()
+  }
+}
+
+// What one `smtp_send` returns and what the server heard meanwhile.
+fn session(sys: System, features: List[String], config: SmtpConfig, email: Email) -> (String, String) {
+  let net = Net.fake()
+  let listener = match net.listen("mail.test:25") {
+    Ok(l) => l
+    Err(e) => return (e.message(), "")
+  }
+  listener.set_timeout(1.seconds)
+  scope(deadline: 30.seconds) { s =>
+    let server = s.spawn(fn() => serve(listener, features: features))
+    let result = name_of(
+      smtp_send(net, clock: sys.clock, random: sys.random, config: config, email: email),
+    )
+    listener.close()
+    (result, server.join())
+  }
+}
+
+fn protocol(sys: System) {
+  let out = sys.out
+  let plain = SmtpConfig(host: "mail.test", port: 25, security: SmtpPlaintext)
+
+  let (sent, heard) = session(sys, features: ["SIZE 100000"], config: plain, email: simple())
+  check(out, name: "sent", ok: sent == "sent")
+  check(
+    out,
+    name: "envelope and dot stuffing",
+    ok: heard.contains("MAIL FROM:<ada@example.com>\nRCPT TO:<bob@example.org>\nDATA\n") and heard.contains(
+      "\none\n..two\n\n.\nQUIT\n",
+    ),
+  )
+
+  let (no, after) = session(
+    sys,
+    features: [],
+    config: plain,
+    email: simple() with { cc: to("no@example.org") },
+  )
+  check(
+    out,
+    name: "a refused recipient: nothing is sent",
+    ok: no == "rejected 550" and after.contains("RSET") and not after.contains("DATA"),
+  )
+
+  let password = SmtpPassword(user: "ada", password: Secret.new("hunter2"))
+  let (insecure, nothing) = session(
+    sys,
+    features: ["AUTH PLAIN LOGIN"],
+    config: plain with { auth: password },
+    email: simple(),
+  )
+  check(out, name: "no password without TLS", ok: insecure == "insecure" and nothing == "")
+  let token = SmtpXOauth2(user: "ada", token: Secret.new("tok3n"))
+  let (no_token, silent) = session(
+    sys,
+    features: ["AUTH XOAUTH2"],
+    config: plain with { auth: token },
+    email: simple(),
+  )
+  check(out, name: "no token without TLS", ok: no_token == "insecure" and silent == "")
+
+  // STARTTLS is the default: a server without it gets no password and no message.
+  let strict = SmtpConfig(host: "mail.test", port: 25, auth: password)
+  let (tls, before) = session(sys, features: ["AUTH PLAIN"], config: strict, email: simple())
+  check(
+    out,
+    name: "no STARTTLS, nothing sent",
+    ok: tls == "tls" and before.starts_with("EHLO localhost\n") and not before.contains("AUTH") and not before.contains(
+      "MAIL",
+    ),
+  )
+  check(
+    out,
+    name: "the configuration does not show the password",
+    ok: not "${strict}".contains("hunter2"),
+  )
+
+  let (wide, _) = session(
+    sys,
+    features: [],
+    config: plain,
+    email: simple() with { to: to("bøb@example.org") },
+  )
+  check(out, name: "SMTPUTF8 is needed for such an address", ok: wide == "address")
+}
+
+fn tool(sys: System, args: List[String]) -> Result[String, SmtpError] {
+  let ca = sys.fs.read_text(Path.from(args[2])).or("")
+  let secret = Secret.new(args[4])
+  let auth = if args[3] == "-" {
+    SmtpNoAuth
+  } else if args[3].starts_with("oauth:") {
+    SmtpXOauth2(user: args[3].slice(6, args[3].len()), token: secret)
+  } else {
+    SmtpPassword(user: args[3], password: secret)
+  }
+  let security = if args[1] == "starttls" {
+    SmtpStartTls
+  } else if args[1] == "tls" {
+    SmtpImplicitTls
+  } else {
+    SmtpPlaintext
+  }
+  let config = SmtpConfig(
+    host: "localhost",
+    port: Int.parse(args[0]).or(0),
+    security: security,
+    auth: auth,
+    tls: Some(TlsClientConfig.trusting(ca)),
+  )
+  let email = Email(
+    sender: Mailbox(address: "ada@example.com", name: "Ada Lovelace, \"the first\""),
+    to: [Mailbox(address: "bob@example.org", name: "Bøb Ünicode 🦀 with a rather long name indeed")],
+    cc: [Mailbox(address: "carol@example.org")],
+    bcc: [Mailbox(address: "dave@example.org")],
+    subject: "Grüße: =?not an encoded word?= and " + "long ".repeat(30),
+    text: Some(".starts with a dot\nhello wörld\n.\nend"),
+    html: Some("<p>hello <b>wörld</b></p>"),
+    attachments: [
+      Attachment(
+        name: "données très longues with spaces and \"quotes\".bin",
+        data: Bytes.from_text("\u{0}\r\n.\r\nbinary".repeat(1000)),
+      ),
+      Attachment(name: "plain.txt", data: Bytes.from_text("hi"), content_type: "text/plain"),
+    ],
+    headers: [("X-Test", "yes")],
+  )
+  smtp_send(sys.net, clock: sys.clock, random: sys.random, config: config, email: email)
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  if args.is_empty() {
+    messages(sys.out)
+    protocol(sys)
+  } else {
+    match tool(sys, args: args) {
+      Ok(reply) => sys.out.print_line("sent: ${reply}")
+      Err(e) => sys.out.print_line("error: ${e.message()}")
+    }
+  }
+}
