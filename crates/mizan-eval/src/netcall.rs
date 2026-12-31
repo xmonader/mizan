@@ -344,7 +344,7 @@ impl<'a> Interp<'a> {
             }
             (Obj::Proc(c), "proc_id") => Value::Int(c.borrow().id()),
             (Obj::Proc(c), "proc_signal") => {
-                c.borrow().signal(int(a0));
+                c.borrow_mut().signal(int(a0));
                 Value::Unit
             }
             (Obj::Proc(c), "proc_finish") => {

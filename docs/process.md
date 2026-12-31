@@ -82,5 +82,12 @@ it ends; with `echo` it first copies its input. A program that is not listed doe
 ## Targets
 
 Interpreter, C and LLVM on Linux and macOS. A native Windows or WebAssembly program that uses
-`sys.process` does not build. On Windows `mizan run` has `process.run` and `Process.fake`;
-starting a `Command` of a real program there fails when it is run.
+`sys.process` does not build.
+
+`mizan run` has `Command` on Windows too. The program is found and its arguments are quoted as
+Rust's standard library does: no `cmd.exe` comes between, and a batch file (`.bat`, `.cmd`) given
+an argument that `cmd.exe` would read as something else is refused. Windows has no signals:
+`signal(2)`, `signal(9)` and `signal(15)` end the program and it reports `Signaled` with that
+number, other numbers do nothing, and a Ctrl-C at the console reaches every program there. What a
+grouped program has started is ended with it by a job object; a program it starts in the instant
+before it is put in the job escapes that.

@@ -62,8 +62,13 @@ pub struct FakeProgram {
 /// A started program. Dropping it kills the program, unless it was waited for, and waits.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub struct Proc {
-    #[cfg(unix)]
     child: Option<std::process::Child>,
+    /// What ends a grouped program together with what it has started.
+    #[cfg(not(unix))]
+    job: Option<sys::Job>,
+    /// The signal this program was ended with here: Windows has none to report.
+    #[cfg(not(unix))]
+    killed: Option<i64>,
     pid: i64,
     group: bool,
     /// The exit status, or minus the signal, once it has been waited for.
@@ -345,15 +350,21 @@ mod sys {
     }
 }
 
-/// Elsewhere only the programs of a `Process.fake` run, and they need nothing of the system: a
-/// pipe is a buffer in memory, and a program says its part when its pipes are read.
+/// Outside Unix a pipe is something this program can read and write without waiting: for a
+/// program of a `Process.fake` a buffer in memory, where it says its part when its pipes are
+/// read; for a real one a channel that a thread fills or empties, since a pipe of Windows cannot
+/// be asked whether a call would wait.
 #[cfg(any(not(unix), test))]
 #[cfg_attr(unix, allow(dead_code))]
 mod memory {
     use std::collections::VecDeque;
     use std::fs::File;
     use std::io::{self, Read, Write};
+    use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError};
     use std::sync::{Arc, Mutex, PoisonError};
+
+    /// The blocks a channel holds before the writer waits.
+    pub const BLOCKS: usize = 16;
 
     /// What was written to the input of a program and not yet read by it.
     #[derive(Default)]
@@ -406,6 +417,10 @@ mod memory {
         FromInput(Arc<Mutex<Input>>),
         /// The output (0) or error output (1) of a program.
         Output(Arc<Mutex<Program>>, usize),
+        /// The output of a real program, as its thread reads it, and what is left of a block.
+        FromChild(Receiver<Vec<u8>>, VecDeque<u8>),
+        /// The input of a real program; its thread writes it, and dropping this closes it.
+        ToChild(SyncSender<Vec<u8>>),
     }
 
     pub fn file(end: &mut End) -> Option<&mut File> {
@@ -440,7 +455,17 @@ mod memory {
         fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
             match self {
                 End::File(f) => f.read(to),
-                End::ToInput(_) => Err(io::ErrorKind::Unsupported.into()),
+                End::ToInput(_) | End::ToChild(_) => Err(io::ErrorKind::Unsupported.into()),
+                End::FromChild(blocks, left) => {
+                    if left.is_empty() {
+                        match blocks.try_recv() {
+                            Ok(b) => left.extend(b),
+                            Err(TryRecvError::Empty) => return Err(io::ErrorKind::WouldBlock.into()),
+                            Err(TryRecvError::Disconnected) => {}
+                        }
+                    }
+                    left.read(to)
+                }
                 End::FromInput(i) => {
                     let mut i = i.lock().unwrap_or_else(PoisonError::into_inner);
                     let closed = i.closed;
@@ -463,6 +488,14 @@ mod memory {
                 End::ToInput(i) => {
                     i.lock().unwrap_or_else(PoisonError::into_inner).bytes.extend(data);
                     Ok(data.len())
+                }
+                End::ToChild(blocks) => {
+                    let n = data.len().min(1 << 16);
+                    match blocks.try_send(data[..n].to_vec()) {
+                        Ok(()) => Ok(n),
+                        Err(TrySendError::Full(_)) => Err(io::ErrorKind::WouldBlock.into()),
+                        Err(TrySendError::Disconnected(_)) => Err(io::ErrorKind::BrokenPipe.into()),
+                    }
                 }
                 _ => Err(io::ErrorKind::Unsupported.into()),
             }
@@ -531,33 +564,255 @@ mod memory {
 
 #[cfg(not(unix))]
 mod sys {
-    use super::*;
+    use super::memory::BLOCKS;
     pub use super::memory::{file, End};
+    use super::*;
+    use std::collections::VecDeque;
+    use std::io::{Read, Write};
+    use std::os::windows::io::{AsHandle, AsRawHandle, RawHandle};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc::{sync_channel, SyncSender};
 
-    fn unsupported() -> io::Error {
-        io::Error::new(io::ErrorKind::Unsupported, "`Command` needs a Unix system")
+    /// A job object: the processes in it are ended together, and when its last handle closes.
+    pub struct Job(RawHandle);
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Limits {
+        process_time: i64,
+        job_time: i64,
+        flags: u32,
+        min_set: usize,
+        max_set: usize,
+        active: u32,
+        affinity: usize,
+        priority: u32,
+        scheduling: u32,
+        io: [u64; 6],
+        memory: [usize; 4],
     }
 
-    pub fn start(_: &Spec, _: Option<End>) -> io::Result<Proc> {
-        Err(unsupported())
+    extern "system" {
+        fn CreateJobObjectW(attributes: *const u8, name: *const u16) -> RawHandle;
+        fn SetInformationJobObject(job: RawHandle, class: i32, data: *const Limits, len: u32) -> i32;
+        fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        fn TerminateJobObject(job: RawHandle, code: u32) -> i32;
+        fn CloseHandle(handle: RawHandle) -> i32;
+    }
+
+    impl Job {
+        fn of(child: &std::process::Child) -> io::Result<Job> {
+            const EXTENDED: i32 = 9;
+            const KILL_ON_CLOSE: u32 = 0x2000;
+            // SAFETY: the handle of the job is ours until it is dropped, `limits` is the
+            // structure of the class named, and the child's handle lives as long as `child`.
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if h.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let job = Job(h);
+                let limits = Limits { flags: KILL_ON_CLOSE, ..Limits::default() };
+                if SetInformationJobObject(h, EXTENDED, &limits, std::mem::size_of::<Limits>() as u32) == 0
+                    || AssignProcessToJobObject(h, child.as_raw_handle()) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+        fn end(&self) {
+            // SAFETY: the handle is open until `drop`.
+            unsafe { TerminateJobObject(self.0, 1) };
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Give what `from` says, to its end, to `to`.
+    fn pump(mut from: impl Read + Send + 'static, to: SyncSender<Vec<u8>>) {
+        std::thread::spawn(move || {
+            let mut block = vec![0u8; 1 << 16];
+            loop {
+                match from.read(&mut block) {
+                    Ok(0) => break,
+                    Ok(n) if to.send(block[..n].to_vec()).is_ok() => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    _ => break,
+                }
+            }
+        });
+    }
+
+    fn reader(from: impl Read + Send + 'static) -> End {
+        let (to, blocks) = sync_channel(BLOCKS);
+        pump(from, to);
+        End::FromChild(blocks, VecDeque::new())
+    }
+
+    /// Start the program. Rust's standard library finds it on the `PATH`, quotes its arguments,
+    /// and refuses a batch file with arguments that `cmd.exe` would not read as written.
+    pub fn start(spec: &Spec, from: Option<End>) -> io::Result<Proc> {
+        if spec.program.is_empty() {
+            return Err(io::Error::other("No such file or directory (os error 2)"));
+        }
+        let mut c = Command::new(&spec.program);
+        c.args(&spec.args);
+        if !spec.dir.is_empty() {
+            c.current_dir(&spec.dir);
+        }
+        if spec.clear {
+            c.env_clear();
+        }
+        for name in &spec.unset {
+            c.env_remove(name);
+        }
+        for (name, value) in &spec.set {
+            if name.is_empty() || name.contains('=') {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "an environment variable's name is empty or holds `=`"));
+            }
+            c.env(name, value);
+        }
+        c.stdin(match (&from, spec.stdin) {
+            (Some(_), _) | (None, 2 | 4) => Stdio::piped(),
+            (None, 1) => Stdio::inherit(),
+            _ => Stdio::null(),
+        });
+        // Where the errors are merged into the output, both go into one channel.
+        let merged = spec.stderr == 3;
+        let stdio = |how: i64| match how {
+            1 => Stdio::inherit(),
+            2 => Stdio::piped(),
+            _ => Stdio::null(),
+        };
+        c.stdout(stdio(spec.stdout));
+        c.stderr(match (merged, spec.stdout) {
+            (true, 1) => Stdio::from(io::stdout().as_handle().try_clone_to_owned()?),
+            (true, _) => stdio(spec.stdout),
+            _ => stdio(spec.stderr),
+        });
+        // the words of Unix on every system, as `process.run` has them
+        let mut child = c.spawn().map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => io::Error::other("No such file or directory (os error 2)"),
+            _ => e,
+        })?;
+        let job = match spec.group {
+            true => match Job::of(&child) {
+                Ok(job) => Some(job),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+            },
+            false => None,
+        };
+        let mut pipes: [Option<End>; 3] = [None, None, None];
+        if let Some(mut input) = child.stdin.take() {
+            if let Some(mut f) = from {
+                std::thread::spawn(move || {
+                    let mut block = vec![0u8; 1 << 16];
+                    loop {
+                        match f.read(&mut block) {
+                            Ok(0) => break,
+                            Ok(n) if input.write_all(&block[..n]).is_ok() => {}
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(1)),
+                            _ => break,
+                        }
+                    }
+                });
+            } else if spec.stdin == 4 {
+                let data = spec.data.clone();
+                std::thread::spawn(move || {
+                    let _ = input.write_all(&data);
+                });
+            } else {
+                let (to, blocks) = sync_channel::<Vec<u8>>(BLOCKS);
+                std::thread::spawn(move || {
+                    for block in blocks {
+                        if input.write_all(&block).is_err() {
+                            break;
+                        }
+                    }
+                });
+                pipes[0] = Some(End::ToChild(to));
+            }
+        }
+        if merged && spec.stdout == 2 {
+            let (to, blocks) = sync_channel(BLOCKS);
+            if let Some(out) = child.stdout.take() {
+                pump(out, to.clone());
+            }
+            if let Some(errors) = child.stderr.take() {
+                pump(errors, to);
+            }
+            pipes[1] = Some(End::FromChild(blocks, VecDeque::new()));
+        } else {
+            pipes[1] = child.stdout.take().map(reader);
+            pipes[2] = child.stderr.take().map(reader);
+        }
+        let pid = i64::from(child.id());
+        Ok(Proc { child: Some(child), job, killed: None, pid, group: spec.group, status: None, ended: None, pipes })
     }
 
     pub fn fake(program: &FakeProgram, spec: &Spec, from: Option<End>) -> io::Result<Proc> {
         let says = [program.stdout.clone().into_bytes(), program.stderr.clone().into_bytes()];
         let data = Some(spec.data.clone());
         let pipes = super::memory::pipes(says, program.echo, data, from, spec.stdin, spec.stdout, spec.stderr);
-        Ok(Proc { pid: 0, group: false, status: Some(program.status), ended: None, pipes })
+        Ok(Proc { child: None, job: None, killed: None, pid: 0, group: false, status: Some(program.status), ended: None, pipes })
     }
 
     impl Proc {
-        pub fn signal(&self, _: i64) {}
+        /// Windows has no signals: an interrupt (2), a kill (9) and a request to end (15) end
+        /// the program, and what it has started when it has a group; others do nothing.
+        pub fn signal(&mut self, n: i64) {
+            if !matches!(n, 2 | 9 | 15) || self.status.is_some() {
+                return;
+            }
+            let Some(child) = &mut self.child else { return };
+            // One that has already ended keeps its own status.
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            self.killed = Some(n);
+            match &self.job {
+                Some(job) => job.end(),
+                None => {
+                    let _ = child.kill();
+                }
+            }
+        }
+        fn ended_with(&mut self, status: std::process::ExitStatus) -> i64 {
+            let n = self.killed.map_or_else(|| i64::from(status.code().unwrap_or(-9)), |signal| -signal);
+            self.status = Some(n);
+            n
+        }
         pub fn try_wait(&mut self) -> Option<i64> {
+            if self.status.is_none() {
+                if let Some(Ok(Some(status))) = self.child.as_mut().map(std::process::Child::try_wait) {
+                    self.ended_with(status);
+                }
+            }
             self.status
         }
+        /// There is nothing to wait on: the caller asks again every millisecond (iowait.rs).
         pub fn watch(&mut self) -> io::Result<iowait::Fd> {
-            Err(unsupported())
+            Ok(0)
         }
-        pub fn finish(&mut self) {}
+        /// Kill the program, unless it has ended and was waited for, and wait.
+        pub fn finish(&mut self) {
+            if self.try_wait().is_none() {
+                self.signal(9);
+                if let Some(Ok(status)) = self.child.as_mut().map(std::process::Child::wait) {
+                    self.ended_with(status);
+                }
+            }
+        }
     }
 }
 
