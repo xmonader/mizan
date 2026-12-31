@@ -1353,7 +1353,8 @@ static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
 /* ----- standard input (`sys.stdin`) ----- */
 /* What has been read from descriptor 0 and not taken yet: `p[at..n]`. One for the process.
  * `seen` is how far a newline has been looked for. */
-static struct { pthread_mutex_t mu; unsigned char *p; size_t at, seen, n, cap; } mz_in = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0, 0, 0};
+typedef struct { pthread_mutex_t mu; unsigned char *p; size_t at, seen, n, cap; } MzInput;
+static MzInput mz_in = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0, 0, 0};
 
 /* `In.take(line)`: the next line with its newline, or all that is left, as `Bytes`; empty at the
  * end of the input. The reading and the taking are under one lock, and the task parks with what

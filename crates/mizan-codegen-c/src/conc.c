@@ -751,7 +751,8 @@ static void mz_io_poll(int64_t until) {
 }
 #else
 static struct pollfd *mz_pfd;
-static struct { int id; uint64_t gen; } *mz_pwho;
+typedef struct { int id; uint64_t gen; } MzWho;
+static MzWho *mz_pwho;
 static int mz_pcap;
 /* `poll`'s list: the wake-up pipe (parallel schedule), then one entry per waiting task. */
 static int mz_io_gather(void) {
