@@ -2,22 +2,52 @@
 //! `mizan build` accepts must behave exactly like `mizan run` (same stdout, same stderr, same
 //! exit status), as a development build and as a `--release` build. Programs the backend rejects must be rejected with an `M1000`-range
 //! diagnostic, never miscompiled. Skipped (with a note) when no C compiler is installed.
+//! On Windows the release build is made of every fifth program only, to keep the CI job short.
 #[path = "support/tmp.rs"]
 mod tmp;
 
 #[path = "support/only.rs"]
 mod only;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The longest a command may take: a program that hangs is one failure in the list, not a
+/// suite that never ends.
+const LIMIT: Duration = Duration::from_secs(300);
+
 fn out(c: &mut Command) -> (i32, String, String) {
-    let o = c.output().expect("run command");
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run command");
+    let text = |mut from: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = from.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let stdout = text(Box::new(child.stdout.take().expect("piped")));
+    let stderr = text(Box::new(child.stderr.take().expect("piped")));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().expect("wait") {
+            break s;
+        }
+        if start.elapsed() > LIMIT {
+            // A program that it started may still hold its pipes, so they are not waited for.
+            let _ = child.kill();
+            let _ = child.wait();
+            return (-1, String::new(), format!("still running after {LIMIT:?}\n"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (stdout, stderr) = (stdout.join().expect("read"), stderr.join().expect("read"));
+    (status.code().unwrap_or(-1), stdout, stderr)
 }
 
 enum Outcome {
@@ -27,7 +57,7 @@ enum Outcome {
     Fail(String),
 }
 
-fn check(path: &Path, tmp: &Path) -> Outcome {
+fn check(path: &Path, tmp: &Path, release: bool) -> Outcome {
     let src = std::fs::read_to_string(path).unwrap();
     if !only::runs_here(&src) {
         return Outcome::NotRun;
@@ -54,8 +84,11 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
     let interp = out(Command::new(mizan).arg("run").arg(file).args(&args).current_dir(dir));
     // Warnings are reported when the program is checked: by `mizan run` and by `mizan build`, not by the executable.
     let interp = (interp.0, interp.1, strip_warnings(&interp.2));
-    for mode in [None, Some("--release")] {
-        let exe = tmp.join(format!("{}{}", path.file_stem().unwrap().to_str().unwrap(), mode.unwrap_or("")));
+    let modes: &[Option<&str>] = if release { &[None, Some("--release")] } else { &[None] };
+    for &mode in modes {
+        // the folder tells apart two programs of one name, which may be built at once
+        let folder = dir.file_name().unwrap().to_str().unwrap();
+        let exe = tmp.join(format!("{folder}-{}{}{}", path.file_stem().unwrap().to_str().unwrap(), mode.unwrap_or(""), std::env::consts::EXE_SUFFIX));
         let (code, _, err) = out(Command::new(mizan).arg("build").arg(file).args(mode).arg("-o").arg(&exe).current_dir(dir));
         let mode = mode.unwrap_or("development build");
         if code != 0 {
@@ -81,10 +114,6 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
 
 #[test]
 fn native_matches_interpreter() {
-    if cfg!(windows) {
-        eprintln!("note: skipping the native differential test on Windows; `windows_native_builds` covers it (docs/platforms.md)");
-        return;
-    }
     let cc = std::env::var("CC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cc".into());
     if Command::new(&cc).arg("--version").output().is_err() {
         eprintln!("note: skipping the native differential test: no C compiler `{cc}`");
@@ -102,9 +131,11 @@ fn native_matches_interpreter() {
         files.extend(fs);
     }
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    let chunks: Vec<Vec<PathBuf>> = (0..workers).map(|w| files.iter().skip(w).step_by(workers).cloned().collect()).collect();
+    let numbered: Vec<(usize, PathBuf)> = files.into_iter().enumerate().collect();
+    let chunks: Vec<Vec<(usize, PathBuf)>> = (0..workers).map(|w| numbered.iter().skip(w).step_by(workers).cloned().collect()).collect();
     let mut results: Vec<(PathBuf, Outcome)> = std::thread::scope(|s| {
-        let hs: Vec<_> = chunks.iter().map(|c| s.spawn(|| c.iter().map(|p| (p.clone(), check(p, &tmp))).collect::<Vec<_>>())).collect();
+        let tmp = &tmp;
+        let hs: Vec<_> = chunks.iter().map(|c| s.spawn(move || c.iter().map(|(i, p)| (p.clone(), check(p, tmp, cfg!(unix) || i % 5 == 0))).collect::<Vec<_>>())).collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
     results.sort_by(|a, b| a.0.cmp(&b.0));
@@ -152,60 +183,17 @@ fn strip_warnings(stderr: &str) -> String {
     out
 }
 
-/// On Windows the C backend has tasks, networking and OS capabilities but no Unix sockets
-/// (docs/platforms.md): a program without them builds and behaves as under `mizan run`, one that
-/// needs them is refused with one diagnostic when it is built.
+/// What a Windows executable cannot do is refused with one diagnostic when it is built
+/// (docs/platforms.md).
 #[test]
-fn windows_native_builds() {
-    if !cfg!(windows) || Command::new("cc").arg("--version").output().is_err() {
-        eprintln!("note: skipping the Windows native test: not Windows, or no C compiler `cc`");
+fn windows_refuses_unix_sockets() {
+    if !cfg!(windows) {
         return;
     }
     let tmp = tmp::dir("native-windows");
-    let programs = [
-        "tests/conformance/01_hello.mz",
-        "tests/conformance/02_bindings.mz",
-        "examples/invoice.mz",
-        "tests/conformance/123_par_map_panic.mz",
-        "tests/conformance/187_resource_tasks.mz",
-        "crates/mizan-codegen-c/tests/programs/concurrency.mz",
-        "crates/mizan-codegen-c/tests/programs/enum_values.mz",
-        "tests/stdlib/100_net_tcp_tasks.mz",
-        "tests/stdlib/91_tls_loopback.mz",
-        "tests/stdlib/92_https_loopback.mz",
-        "tests/stdlib/503_tasks_sleep_yield.mz",
-        "tests/stdlib/395_file_fake.mz",
-        "tests/stdlib/511_own_temp_dir.mz",
-        "tests/stdlib/502_signals_fake.mz",
-        "tests/stdlib/551_process_fake.mz",
-        "tests/stdlib/40_fs_fake.mz",
-        "tests/stdlib/41_fs_under_fake.mz",
-        "tests/stdlib/113_os_tasks.mz",
-        "tests/stdlib/338_fs_fake_utf8.mz",
-        "tests/stdlib/563_file_lines.mz",
-        "tests/stdlib/368_glob_walk_fake.mz",
-        "tests/stdlib/107_os_under_dotdot_panic.mz",
-        "tests/stdlib/393_timezone_load.mz",
-        "tests/stdlib/561_watch.mz",
-    ];
-    // All of them run before the test fails: a run on Windows is far away for most who work on this.
-    let mut failed = Vec::new();
-    for name in programs {
-        match check(&root().join(name), &tmp) {
-            Outcome::Match => {}
-            Outcome::Fail(m) => failed.push(format!("{name}: {m}")),
-            Outcome::Unsupported(c) => failed.push(format!("{name}: rejected ({c})")),
-            Outcome::NotRun => failed.push(format!("{name}: not run")),
-        }
-    }
-    assert!(failed.is_empty(), "{} program(s) failed:\n{}", failed.len(), failed.join("\n"));
-    let refused = [
-        ("unix", "module unix\n\nimport std.path.{Path}\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${sys.net.listen_unix(Path.from(\"s.sock\")).is_ok()}\")\n}\n"),
-    ];
-    for (name, src) in refused {
-        let file = tmp.join(format!("{name}.mz"));
-        std::fs::write(&file, src).unwrap();
-        let (code, _, err) = out(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(&file).arg("-o").arg(tmp.join(name)));
-        assert_eq!((code, err.matches("error[M1004]").count()), (1, 1), "{name}: {err}");
-    }
+    let src = "module unix\n\nimport std.path.{Path}\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${sys.net.listen_unix(Path.from(\"s.sock\")).is_ok()}\")\n}\n";
+    let file = tmp.join("unix.mz");
+    std::fs::write(&file, src).unwrap();
+    let (code, _, err) = out(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(&file).arg("-o").arg(tmp.join("unix.exe")));
+    assert_eq!((code, err.matches("error[M1004]").count()), (1, 1), "{err}");
 }
