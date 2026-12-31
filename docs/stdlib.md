@@ -1313,7 +1313,10 @@ the end of a record or variant, each with a default or an `Option`, and variants
 different format.
 
 Reading data from outside is safe: a length is never believed beyond the bytes that are there,
-records and variants nest 500 deep at most, and every failure is an `Err` with the place. What is
+records and variants nest 500 deep at most, and every failure is an `Err` with the place. Writing
+keeps to the same limit: `to_binary` of a value nested more than 500 deep panics, so nothing is
+saved that cannot be loaded (a hand-written `impl` gets this by writing its fields into
+`out.nested()`). What is
 decoded takes memory in proportion to the input, so limit the size of what you accept.
 
 Compared with `@derive(Json)`, on 10,000 records of six fields in a native build: 460 KB against

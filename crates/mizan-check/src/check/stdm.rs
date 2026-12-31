@@ -42,7 +42,7 @@ impl<'a> Ck<'a> {
         let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
         match (rt, name) {
             // `message.core_panic()`: how the built-ins written in Mizan stop with their message.
-            (Str, "core_panic") if Some(e.span.file) == self.core_file => pure(vec![], Never, "core_panic"),
+            (Str, "core_panic") if [self.core_file, self.binary_file].contains(&Some(e.span.file)) => pure(vec![], Never, "core_panic"),
             // Primitives behind std.crypto; only that module can name them.
             (Named(s, _), _) if s == "Bytes" && Some(e.span.file) == self.crypto_file && matches!(name, "sha1" | "sha256" | "sha512" | "crc32" | "ct_eq" | "sigverify" | "run") => {
                 let res = format!("crypto_{name}");

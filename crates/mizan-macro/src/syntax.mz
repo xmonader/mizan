@@ -444,7 +444,7 @@ fn __derive_binary(d: Decl) -> Code {
     let args = __ctor_args(d.fields, prefix: "f_")
     write = quote {
       $lines
-      var block = DeriveBinaryWriter.new()
+      var block = out.nested()
       $fields
       out.bytes(block.data)
     }
@@ -473,7 +473,7 @@ fn __derive_binary(d: Decl) -> Code {
       let pattern = if v.fields.len() == 0 { vn } else { quote { $vn($pats) } }
       writes.push(quote { $pattern => {
         out.uint($index)
-        var block = DeriveBinaryWriter.new()
+        var block = out.nested()
         $fields
         out.bytes(block.data)
       } })

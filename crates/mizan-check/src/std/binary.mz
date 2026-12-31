@@ -26,7 +26,8 @@
 // format.
 //
 // Data from outside is safe to read: no length is believed beyond the bytes that are there,
-// records and variants nest 500 deep at most, and every failure is an `Err`.
+// records and variants nest 500 deep at most, and every failure is an `Err`. Writing a value
+// nested deeper than that panics: it could not be read back.
 module std.binary
 
 // What is wrong, and at which byte.
@@ -37,6 +38,8 @@ pub record BinaryError {
 
 pub record BinaryWriter {
   data: Bytes
+  // How many records and variants this is inside.
+  depth: Int
 }
 
 pub record BinaryReader {
@@ -75,7 +78,15 @@ pub trait BinaryData {
 }
 
 impl BinaryWriter {
-  pub fn new() -> BinaryWriter = BinaryWriter(data: Bytes.empty())
+  pub fn new() -> BinaryWriter = BinaryWriter(data: Bytes.empty(), depth: 0)
+
+  // A writer for the fields of a record or variant inside this one, to be appended with
+  // `bytes`. It panics past the depth that is read, 500, so that nothing is saved which
+  // cannot be loaded.
+  pub fn nested(self) -> BinaryWriter {
+    if self.depth >= 500 { "std.binary: a value nested more than 500 deep cannot be written".core_panic() }
+    BinaryWriter(data: Bytes.empty(), depth: self.depth + 1)
+  }
 
   pub fn byte(inout self, b: Int) -> Unit {
     self.data.push(b)

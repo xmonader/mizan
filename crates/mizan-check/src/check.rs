@@ -143,6 +143,8 @@ pub(crate) struct Ck<'a> {
     process_file: Option<u16>,
     /// The source file of the built-ins written in Mizan.
     core_file: Option<u16>,
+    /// `std.binary`, which stops with a message as the core does.
+    binary_file: Option<u16>,
     /// The files of `@trusted` modules, the only ones that may copy from a raw pointer.
     trusted_files: HashSet<u16>,
     ann: Annotations,
@@ -245,6 +247,11 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
             .and_then(|m| m.items.first())
             .map(|it| it.span.file),
         trusted_files: modules.iter().filter(|m| m.trusted).flat_map(|m| m.items.iter().map(|it| it.span.file)).collect(),
+        binary_file: modules
+            .iter()
+            .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "binary"]))
+            .and_then(|m| m.items.first())
+            .map(|it| it.span.file),
         core_file: modules
             .iter()
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["prelude", "core"]))
@@ -3852,7 +3859,7 @@ impl<'a> Ck<'a> {
         use Ty::*;
         // `builtins.txt` lists every method; the primitives of the library's own modules are
         // not part of it.
-        let internal = [self.core_file, self.crypto_file, self.file_file, self.process_file].contains(&Some(e.span.file));
+        let internal = [self.core_file, self.binary_file, self.crypto_file, self.file_file, self.process_file].contains(&Some(e.span.file));
         if !internal && !crate::builtins::has_method(rt, name) {
             return None;
         }

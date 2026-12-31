@@ -1,0 +1,40 @@
+// The same limit as in 565, met by a record: one past it is neither read nor written.
+// expect-output: read 501: nested more than 500 deep
+// expect-panic: a value nested more than 500 deep cannot be written
+import std.binary.{BinaryData, BinaryError, BinaryReader, BinaryWriter}
+
+// A record and a variant to each step, so that both count.
+@derive(Binary, Eq)
+record Node {
+  next: Next
+}
+
+@derive(Binary, Eq)
+enum Next {
+  End
+  More(node: List[Node])
+}
+
+// `values` records and variants, an even number.
+fn node(values: Int) -> Node {
+  var n = Node(next: End)
+  for i in 1..<values / 2 {
+    n = Node(next: More(node: [n]))
+  }
+  n
+}
+
+fn main(sys: System) -> Unit {
+  // `More` around 500 is 501: the variant's number, the length, a list of one.
+  var block = BinaryWriter.new()
+  block.uint(1)
+  block.data.append(node(500).to_binary())
+  var deeper = BinaryWriter.new()
+  deeper.uint(1)
+  deeper.bytes(block.data)
+  match Next.from_binary(deeper.data) {
+    Ok(_) => sys.out.print_line("read 501: read")
+    Err(e) => sys.out.print_line("read 501: ${e.message}")
+  }
+  let _ = node(502).to_binary()
+}

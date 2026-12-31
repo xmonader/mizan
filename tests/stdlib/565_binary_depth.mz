@@ -1,0 +1,56 @@
+// 500 records and variants inside one another are written and read; one more is neither.
+// expect-output: 500: true
+// expect-output: 501: nested more than 500 deep
+// expect-panic: a value nested more than 500 deep cannot be written
+import std.binary.{BinaryData, BinaryError, BinaryReader, BinaryWriter}
+
+@derive(Binary, Eq)
+enum Chain {
+  Stop
+  Link(next: Chain)
+}
+
+// A record and a variant to each step, so that both count.
+@derive(Binary, Eq)
+record Node {
+  next: Next
+}
+
+@derive(Binary, Eq)
+enum Next {
+  End
+  More(node: List[Node])
+}
+
+fn chain(values: Int) -> Chain {
+  var c = Chain.Stop
+  for i in 1..<values {
+    c = Link(next: c)
+  }
+  c
+}
+
+// `values` records and variants, an even number.
+fn node(values: Int) -> Node {
+  var n = Node(next: End)
+  for i in 1..<values / 2 {
+    n = Node(next: More(node: [n]))
+  }
+  n
+}
+
+fn main(sys: System) -> Unit {
+  let c = chain(500)
+  let n = node(500)
+  let same = Chain.from_binary(c.to_binary()) == Ok(c) and Node.from_binary(n.to_binary()) == Ok(n)
+  sys.out.print_line("500: ${same}")
+  // One deeper, made by hand: the variant's number, the length, what is inside.
+  var deeper = BinaryWriter.new()
+  deeper.uint(1)
+  deeper.bytes(c.to_binary())
+  match Chain.from_binary(deeper.data) {
+    Ok(_) => sys.out.print_line("501: read")
+    Err(e) => sys.out.print_line("501: ${e.message}")
+  }
+  let _ = chain(501).to_binary()
+}
