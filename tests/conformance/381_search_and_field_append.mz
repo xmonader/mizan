@@ -13,9 +13,20 @@ fn main(sys: System) -> Unit {
   let out = sys.out
   let a = "a".repeat(200)
   let hay = a + "b" + a + "abaabaab".repeat(30) + a
-  let needles = [a + "b", "b" + a, a + "a", a + "c", "abaabaab".repeat(5), "abaabaab".repeat(5) + "a".repeat(10), "ab".repeat(20), "b" + "a".repeat(40) + "b"]
+  let needles = [
+    a + "b",
+    "b" + a,
+    a + "a",
+    a + "c",
+    "abaabaab".repeat(5),
+    "abaabaab".repeat(5) + "a".repeat(10),
+    "ab".repeat(20),
+    "b" + "a".repeat(40) + "b",
+  ]
   for n in needles {
-    out.print_line("${hay.contains(n)} ${hay.index_of(n)} ${hay.split(n).len()} ${hay.replace(n, "-").len()}")
+    out.print_line(
+      "${hay.contains(n)} ${hay.index_of(n)} ${hay.split(n).len()} ${hay.replace(n, "-").len()}",
+    )
   }
   var d = Doc(text: "x", inner: Note(body: ""))
   let before = d
