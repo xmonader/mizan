@@ -1,0 +1,8 @@
+// The network works without importing std.net, its errors included, on every backend.
+// expect-output: Err(NetBadAddress(addr: "nowhere")) Err(NetDenied(target: "127.0.0.1:1 (this Net allows host example.org)"))
+// expect-output: Err(TlsNet(error: NetDenied(target: "127.0.0.1:1 (this Net allows host example.org)")))
+fn main(sys: System) -> Unit {
+  let narrow = sys.net.only("example.org")
+  sys.out.print_line("${sys.net.listen("nowhere")} ${narrow.connect("127.0.0.1:1")}")
+  sys.out.print_line("${narrow.tls_connect("127.0.0.1:1")}")
+}

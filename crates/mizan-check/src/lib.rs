@@ -647,6 +647,15 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.
 pub fn std_modules(sm: &mut SourceMap, mods: &[Module], next_id: &mut u32) -> (Vec<Module>, Vec<Diagnostic>) {
     let mut want: Vec<String> = mods.iter().flat_map(|m| m.imports.iter().map(|i| i.path.join("."))).collect();
+    // The network is there without an import (`sys.net`), and so are its errors, which compiled
+    // programs build from the declarations of these modules.
+    let uses = |w: &str| sm.files.iter().any(|f| !f.name.starts_with('<') && f.text.contains(w));
+    if uses(".net") || uses("Net.") {
+        want.push("std.net".into());
+    }
+    if uses(".tls_") {
+        want.push("std.tls".into());
+    }
     let mut done = HashSet::new();
     let (mut out, mut diags) = (Vec::new(), Vec::new());
     while let Some(p) = want.pop() {
