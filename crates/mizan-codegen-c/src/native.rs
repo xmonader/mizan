@@ -196,7 +196,8 @@ impl Compiler {
 /// The compiler of a development build when none is named: clang, which compiles without
 /// optimization several times faster than GCC, else `cc`.
 pub fn dev_compiler() -> &'static str {
-    let clang_runs = Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success());
+    // The clang of Windows uses the headers of Visual Studio, which lack what the runtime calls.
+    let clang_runs = !cfg!(windows) && Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success());
     if clang_runs { "clang" } else { "cc" }
 }
 
