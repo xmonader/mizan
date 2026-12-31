@@ -16,6 +16,15 @@ import termios
 import time
 import unicodedata
 
+
+def too_long(*_):
+    raise TimeoutError("the program did not do what was waited for in five minutes")
+
+
+# A program that hangs fails the test; without this it holds up every test after it.
+signal.signal(signal.SIGALRM, too_long)
+signal.alarm(300)
+
 exe, log = sys.argv[1:]
 with open(log, "w", encoding="utf-8") as f:
     for i in range(1, 101):
