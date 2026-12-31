@@ -1,0 +1,1203 @@
+// Writes Mizan records, enums and their codecs from a linked `ProtoSchema`: one module for each
+// `.proto` file.
+//
+// A message `Outer.Inner` becomes the record `Outer_Inner`; a value `COLOR_RED` of the enum
+// `Color` the variant `Color_RED` (the prefix that the style guide asks for is not said twice); a
+// oneof `choice` of `Msg` the field `choice: Option[Msg_choice]` with a variant `Msg_choice_name`
+// for each member. A field whose name is a word of Mizan gets a `_` after it. Fields with presence
+// (`optional`, proto2, messages) are `Option`s. Groups are not generated: they stay among the
+// unknown fields, as extensions do.
+module gen
+
+import schema.{ProtoEnumDesc, ProtoFieldDesc, ProtoFileDesc, ProtoMessageDesc, ProtoSchema, proto_well_known}
+
+pub record ProtoGenOptions {
+  // What the generated modules are under: "pb" when they are written to `src/pb`.
+  pub under: String = ""
+}
+
+pub record ProtoGenFile {
+  // Relative to the output directory.
+  pub path: String
+  pub content: String
+}
+
+// Words that a field cannot be named.
+fn pg_field(name: String) -> String {
+  let taken = [
+    "module",
+    "import",
+    "pub",
+    "fn",
+    "let",
+    "var",
+    "if",
+    "else",
+    "match",
+    "while",
+    "for",
+    "in",
+    "loop",
+    "break",
+    "continue",
+    "return",
+    "record",
+    "enum",
+    "type",
+    "trait",
+    "impl",
+    "law",
+    "requires",
+    "ensures",
+    "invariant",
+    "decreases",
+    "test",
+    "actor",
+    "on",
+    "scope",
+    "with",
+    "and",
+    "or",
+    "not",
+    "true",
+    "false",
+    "inout",
+    "assert",
+    "forall",
+    "exists",
+    "distinct",
+    "range",
+    "where",
+    "select",
+    "self",
+    "Self",
+    "sink",
+    "resource",
+    "unknown_fields",
+  ]
+  if taken.contains(name) { name + "_" } else { name }
+}
+
+// Names that a type cannot have, as they mean something already.
+fn pg_type(name: String) -> String {
+  let taken = [
+    "Int",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "Nat",
+    "Positive",
+    "Bool",
+    "String",
+    "Bytes",
+    "Float64",
+    "Float32",
+    "Unit",
+    "List",
+    "Map",
+    "Set",
+    "Option",
+    "Result",
+    "Duration",
+    "Never",
+    "Self",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+    "Json",
+    "JsonData",
+    "Range",
+    "System",
+    "Out",
+    "Task",
+    "Show",
+    "Eq",
+    "Ord",
+    "Hash",
+    "From",
+    "ProtoMessage",
+    "ProtoEnum",
+    "ProtoJson",
+    "ProtoJsonIn",
+    "ProtoJsonOptions",
+    "ProtoTypes",
+    "ProtoCodec",
+    "ProtoWriter",
+    "ProtoReader",
+    "ProtoTag",
+    "ProtoError",
+    "ProtoLimits",
+  ]
+  if taken.contains(name) { name + "_" } else { name }
+}
+
+// `HttpStatus` as `HTTP_STATUS` is written: a `_` where a capital follows a small letter.
+fn pg_screaming(name: String) -> String {
+  var out = ""
+  var small = false
+  for c in name.chars() {
+    if small and c >= "A" and c <= "Z" { out += "_" }
+    small = c >= "a" and c <= "z" or c >= "0" and c <= "9"
+    out += c.to_upper()
+  }
+  out
+}
+
+// The file of a `.proto` file, without its ending: `a/b_pb`.
+fn pg_stem(file: String) -> String {
+  var name = if file.ends_with(".proto") { file.slice(0, file.len() - 6) } else { file }
+  var out = ""
+  for c in name.chars() {
+    out += if c >= "a" and c <= "z" or c >= "A" and c <= "Z" or c >= "0" and c <= "9" or c == "/" {
+      c.to_lower()
+    } else {
+      "_"
+    }
+  }
+  out + "_pb"
+}
+
+// What one field is, with all that the file and the edition say.
+record PgField {
+  name: String
+  json: String
+  proto_name: String
+  number: Int
+  // The scalar type, "message" or "enum".
+  kind: String
+  // The Mizan type of one value.
+  item: String
+  // A message that is one of the well-known types.
+  well: String
+  // "single" (no presence), "option", "list", "map" or "oneof".
+  shape: String
+  packed: Bool
+  closed: Bool
+  required: Bool
+  // The variant that an enum starts with.
+  first: String
+  map_key: String
+  // The oneof: the field of the record and the variant of this member.
+  group: String
+  variant: String
+  // The message or enum, by its full name.
+  full: String
+  default: Option[String]
+}
+
+record PgContext {
+  schema: ProtoSchema
+  options: ProtoGenOptions
+  // Each full name of a message or enum: its Mizan name, its module, and its place in the schema.
+  names: Map[String, String]
+  modules: Map[String, String]
+  messages: Map[String, Int]
+  enums: Map[String, Int]
+  // The messages that have a required field, here or further in.
+  checked: Set[String]
+}
+
+impl PgContext {
+  // The variants of an enum: the name of each value, and the variant that it means.
+  fn variants(self, e: ProtoEnumDesc) -> List[(String, Int, String)] {
+    let type_name = self.names.get(e.full_name).or("")
+    let prefix = pg_screaming(e.path[e.path.len() - 1]) + "_"
+    // Without the prefix only when every name has it and none becomes empty or another.
+    var strip = true
+    var short: Set[String] = Set.empty()
+    for v in e.values {
+      if not v.name.starts_with(prefix) or v.name.len() == prefix.len() {
+        strip = false
+      } else {
+        let rest = v.name.slice(prefix.len(), v.name.len())
+        if not short.insert(rest) or rest == "Unrecognized" { strip = false }
+      }
+    }
+    var out: List[(String, Int, String)] = []
+    var by_number: Map[Int, String] = Map.empty()
+    for v in e.values {
+      let own = if strip { v.name.slice(prefix.len(), v.name.len()) } else { v.name }
+      let variant = by_number.get(v.number).or("${type_name}_${own}")
+      by_number.insert(v.number, variant)
+      out.push((v.name, v.number, variant))
+    }
+    out
+  }
+
+  fn first_variant(self, full: String) -> String {
+    if full == "google.protobuf.NullValue" { return "ProtoNullValue_NULL_VALUE" }
+    match self.enums.get(full) {
+      Some(i) => {
+        let all = self.variants(self.schema.enums[i])
+        match all.find(fn(v) => v.1 == 0) {
+          Some(v) => v.2
+          None => all[0].2
+        }
+      }
+      None => ""
+    }
+  }
+
+  fn closed(self, full: String) -> Bool = match self.enums.get(full) {
+    Some(i) => self.schema.enums[i].closed
+    None => false
+  }
+
+  // The fields of a message that are generated, by number.
+  fn fields(self, m: ProtoMessageDesc, file: ProtoFileDesc) -> List[PgField] {
+    let edition = file.syntax != "proto2" and file.syntax != "proto3"
+    var out: List[PgField] = []
+    var order = m.fields
+    order.sort_by(fn(f) => f.number)
+    for f in order {
+      if f.kind == "group" or f.encoding == "DELIMITED" { continue }
+      var item = ""
+      var well = ""
+      var kind = f.kind
+      if f.kind == "message" or f.kind == "enum" {
+        item = self.names.get(f.type_name).or("")
+        if f.type_name.starts_with("google.protobuf.") and not self.messages.contains_key(
+          f.type_name,
+        ) and not self.enums.contains_key(f.type_name) {
+          well = f.type_name.slice(16, f.type_name.len())
+        }
+      } else {
+        item = match f.kind {
+          "double" => "Float64"
+          "float" => "Float64"
+          "int32" => "Int32"
+          "sint32" => "Int32"
+          "sfixed32" => "Int32"
+          "int64" => "Int64"
+          "sint64" => "Int64"
+          "sfixed64" => "Int64"
+          "uint32" => "UInt32"
+          "fixed32" => "UInt32"
+          "uint64" => "UInt64"
+          "fixed64" => "UInt64"
+          "bool" => "Bool"
+          "bytes" => "Bytes"
+          _ => "String"
+        }
+      }
+      let packable = f.kind != "message" and f.kind != "string" and f.kind != "bytes"
+      let packed = f.packed.or(
+        if edition {
+          file.features.get_or("repeated_field_encoding", other: "") != "EXPANDED"
+        } else {
+          file.syntax == "proto3"
+        },
+      )
+      var presence = f.presence
+      if presence == "" { presence = file.features.get_or("field_presence", other: "") }
+      let explicit = f.label == "optional" or f.label == "required" or f.kind == "message" or file.syntax == "proto2" or edition and presence != "IMPLICIT"
+      var shape = if explicit { "option" } else { "single" }
+      if f.label == "repeated" { shape = "list" }
+      if f.map_key != "" { shape = "map" }
+      var group = ""
+      var variant = ""
+      if f.oneof >= 0 {
+        shape = "oneof"
+        group = pg_field(m.oneofs[f.oneof])
+        variant = "${self.names.get(m.full_name).or("")}_${m.oneofs[f.oneof]}_${f.name}"
+      }
+      out.push(
+        PgField(
+          name: pg_field(f.name),
+          json: f.json_name,
+          proto_name: f.name,
+          number: f.number,
+          kind: kind,
+          item: item,
+          well: well,
+          shape: shape,
+          packed: packed and packable and shape == "list",
+          closed: f.kind == "enum" and self.closed(f.type_name),
+          required: f.label == "required" or presence == "LEGACY_REQUIRED",
+          first: if f.kind == "enum" { self.first_variant(f.type_name) } else { "" },
+          map_key: f.map_key,
+          group: group,
+          variant: variant,
+          full: f.type_name,
+          default: f.default,
+        ),
+      )
+    }
+    out
+  }
+}
+
+fn pg_key_type(kind: String) -> String = match kind {
+  "int32" => "Int32"
+  "sint32" => "Int32"
+  "sfixed32" => "Int32"
+  "int64" => "Int64"
+  "sint64" => "Int64"
+  "sfixed64" => "Int64"
+  "uint32" => "UInt32"
+  "fixed32" => "UInt32"
+  "uint64" => "UInt64"
+  "fixed64" => "UInt64"
+  "bool" => "Bool"
+  _ => "String"
+}
+
+fn pg_wire(kind: String) -> Int = match kind {
+  "string" => 2
+  "bytes" => 2
+  "message" => 2
+  "double" => 1
+  "fixed64" => 1
+  "sfixed64" => 1
+  "float" => 5
+  "fixed32" => 5
+  "sfixed32" => 5
+  _ => 0
+}
+
+// The name of the JSON helpers of a scalar type.
+fn pg_json(kind: String) -> String = match kind {
+  "sint32" => "int32"
+  "sfixed32" => "int32"
+  "fixed32" => "uint32"
+  "sint64" => "int64"
+  "sfixed64" => "int64"
+  "fixed64" => "uint64"
+  _ => kind
+}
+
+fn pg_zero(f: PgField) -> String {
+  if f.kind == "message" { return "${f.item}()" }
+  if f.kind == "enum" { return f.first }
+  match f.item {
+    "Float64" => "0.0"
+    "Bool" => "false"
+    "String" => "\"\""
+    "Bytes" => "Bytes.empty()"
+    _ => "0"
+  }
+}
+
+fn pg_key_zero(kind: String) -> String = match pg_key_type(kind) {
+  "Bool" => "false"
+  "String" => "\"\""
+  _ => "0"
+}
+
+// Whether a value without presence is other than its default.
+fn pg_is_set(f: PgField, value: String) -> String {
+  if f.kind == "enum" { return "${value}.number() != 0" }
+  match f.item {
+    "Float64" => "${value}.to_bits() != 0"
+    "Bool" => value
+    "String" => "${value} != \"\""
+    "Bytes" => "not ${value}.is_empty()"
+    _ => "${value} != 0"
+  }
+}
+
+// The statement that writes one value of the field as number `number`.
+fn pg_write_one(f: PgField, value: String, number: Int, out: String) -> String {
+  if f.kind == "message" { return "proto_write(${value}, out: inout ${out}, number: ${number})" }
+  if f.kind == "enum" { return "${out}.int32(${number}, value: ${value}.number())" }
+  "${out}.${f.kind}(${number}, value: ${value})"
+}
+
+// The expression that gives the JSON of one value.
+fn pg_json_of(f: PgField, value: String, options: String) -> String {
+  if f.kind == "message" { return "${value}.to_json_value(${options})?" }
+  if f.full == "google.protobuf.NullValue" { return "JsonNull" }
+  if f.kind == "enum" { return "proto_json_enum(${value}, options: ${options})" }
+  "proto_json_${pg_json(f.kind)}(${value})"
+}
+
+// The lines that write the fields in the wire format.
+fn pg_write(f: PgField) -> List[String] {
+  let value = "self.${f.name}"
+  match f.shape {
+    "single" => [
+      "    if ${pg_is_set(f, value: value)} { ${pg_write_one(f, value: value, number: f.number, out: "out")} }",
+    ]
+    "option" => [
+      "    match ${value} {",
+      "      Some(v) => ${pg_write_one(f, value: "v", number: f.number, out: "out")}",
+      "      None => ()",
+      "    }",
+    ]
+    "oneof" => [
+      "    match self.${f.group} {",
+      "      Some(${f.variant}(value: v)) => ${pg_write_one(f, value: "v", number: f.number, out: "out")}",
+      "      _ => ()",
+      "    }",
+    ]
+    "list" => if f.packed and f.kind == "enum" {
+      ["    out.packed_int32(${f.number}, values: ${value}.map(fn(v) => v.number()))"]
+    } else if f.packed {
+      ["    out.packed_${f.kind}(${f.number}, values: ${value})"]
+    } else {
+      [
+        "    for v in ${value} {",
+        "      ${pg_write_one(f, value: "v", number: f.number, out: "out")}",
+        "    }",
+      ]
+    }
+    _ => [
+      "    for pair in ${value}.entries() {",
+      "      var entry = ProtoWriter.new()",
+      "      entry.${f.map_key}(1, value: pair.0)",
+      "      ${pg_write_one(f, value: "pair.1", number: 2, out: "entry")}",
+      "      out.bytes(${f.number}, value: entry.data)",
+      "    }",
+    ]
+  }
+}
+
+// The arms of `read_field` for a field: the number and wire type of each, and what is done.
+fn pg_read(f: PgField) -> List[String] {
+  let tag = f.number * 8 + pg_wire(f.kind)
+  let value = "self.${f.name}"
+  if f.shape == "map" {
+    let number = if f.kind == "message" {
+      "proto_read(inout item, input: inout input)?"
+    } else if f.kind == "enum" {
+      "number = input.int32()?"
+    } else {
+      "item = input.${f.kind}()?"
+    }
+    var out = [
+      "      ${f.number * 8 + 2} => {",
+      "        let start = input.at",
+      "        let outer = input.enter()?",
+      "        var key: ${pg_key_type(f.map_key)} = ${pg_key_zero(f.map_key)}",
+    ]
+    if f.kind == "enum" {
+      out.push("        var number: Int32 = 0")
+    } else {
+      out.push("        var item: ${f.item} = ${pg_zero(f)}")
+    }
+    out.append(
+      [
+        "        while not input.done() {",
+        "          let inner = input.tag()?",
+        "          match inner.number * 8 + inner.wire {",
+        "            ${8 + pg_wire(f.map_key)} => key = input.${f.map_key}()?",
+        "            ${16 + pg_wire(f.kind)} => ${number}",
+        "            _ => input.skip(inner)?",
+        "          }",
+        "        }",
+        "        input.leave(outer)",
+      ],
+    )
+    if f.kind == "enum" {
+      out.append(
+        [
+          "        let found: Option[${f.item}] = ${f.item}.of_number(number)",
+          "        match found {",
+          "          Some(v) => ${value}.insert(key, v)",
+          "          None => proto_unknown_entry(inout self.unknown_fields, number: ${f.number}, data: input.data, lo: start, hi: input.at)",
+          "        }",
+          "      }",
+        ],
+      )
+    } else {
+      out.append(["        ${value}.insert(key, item)", "      }"])
+    }
+    return out
+  }
+  if f.kind == "message" {
+    if f.shape == "option" {
+      // Taken out of the record while it is read, so that it is changed in place.
+      return [
+        "      ${tag} => {",
+        "        var item = ${value}.or(${f.item}())",
+        "        ${value} = None",
+        "        proto_read(inout item, input: inout input)?",
+        "        ${value} = Some(item)",
+        "      }",
+      ]
+    }
+    if f.shape == "oneof" {
+      return [
+        "      ${tag} => {",
+        "        var item = match self.${f.group} {",
+        "          Some(${f.variant}(value: v)) => v",
+        "          _ => ${f.item}()",
+        "        }",
+        "        self.${f.group} = None",
+        "        proto_read(inout item, input: inout input)?",
+        "        self.${f.group} = Some(${f.variant}(value: item))",
+        "      }",
+      ]
+    }
+    return [
+      "      ${tag} => {",
+      "        var item = ${f.item}()",
+      "        proto_read(inout item, input: inout input)?",
+      "        ${value}.push(item)",
+      "      }",
+    ]
+  }
+  if f.kind == "enum" {
+    let keep = match f.shape {
+      "single" => "${value} = v"
+      "option" => "${value} = Some(v)"
+      "oneof" => "self.${f.group} = Some(${f.variant}(value: v))"
+      _ => "${value}.push(v)"
+    }
+    let other = if f.closed {
+      "proto_unknown_varint(inout self.unknown_fields, number: ${f.number}, value: number)"
+    } else {
+      "()"
+    }
+    let take = [
+      "let number = input.int32()?",
+      "let found: Option[${f.item}] = ${f.item}.of_number(number)",
+      "match found {",
+      "  Some(v) => ${keep}",
+      "  None => ${other}",
+      "}",
+    ]
+    var out = ["      ${tag} => {"]
+    for line in take {
+      out.push("        " + line)
+    }
+    out.push("      }")
+    if f.shape == "list" {
+      out.append(
+        [
+          "      ${f.number * 8 + 2} => {",
+          "        let outer = input.enter()?",
+          "        while not input.done() {",
+        ],
+      )
+      for line in take {
+        out.push("          " + line)
+      }
+      out.append(["        }", "        input.leave(outer)", "      }"])
+    }
+    return out
+  }
+  match f.shape {
+    "single" => ["      ${tag} => ${value} = input.${f.kind}()?"]
+    "option" => ["      ${tag} => ${value} = Some(input.${f.kind}()?)"]
+    "oneof" => ["      ${tag} => self.${f.group} = Some(${f.variant}(value: input.${f.kind}()?))"]
+    _ => if pg_wire(f.kind) == 2 {
+      ["      ${tag} => ${value}.push(input.${f.kind}()?)"]
+    } else {
+      [
+        "      ${tag} => ${value}.push(input.${f.kind}()?)",
+        "      ${f.number * 8 + 2} => input.packed_${f.kind}(inout ${value})?",
+      ]
+    }
+  }
+}
+
+fn pg_put(f: PgField, value: String) -> String = "out.put(\"${f.proto_name}\", json_name: \"${f.json}\", value: ${value})"
+
+// The lines of `write_json` for a field.
+fn pg_write_json(f: PgField) -> List[String] {
+  let value = "self.${f.name}"
+  match f.shape {
+    "single" => [
+      "    if out.options.emit_defaults or ${pg_is_set(f, value: value)} {",
+      "      ${pg_put(f, value: pg_json_of(f, value: value, options: "out.options"))}",
+      "    }",
+    ]
+    "option" => [
+      "    match ${value} {",
+      "      Some(v) => ${pg_put(f, value: pg_json_of(f, value: "v", options: "out.options"))}",
+      "      None => ()",
+      "    }",
+    ]
+    "oneof" => [
+      "    match self.${f.group} {",
+      "      Some(${f.variant}(value: v)) => ${pg_put(f, value: pg_json_of(f, value: "v", options: "out.options"))}",
+      "      _ => ()",
+      "    }",
+    ]
+    "list" => [
+      "    if out.options.emit_defaults or not ${value}.is_empty() {",
+      "      var items: List[Json] = []",
+      "      for v in ${value} {",
+      "        items.push(${pg_json_of(f, value: "v", options: "out.options")})",
+      "      }",
+      "      ${pg_put(f, value: "JsonArr(items: items)")}",
+      "    }",
+    ]
+    _ => {
+      let key = if pg_key_type(f.map_key) == "String" { "pair.0" } else { "\"\${pair.0}\"" }
+      [
+        "    if out.options.emit_defaults or not ${value}.is_empty() {",
+        "      var members: List[(String, Json)] = []",
+        "      for pair in ${value}.entries() {",
+        "        members.push((${key}, ${pg_json_of(f, value: "pair.1", options: "out.options")}))",
+        "      }",
+        "      ${pg_put(f, value: "JsonObj(fields: members)")}",
+        "    }",
+      ]
+    }
+  }
+}
+
+// The lines that read one JSON value `from` and hand it to `keep`, which stands for `v`.
+fn pg_take_json(f: PgField, from: String, keep: String, pad: String) -> List[String] {
+  if f.kind == "message" {
+    return [
+      "${pad}var v = ${f.item}()",
+      "${pad}v.from_json_value(${from}, input: inout input)?",
+      "${pad}${keep}",
+    ]
+  }
+  if f.full == "google.protobuf.NullValue" {
+    return [
+      "${pad}let _: Option[ProtoNullValue] = if ${from}.is_null() { None } else { proto_from_enum(${from}, input: input)? }",
+      "${pad}let v = ProtoNullValue_NULL_VALUE",
+      "${pad}${keep}",
+    ]
+  }
+  if f.kind == "enum" {
+    return [
+      "${pad}let found: Option[${f.item}] = proto_from_enum(${from}, input: input)?",
+      "${pad}match found {",
+      "${pad}  Some(v) => ${keep}",
+      "${pad}  None => ()",
+      "${pad}}",
+    ]
+  }
+  ["${pad}let v = proto_from_${pg_json(f.kind)}(${from})?", "${pad}${keep}"]
+}
+
+// The arm of `read_json` for a field.
+fn pg_read_json(f: PgField) -> List[String] {
+  let value = "self.${f.name}"
+  // `null` means that the field is not set, but for the two types that it is a value of.
+  let null_is_value = f.full == "google.protobuf.NullValue" or f.full == "google.protobuf.Value" and f.well != ""
+  var out = ["      ${f.number} => {"]
+  var pad = "        "
+  if not null_is_value or f.shape == "list" or f.shape == "map" {
+    out.push("        if not value.is_null() {")
+    pad = "          "
+  }
+  match f.shape {
+    "single" => out.append(pg_take_json(f, from: "value", keep: "${value} = v", pad: pad))
+    "option" => out.append(pg_take_json(f, from: "value", keep: "${value} = Some(v)", pad: pad))
+    "oneof" => {
+      out.push(
+        "${pad}if self.${f.group}.is_some() { return Err(\"another member of the oneof is set\") }",
+      )
+      out.append(
+        pg_take_json(
+          f,
+          from: "value",
+          keep: "self.${f.group} = Some(${f.variant}(value: v))",
+          pad: pad,
+        ),
+      )
+    }
+    "list" => {
+      out.push("${pad}for element in proto_json_array(value)? {")
+      out.append(pg_take_json(f, from: "element", keep: "${value}.push(v)", pad: pad + "  "))
+      out.push("${pad}}")
+    }
+    _ => {
+      let key = if pg_key_type(f.map_key) == "String" {
+        "member.0"
+      } else {
+        "proto_key_${pg_json(f.map_key)}(member.0)?"
+      }
+      out.push("${pad}for member in proto_json_map(value)? {")
+      out.push("${pad}  let key = ${key}")
+      out.append(
+        pg_take_json(f, from: "member.1", keep: "${value}.insert(key, v)", pad: pad + "  "),
+      )
+      out.push("${pad}}")
+    }
+  }
+  if pad == "          " { out.push("        }") }
+  out.push("      }")
+  out
+}
+
+impl PgContext {
+  fn message(self, m: ProtoMessageDesc, file: ProtoFileDesc) -> List[String] {
+    let name = self.names.get(m.full_name).or("")
+    let fields = self.fields(m, file: file)
+    var out: List[String] = [""]
+    out.push("// ${m.full_name}")
+    out.push("pub record ${name} {")
+    var groups: Set[String] = Set.empty()
+    for f in fields {
+      if f.shape == "oneof" {
+        if groups.insert(f.group) {
+          let index = m.oneofs.index_where(fn(o) => pg_field(o) == f.group).or(0)
+          out.push("  pub ${f.group}: Option[${name}_${m.oneofs[index]}] = None")
+        }
+        continue
+      }
+      let type_name = match f.shape {
+        "single" => "${f.item} = ${pg_zero(f)}"
+        "option" => "Option[${f.item}] = None"
+        "list" => "List[${f.item}] = []"
+        _ => "Map[${pg_key_type(f.map_key)}, ${f.item}] = Map.empty()"
+      }
+      out.push("  pub ${f.name}: ${type_name}")
+    }
+    out.push("  // Fields that this version of the message does not have, as they came.")
+    out.push("  pub unknown_fields: Bytes = Bytes.empty()")
+    out.push("}")
+    for i in 0..<m.oneofs.len() {
+      let group = pg_field(m.oneofs[i])
+      if not groups.contains(group) { continue }
+      out.push("")
+      out.push("pub enum ${name}_${m.oneofs[i]} {")
+      for f in fields {
+        if f.shape == "oneof" and f.group == group { out.push("  ${f.variant}(value: ${f.item})") }
+      }
+      out.push("}")
+    }
+    out.push("")
+    out.push("impl ProtoMessage for ${name} {")
+    out.push("  fn proto_name() -> String = \"${m.full_name}\"")
+    out.push("")
+    out.push("  fn proto_new() -> Self = ${name}()")
+    out.push("")
+    out.push("  fn write_fields(self, inout out: ProtoWriter) -> Unit {")
+    for f in fields {
+      out.append(pg_write(f))
+    }
+    out.push("    out.raw(self.unknown_fields)")
+    out.push("  }")
+    out.push("")
+    if fields.is_empty() {
+      out.push(
+        "  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] = Ok(false)",
+      )
+    } else {
+      out.push(
+        "  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {",
+      )
+      out.push("    match tag.number * 8 + tag.wire {")
+      for f in fields {
+        out.append(pg_read(f))
+      }
+      out.push("      _ => return Ok(false)")
+      out.push("    }")
+      out.push("    Ok(true)")
+      out.push("  }")
+    }
+    out.push("")
+    out.push("  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {")
+    out.push("    self.unknown_fields.append_slice(data, lo, hi)")
+    out.push("  }")
+    if self.checked.contains(m.full_name) {
+      out.push("")
+      out.push("  fn missing_required(self) -> Option[String] {")
+      for f in fields {
+        if f.required and f.shape == "option" {
+          out.push("    if self.${f.name}.is_none() { return Some(\"${f.proto_name}\") }")
+        }
+        if f.kind != "message" or not self.checked.contains(f.full) { continue }
+        match f.shape {
+          "option" => out.append(
+            [
+              "    match self.${f.name} {",
+              "      Some(v) => if v.missing_required().is_some() { return v.missing_required() }",
+              "      None => ()",
+              "    }",
+            ],
+          )
+          "oneof" => out.append(
+            [
+              "    match self.${f.group} {",
+              "      Some(${f.variant}(value: v)) => if v.missing_required().is_some() { return v.missing_required() }",
+              "      _ => ()",
+              "    }",
+            ],
+          )
+          "list" => out.append(
+            [
+              "    for v in self.${f.name} {",
+              "      if v.missing_required().is_some() { return v.missing_required() }",
+              "    }",
+            ],
+          )
+          _ => out.append(
+            [
+              "    for v in self.${f.name}.values() {",
+              "      if v.missing_required().is_some() { return v.missing_required() }",
+              "    }",
+            ],
+          )
+        }
+      }
+      out.push("    None")
+      out.push("  }")
+    }
+    out.push("")
+    if fields.is_empty() {
+      out.push("  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] = Ok(())")
+      out.push("")
+      out.push("  fn json_number(name: String) -> Int = 0")
+      out.push("")
+      out.push(
+        "  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] = Ok(())",
+      )
+    } else {
+      out.push("  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {")
+      for f in fields {
+        out.append(pg_write_json(f))
+      }
+      out.push("    Ok(())")
+      out.push("  }")
+      out.push("")
+      out.push("  fn json_number(name: String) -> Int {")
+      out.push("    match name {")
+      var seen: Set[String] = Set.empty()
+      for f in fields {
+        for key in [f.json, f.proto_name] {
+          if seen.insert(key) { out.push("      \"${key}\" => ${f.number}") }
+        }
+      }
+      out.push("      _ => 0")
+      out.push("    }")
+      out.push("  }")
+      out.push("")
+      out.push(
+        "  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {",
+      )
+      out.push("    match number {")
+      for f in fields {
+        out.append(pg_read_json(f))
+      }
+      out.push("      _ => ()")
+      out.push("    }")
+      out.push("    Ok(())")
+      out.push("  }")
+    }
+    out.push("}")
+    // The defaults that proto2 declares.
+    let with_default = fields.filter(
+      fn(f) => f.shape == "option" and f.default.is_some() and f.kind != "message" and f.kind != "bytes",
+    )
+    if not with_default.is_empty() {
+      out.push("")
+      out.push("impl ${name} {")
+      for f in with_default {
+        let text = f.default.or("")
+        let written = if f.kind == "string" {
+          pg_quote(text)
+        } else if f.kind == "enum" {
+          match self.enums.get(f.full) {
+            Some(i) => match self.variants(self.schema.enums[i]).find(fn(v) => v.0 == text) {
+              Some(v) => v.2
+              None => f.first
+            }
+            None => f.first
+          }
+        } else if f.item == "Float64" {
+          if text == "inf" {
+            "1.0 / 0.0"
+          } else if text == "-inf" {
+            "-1.0 / 0.0"
+          } else if text == "nan" {
+            "0.0 / 0.0"
+          } else if text.contains(".") or text.contains(
+            "e",
+          ) {
+            text
+          } else {
+            text + ".0"
+          }
+        } else {
+          text
+        }
+        out.push("  // `${f.proto_name}`, or its default.")
+        out.push("  pub fn ${f.name}_or_default(self) -> ${f.item} = self.${f.name}.or(${written})")
+      }
+      out.push("}")
+    }
+    out
+  }
+
+  fn enumeration(self, e: ProtoEnumDesc) -> List[String] {
+    let name = self.names.get(e.full_name).or("")
+    let all = self.variants(e)
+    var out: List[String] = ["", "// ${e.full_name}", "pub enum ${name} {"]
+    var numbers: List[(Int, String)] = []
+    var seen: Set[Int] = Set.empty()
+    for v in all {
+      if seen.insert(v.1) {
+        numbers.push((v.1, v.2))
+        out.push("  ${v.2}")
+      }
+    }
+    if not e.closed { out.push("  ${name}_Unrecognized(n: Int32)") }
+    out.push("}")
+    out.push("")
+    out.push("impl ProtoEnum for ${name} {")
+    out.push("  fn number(self) -> Int32 {")
+    out.push("    match self {")
+    for n in numbers {
+      out.push("      ${n.1} => ${n.0}")
+    }
+    if not e.closed { out.push("      ${name}_Unrecognized(n: n) => n") }
+    out.push("    }")
+    out.push("  }")
+    out.push("")
+    out.push("  fn name(self) -> Option[String] {")
+    out.push("    match self {")
+    var named: Set[String] = Set.empty()
+    for v in all {
+      if named.insert(v.2) { out.push("      ${v.2} => Some(\"${v.0}\")") }
+    }
+    if not e.closed { out.push("      ${name}_Unrecognized(n: _) => None") }
+    out.push("    }")
+    out.push("  }")
+    out.push("")
+    out.push("  fn of_number(n: Int32) -> Option[Self] {")
+    out.push("    match n {")
+    for n in numbers {
+      out.push("      ${n.0} => Some(${n.1})")
+    }
+    out.push(
+      if e.closed { "      _ => None" } else { "      _ => Some(${name}_Unrecognized(n: n))" },
+    )
+    out.push("    }")
+    out.push("  }")
+    out.push("")
+    out.push("  fn of_name(name: String) -> Option[Self] {")
+    out.push("    match name {")
+    for v in all {
+      out.push("      \"${v.0}\" => Some(${v.2})")
+    }
+    out.push("      _ => None")
+    out.push("    }")
+    out.push("  }")
+    out.push("}")
+    out
+  }
+
+  fn file(self, file: ProtoFileDesc) -> Result[ProtoGenFile, String] {
+    let stem = pg_stem(file.name)
+    let own = self.module_of(file.name)
+    var body: List[String] = []
+    for e in self.schema.enums {
+      if e.file == file.name { body.append(self.enumeration(e)) }
+    }
+    var added: List[String] = []
+    for m in self.schema.messages {
+      if m.file == file.name {
+        body.append(self.message(m, file: file))
+        added.push("  types.add(${self.names.get(m.full_name).or("")}())")
+      }
+    }
+    if not added.is_empty() {
+      let parts = stem.split("/")
+      body.push("")
+      body.push("// Makes the messages of this file known, so that an `Any` may hold them.")
+      body.push("pub fn add_${parts[parts.len() - 1]}_types(inout types: ProtoTypes) -> Unit {")
+      body.append(added)
+      body.push("}")
+    }
+    let text = body.join("\n") + "\n"
+    let used = pg_words(text)
+    var head = ["// Written by pkg/proto from `${file.name}`. Do not edit.", "module ${own}", ""]
+    let library = [
+      (
+        "proto.message",
+        [
+          "ProtoEnum",
+          "ProtoJson",
+          "ProtoJsonIn",
+          "ProtoJsonOptions",
+          "ProtoMessage",
+          "ProtoTypes",
+          "proto_from_bool",
+          "proto_from_bytes",
+          "proto_from_double",
+          "proto_from_enum",
+          "proto_from_float",
+          "proto_from_int32",
+          "proto_from_int64",
+          "proto_from_string",
+          "proto_from_uint32",
+          "proto_from_uint64",
+          "proto_json_array",
+          "proto_json_bool",
+          "proto_json_bytes",
+          "proto_json_double",
+          "proto_json_enum",
+          "proto_json_float",
+          "proto_json_int32",
+          "proto_json_int64",
+          "proto_json_map",
+          "proto_json_string",
+          "proto_json_uint32",
+          "proto_json_uint64",
+          "proto_key_bool",
+          "proto_key_int32",
+          "proto_key_int64",
+          "proto_key_uint32",
+          "proto_key_uint64",
+          "proto_read",
+          "proto_unknown_entry",
+          "proto_unknown_varint",
+          "proto_write",
+        ],
+      ),
+      ("proto.wire", ["ProtoError", "ProtoReader", "ProtoTag", "ProtoWriter"]),
+    ]
+    for group in library {
+      let names = group.1.filter(fn(n) => used.contains(n))
+      if not names.is_empty() { head.push("import ${group.0}.{${names.join(", ")}}") }
+    }
+    var wkt = proto_well_known().map(fn(n) => "Proto" + n).filter(fn(n) => used.contains(n))
+    if used.contains("ProtoNullValue") or used.contains("ProtoNullValue_NULL_VALUE") {
+      wkt.push("ProtoNullValue")
+    }
+    if not wkt.is_empty() { head.push("import proto.wkt.{${wkt.join(", ")}}") }
+    if used.contains("Json") { head.push("import std.json.{Json}") }
+    // The types of other files that are named here.
+    var others: Map[String, List[String]] = Map.empty()
+    for pair in self.modules.entries() {
+      if pair.1 == own or pair.1 == "" { continue }
+      let name = self.names.get(pair.0).or("")
+      if used.contains(name) {
+        var list = others.get(pair.1).or([])
+        list.push(name)
+        others.insert(pair.1, list)
+      }
+    }
+    for pair in others.entries() {
+      head.push("import ${pair.0}.{${pair.1.join(", ")}}")
+    }
+    Ok(ProtoGenFile(path: stem + ".mz", content: head.join("\n") + "\n" + text))
+  }
+
+  fn module_of(self, file: String) -> String {
+    let own = pg_stem(file).split("/").join(".")
+    if self.options.under == "" { own } else { self.options.under + "." + own }
+  }
+}
+
+fn pg_quote(text: String) -> String {
+  var out = "\""
+  for c in text.chars() {
+    if c == "\"" or c == "\\" {
+      out += "\\" + c
+    } else if c == "\n" {
+      out += "\\n"
+    } else if c == "\t" {
+      out += "\\t"
+    } else if c == "\r" {
+      out += "\\r"
+    } else if c == "$" {
+      out += "\\$"
+    } else if c < " " {
+      out += " "
+    } else {
+      out += c
+    }
+  }
+  out + "\""
+}
+
+// The names that stand in a text.
+fn pg_words(text: String) -> Set[String] {
+  var out: Set[String] = Set.empty()
+  var word: List[Int] = []
+  for c in text.codes() {
+    if c >= 65 and c <= 90 or c >= 97 and c <= 122 or c >= 48 and c <= 57 or c == 95 {
+      word.push(c)
+    } else if not word.is_empty() {
+      out.insert(String.from_codes(word))
+      word = []
+    }
+  }
+  if not word.is_empty() { out.insert(String.from_codes(word)) }
+  out
+}
+
+fn pg_context(schema: ProtoSchema, options: ProtoGenOptions) -> Result[PgContext, String] {
+  var context = PgContext(
+    schema: schema,
+    options: options,
+    names: Map.empty(),
+    modules: Map.empty(),
+    messages: Map.empty(),
+    enums: Map.empty(),
+    checked: Set.empty(),
+  )
+  for n in proto_well_known() {
+    context.names.insert("google.protobuf." + n, "Proto" + n)
+    context.modules.insert("google.protobuf." + n, "")
+  }
+  context.names.insert("google.protobuf.NullValue", "ProtoNullValue")
+  context.modules.insert("google.protobuf.NullValue", "")
+  // The same Mizan name for two types would not load.
+  var taken: Map[String, String] = Map.empty()
+  var declared: List[(String, List[String], String)] = []
+  for i in 0..<schema.messages.len() {
+    let m = schema.messages[i]
+    context.messages.insert(m.full_name, i)
+    declared.push((m.full_name, m.path, m.file))
+  }
+  for i in 0..<schema.enums.len() {
+    let e = schema.enums[i]
+    context.enums.insert(e.full_name, i)
+    declared.push((e.full_name, e.path, e.file))
+  }
+  for d in declared {
+    let name = pg_type(d.1.join("_"))
+    match taken.get(name) {
+      Some(other) => return Err(
+        "`${d.0}` and `${other}` would both be `${name}`: generate them into different programs, or rename one",
+      )
+      None => ()
+    }
+    taken.insert(name, d.0)
+    context.names.insert(d.0, name)
+    context.modules.insert(d.0, context.module_of(d.2))
+  }
+  // What has a required field, and what holds such a message, until nothing is added.
+  loop {
+    var more = false
+    for m in schema.messages {
+      if context.checked.contains(m.full_name) { continue }
+      let needs = m.fields.any(
+        fn(f) => f.label == "required" or f.presence == "LEGACY_REQUIRED" or f.kind == "message" and context.checked.contains(
+          f.type_name,
+        ),
+      )
+      if needs {
+        context.checked.insert(m.full_name)
+        more = true
+      }
+    }
+    if not more { break }
+  }
+  Ok(context)
+}
+
+// One Mizan module for each of `files`, which are in the schema; it must be linked.
+pub fn proto_generate(
+  schema: ProtoSchema,
+  files: List[String],
+  options: ProtoGenOptions = ProtoGenOptions(),
+) -> Result[List[ProtoGenFile], String] {
+  let context = pg_context(schema, options: options)?
+  var out: List[ProtoGenFile] = []
+  for name in files {
+    match schema.file(name) {
+      Some(file) => out.push(context.file(file)?)
+      None => return Err("`${name}` is not in the schema")
+    }
+  }
+  Ok(out)
+}

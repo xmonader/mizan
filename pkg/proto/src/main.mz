@@ -1,9 +1,125 @@
+// The generator: Mizan modules from `.proto` files.
+//
+//   mizan run pkg/proto -- -I protos -o src/pb --module pb shop.proto
 module main
 
+import gen.{ProtoGenOptions, proto_generate}
 import message.{ProtoMessage}
 import schema.{ProtoSchema}
 import wkt.{ProtoAny}
+import std.cli.{CliSpec}
+import std.fs.{Path}
+import std.process.{Command, Process}
 
-fn main(sys: System) -> Unit {
-  sys.out.print_line("proto")
+fn usage() -> CliSpec = CliSpec.new("protogen", about: "Write Mizan modules from .proto files").repeated(
+  "include",
+  short: "I",
+  help: "A directory that imports are looked for in (default: .)",
+).option_or(
+  "out",
+  short: "o",
+  help: "Where the modules are written",
+  default_value: "src",
+).option_or(
+  "module",
+  short: "m",
+  help: "The module path of that directory below src, such as pb",
+  default_value: "",
+).option_or(
+  "mizan",
+  short: "",
+  help: "The program that formats the output",
+  default_value: "mizan",
+).flag(
+  "no-format",
+  short: "",
+  help: "Leave the output as it is written",
+).trailing(
+  "files",
+  help: "The .proto files, as they are imported",
+)
+
+// The text of `name`, from the first directory that has it.
+fn read(fs: Fs, dirs: List[String], name: String) -> Result[String, String] {
+  for dir in dirs {
+    let path = Path.from(dir).join(name)
+    if fs.exists(path) {
+      return match fs.read_text(path) {
+        Ok(text) => Ok(text)
+        Err(e) => Err(e.message())
+      }
+    }
+  }
+  Err("`${name}` is in none of: ${dirs.join(", ")}")
 }
+
+fn add(inout schema: ProtoSchema, fs: Fs, dirs: List[String], name: String) -> Result[Unit, String] {
+  let source = read(fs, dirs: dirs, name: name)?
+  match schema.add(name, source: source) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.text())
+  }
+}
+
+// Reads the files and all they import, and writes the modules of the files that were named.
+fn generate(fs: Fs, out: Out, process: Process, args: List[String]) -> Result[Unit, String] {
+  let matches = match usage().parse(args) {
+    Ok(m) => m
+    Err(e) => return Err(e.message())
+  }
+  let files = matches.rest()
+  if files.is_empty() { return Err(usage().help()) }
+  var dirs = matches.get_all("include")
+  if dirs.is_empty() { dirs = ["."] }
+  var schema = ProtoSchema()
+  for name in files {
+    add(inout schema, fs: fs, dirs: dirs, name: name)?
+  }
+  while not schema.missing().is_empty() {
+    for name in schema.missing() {
+      add(inout schema, fs: fs, dirs: dirs, name: name)?
+    }
+  }
+  match schema.link() {
+    Ok(_) => ()
+    Err(e) => return Err(e.text())
+  }
+  let written = proto_generate(
+    schema,
+    files: files,
+    options: ProtoGenOptions(under: matches.value("module")),
+  )?
+  let into = Path.from(matches.value("out"))
+  var paths: List[String] = []
+  for file in written {
+    let path = into.join(file.path)
+    match path.parent() {
+      Some(parent) => { let _ = fs.create_dir_all(parent) }
+      None => ()
+    }
+    match fs.write_text(path, file.content) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message())
+    }
+    paths.push("${path}")
+    out.print_line("wrote ${path}")
+  }
+  if not matches.has("no-format") {
+    var arguments = ["fmt"]
+    arguments.append(paths)
+    match Command.new(process, program: matches.value("mizan")).args(arguments).output() {
+      Ok(done) => if done.status.code() != Some(0) {
+        return Err("formatting failed:\n${done.error_text()}")
+      }
+      Err(e) => out.print_line("not formatted: ${e.message()}")
+    }
+  }
+  Ok(())
+}
+
+fn main(sys: System) -> Result[Unit, String] = generate(
+  sys.fs,
+  out: sys.out,
+  process: sys.process,
+  args: sys.args.all(),
+)
