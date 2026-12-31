@@ -43,6 +43,11 @@ over a channel instead); generic user types, actor state, actor messages and for
 cannot carry one; and a resource cannot be coerced to `dyn Trait` (`dyn` values are shared boxes,
 so it could drop twice).
 
+A resource type can implement a trait. A default method that would copy the value or move the
+borrowed `self` is then not one of its methods: calling it is `M0486`, with the reason. So a resource
+can be an iterator ([iteration.md](iteration.md)), but has only `next` and the `for` loop, which
+takes it over; `map`, `to_list` and the others copy.
+
 ## Generic functions
 
 A generic function or method may be called with a resource type for a type parameter when its body

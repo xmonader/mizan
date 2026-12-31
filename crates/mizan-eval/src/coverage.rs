@@ -63,7 +63,7 @@ impl Coverage {
         for m in modules {
             for it in &m.items {
                 if wanted(it.span.file) {
-                    c.item(it, generated);
+                    c.item(it, wanted, generated);
                 }
             }
         }
@@ -71,15 +71,16 @@ impl Coverage {
         c
     }
 
-    fn item(&mut self, it: &Item, generated: &dyn Fn(Span) -> bool) {
+    fn item(&mut self, it: &Item, wanted: &dyn Fn(u16) -> bool, generated: &dyn Fn(Span) -> bool) {
         match &it.kind {
             ItemKind::Fn(f) => self.function(f, generated),
-            ItemKind::Impl(im) => im.methods.iter().for_each(|f| self.function(f, generated)),
+            // A default method of a trait elsewhere is in the impl too, as a copy.
+            ItemKind::Impl(im) => im.methods.iter().filter(|f| wanted(f.span.file)).for_each(|f| self.function(f, generated)),
             // A trait method with a body is a default that impls may run.
             ItemKind::Trait(t) => t.methods.iter().for_each(|f| self.function(f, generated)),
             ItemKind::Actor(a) => a.handlers.iter().for_each(|f| self.function(f, generated)),
             ItemKind::Record(r) => r.drop.iter().for_each(|b| self.walk(b, generated)),
-            ItemKind::Attr { item, .. } => self.item(item, generated),
+            ItemKind::Attr { item, .. } => self.item(item, wanted, generated),
             _ => {}
         }
     }
@@ -126,6 +127,12 @@ impl Coverage {
     }
 
     fn walk(&mut self, e: &Expr, generated: &dyn Fn(Span) -> bool) {
+        // A `for` loop is no branch, over an iterator either.
+        if let Some((iter, body)) = mizan_check::iterate::lowered(e) {
+            self.walk(iter, generated);
+            self.walk(body, generated);
+            return;
+        }
         match &e.kind {
             ExprKind::Block(stmts) => {
                 for s in stmts {

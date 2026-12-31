@@ -61,6 +61,8 @@ struct TypeDecl<'a> {
 struct Ax<'a> {
     ann: &'a crate::Annotations,
     traits: &'a crate::Traits,
+    /// Copies of the default methods of a trait in its impls for resource types.
+    copies: HashSet<*const FnDecl>,
     resources: HashSet<&'a str>,
     types: HashMap<&'a str, TypeDecl<'a>>,
     aliases: HashMap<&'a str, (Vec<String>, &'a TypeExpr)>,
@@ -105,6 +107,7 @@ pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Dia
     let mut ax = Ax {
         ann: &out.ann,
         traits: &out.traits,
+        copies: HashSet::new(),
         resources: HashSet::new(),
         types: HashMap::new(),
         aliases: HashMap::new(),
@@ -159,6 +162,15 @@ pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Dia
                     ax.aliases.insert(&a.name, (a.generics.iter().map(|g| g.name.clone()).collect(), te));
                 }
                 _ => {}
+            }
+        }
+    }
+    for it in modules.iter().flat_map(|m| &m.items) {
+        if let ItemKind::Impl(im) = &it.kind {
+            if ax.te_affine(&im.target, &HashMap::new()) {
+                // A method written in the impl stands inside it.
+                let own = |f: &&FnDecl| f.span.file == it.span.file && f.span.start >= it.span.start && f.span.end <= it.span.end;
+                ax.copies.extend(im.methods.iter().filter(|f| !own(f)).map(|f| f as *const FnDecl));
             }
         }
     }
@@ -359,6 +371,15 @@ impl<'a> Ax<'a> {
         r
     }
 
+    /// A call of a default method on the resource type `t`: its body must not copy the value.
+    fn default_method(&mut self, decl: Option<(&'a FnDecl, Option<&'a TypeExpr>)>, t: &Ty, name: &str, span: Span) {
+        let Some((d, self_te)) = decl.filter(|(d, _)| self.copies.contains(&(*d as *const FnDecl))) else { return };
+        if let Some(why) = self.trial(d, self_te, &[]) {
+            let note = format!("with `Self` as `{t}`, the default body of `{name}` fails: {why}");
+            self.err_note("M0486", span, format!("`{name}` cannot be called on the resource type `{t}`: the trait's default method copies the value"), Some(&note));
+        }
+    }
+
     /// The types given for a trait's parameters are values that generic code copies.
     fn trait_types(&mut self, args: &[Ty], span: Span) {
         if let Some(t) = args.iter().find(|t| self.affine(t)).cloned() {
@@ -394,7 +415,13 @@ impl<'a> Ax<'a> {
                     }
                 }
                 for f in &im.methods {
-                    self.func(f, Some(&im.target));
+                    // A default method that would copy the resource is not one of its methods:
+                    // `default_method` reports the calls.
+                    if self.copies.contains(&(f as *const FnDecl)) {
+                        self.trial(f, Some(&im.target), &[]);
+                    } else {
+                        self.func(f, Some(&im.target));
+                    }
                 }
             }
             ItemKind::Record(r) => {
@@ -870,6 +897,7 @@ impl<'a> Ax<'a> {
             Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
                 let d = self.method_decl(self_ty, trait_name, trait_args, &name);
+                self.default_method(d, self_ty, &name, e.span);
                 self.trait_types(trait_args, e.span);
                 self.check_targs(d, &name, &targs, e.span);
                 self.args(None, args, false);
@@ -913,6 +941,7 @@ impl<'a> Ax<'a> {
             Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
                 let d = self.method_decl(self_ty, trait_name, trait_args, &name);
+                self.default_method(d, self_ty, &name, e.span);
                 self.trait_types(trait_args, e.span);
                 self.check_targs(d, &name, &targs, e.span);
                 let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.lookup(n).is_none());

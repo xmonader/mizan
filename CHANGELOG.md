@@ -46,6 +46,9 @@ the README.
   now an ordinary trait, also for generic impls. **Breaking:** an impl gives the parameters of a method
   the names that the trait gives them, unless there is only one (`M0701`): a call that named an argument
   got the wrong one before. An impl for `List[Int]` no longer applies to a `List[String]`.
+- `for` loops run over types of your own that implement `Iter` of the new `std.iter`, which also has lazy
+  `map`, `filter`, `take`, `zip`, `enumerate`, `chain` and others. `file.lines()`, `file.chunks(size)` and
+  `sys.stdin.lines()` read input of any size in constant memory ([docs/iteration.md](docs/iteration.md)).
 - A method may be named like a keyword (`fn or(self, other: Self)`). `mizan fmt` keeps comments inside
   method chains and import lists in their places. The prover accepts a call that changes two fields of
   one list or map element, and checks its invariant when both are written.

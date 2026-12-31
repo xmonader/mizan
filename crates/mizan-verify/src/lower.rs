@@ -987,6 +987,9 @@ impl<'p, 'a> Lw<'p, 'a> {
                 }
                 Ok(acc.unwrap_or(T::unit()))
             }
+            ExprKind::Block(_) if mizan_check::iterate::lowered(e).is_some() => {
+                self.unsup_hint(e.span, "a loop over an iterator is", "loop over a list, a range or a map")
+            }
             ExprKind::Block(stmts) => {
                 self.push();
                 let mut last = T::unit();
@@ -1473,6 +1476,9 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let stmts = self.arms(&sv, &st, arms, &tmp)?;
                 self.out.extend(stmts);
                 Ok(tmp.map(T::var).unwrap_or(T::unit()))
+            }
+            ExprKind::Block(_) if mizan_check::iterate::lowered(e).is_some() => {
+                self.unsup_hint(e.span, "a loop over an iterator is", "loop over a list, a range or a map")
             }
             ExprKind::Block(stmts) => self.code_block(stmts),
             ExprKind::While { cond, invariants, decreases, body } => {

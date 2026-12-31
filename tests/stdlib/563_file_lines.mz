@@ -1,0 +1,52 @@
+// `File.lines` and `File.chunks` read a file piece by piece.
+// expect-output: Ok((4, 5))
+// expect-output: [one]
+// expect-output: [two]
+// expect-output: []
+// expect-output: [last/]
+// expect-output: 0 Ok(Bytes(6f 6e 65 0d 0a 74))
+// expect-output: 1 Ok(Bytes(77 6f 0a 0a 6c 61))
+// expect-output: 2 Ok(Bytes(73 74 0d))
+// expect-output: [3, 3, 0, 5]
+// expect-output: Ok((20001, 100000))
+// expect-output: Err(FsOther(path: "a.txt", message: "the text is not UTF-8"))
+import std.file.{File}
+import std.fs.{FsError}
+import std.iter.{Iter}
+import std.path.{Path}
+
+fn longest(fs: Fs, path: Path) -> Result[(Int, Int), FsError] {
+  let f = File.open(fs, path: path)?
+  var best = 0
+  var n = 0
+  for line in f.lines() {
+    let l = line?
+    if l.len() > best { best = l.len() }
+    n += 1
+  }
+  Ok((n, best))
+}
+
+fn main(sys: System) -> Unit {
+  let fs = Fs.fake()
+  let p = Path.from("a.txt")
+  let _ = fs.write_text(p, "one\r\ntwo\n\nlast\r")
+  sys.out.print_line("${longest(fs, path: p)}")
+  match File.open(fs, path: p) {
+    Ok(f) => {
+      for line in f.lines() {
+        sys.out.print_line("[${line.or("?").replace("\r", "/")}]")
+      }
+      for (i, c) in f.chunks(6).enumerate() {
+        sys.out.print_line("${i} ${c}")
+      }
+      let ls = f.lines()
+      sys.out.print_line("${ls.map(fn(l) => l.or("?").len()).to_list()}")
+    }
+    Err(e) => sys.out.print_line("${e}")
+  }
+  let _ = fs.write_text(p, "héllo wörld\n".repeat(20000) + "x".repeat(100000))
+  sys.out.print_line("${longest(fs, path: p)}")
+  let _ = fs.write_bytes(p, Bytes.from_list([65, 10, 255, 10, 66]).or(Bytes.empty()))
+  sys.out.print_line("${longest(fs, path: p)}")
+}

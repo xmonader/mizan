@@ -1,0 +1,397 @@
+// std.iter: values that give other values one at a time (docs/iteration.md).
+module std.iter
+
+import std.io.{In, IoError}
+
+// What a `for` loop can run over, besides lists, ranges and maps: `next` gives the next value, or
+// `None` at the end. The other methods come with it. Those that return an iterator do nothing
+// until it is asked for a value, and keep no more than one.
+pub trait Iter {
+  type Item
+
+  fn next(inout self) -> Option[Self.Item]
+
+  // `f` of each value.
+  fn map[B](self, f: fn(Self.Item) -> B) -> Mapped[Self, Self.Item, B] = Mapped(it: self, f: f)
+
+  // The values for which `keep` holds.
+  fn filter(self, keep: fn(Self.Item) -> Bool) -> Filtered[Self, Self.Item] = Filtered(
+    it: self,
+    keep: keep,
+  )
+
+  // The values of the lists that `f` gives, one list after the other.
+  fn flat_map[B](self, f: fn(Self.Item) -> List[B]) -> Flattened[Self, Self.Item, B] = Flattened(
+    it: self,
+    f: f,
+    current: [],
+    at: 0,
+  )
+
+  // The first `n` values, or all.
+  fn take(self, n: Int) -> Taken[Self] = Taken(it: self, left: n)
+
+  // All but the first `n` values.
+  fn skip(self, n: Int) -> Skipped[Self] = Skipped(it: self, left: n)
+
+  // The values up to the first for which `keep` does not hold.
+  fn take_while(self, keep: fn(Self.Item) -> Bool) -> TakenWhile[Self, Self.Item] = TakenWhile(
+    it: self,
+    keep: keep,
+    done: false,
+  )
+
+  // Pairs with the values of `other`, until one of the two ends.
+  fn zip[J: Iter[Item = B], B](self, other: J) -> Zipped[Self, J, Self.Item, B] = Zipped(
+    a: self,
+    b: other,
+  )
+
+  // Each value with its position, from 0.
+  fn enumerate(self) -> Enumerated[Self, Self.Item] = Enumerated(it: self, at: 0)
+
+  // These values, then those of `other`.
+  fn chain[J: Iter[Item = Self.Item]](self, other: J) -> Chained[Self, J, Self.Item] = Chained(
+    a: self,
+    b: other,
+    first: true,
+  )
+
+  // The values as a list.
+  fn to_list(self) -> List[Self.Item] {
+    var out: List[Self.Item] = []
+    for x in self {
+      out.push(x)
+    }
+    out
+  }
+
+  // Combines the values from the first to the last, beginning with `start`.
+  fn fold[B](self, start: B, f: fn(B, Self.Item) -> B) -> B {
+    var acc = start
+    for x in self {
+      acc = f(acc, x)
+    }
+    acc
+  }
+
+  // How many values there are.
+  fn len(self) -> Int {
+    var n = 0
+    for _ in self {
+      n += 1
+    }
+    n
+  }
+
+  // For how many values `f` holds.
+  fn count(self, f: fn(Self.Item) -> Bool) -> Int {
+    var n = 0
+    for x in self {
+      if f(x) { n += 1 }
+    }
+    n
+  }
+
+  // The first value for which `f` holds.
+  fn find(self, f: fn(Self.Item) -> Bool) -> Option[Self.Item] {
+    for x in self {
+      if f(x) { return Some(x) }
+    }
+    None
+  }
+
+  // Whether `f` holds for some value.
+  fn any(self, f: fn(Self.Item) -> Bool) -> Bool {
+    for x in self {
+      if f(x) { return true }
+    }
+    false
+  }
+
+  // Whether `f` holds for every value.
+  fn all(self, f: fn(Self.Item) -> Bool) -> Bool {
+    for x in self {
+      if not f(x) { return false }
+    }
+    true
+  }
+}
+
+pub record Mapped[I, A, B] {
+  it: I
+  f: fn(A) -> B
+}
+
+impl[I: Iter[Item = A], A, B] Iter for Mapped[I, A, B] {
+  type Item = B
+
+  fn next(inout self) -> Option[B] = match self.it.next() {
+    Some(x) => Some(self.f(x))
+    None => None
+  }
+}
+
+pub record Filtered[I, A] {
+  it: I
+  keep: fn(A) -> Bool
+}
+
+impl[I: Iter[Item = A], A] Iter for Filtered[I, A] {
+  type Item = A
+
+  fn next(inout self) -> Option[A] {
+    loop {
+      match self.it.next() {
+        Some(x) => if self.keep(x) { return Some(x) }
+        None => return None
+      }
+    }
+  }
+}
+
+pub record Flattened[I, A, B] {
+  it: I
+  f: fn(A) -> List[B]
+  current: List[B]
+  at: Int
+}
+
+impl[I: Iter[Item = A], A, B] Iter for Flattened[I, A, B] {
+  type Item = B
+
+  fn next(inout self) -> Option[B] {
+    while self.at == self.current.len() {
+      match self.it.next() {
+        Some(x) => {
+          self.current = self.f(x)
+          self.at = 0
+        }
+        None => return None
+      }
+    }
+    self.at += 1
+    self.current.get(self.at - 1)
+  }
+}
+
+pub record Taken[I] {
+  it: I
+  left: Int
+}
+
+impl[I: Iter[Item = A], A] Iter for Taken[I] {
+  type Item = A
+
+  fn next(inout self) -> Option[A] {
+    if self.left <= 0 { return None }
+    self.left -= 1
+    self.it.next()
+  }
+}
+
+pub record Skipped[I] {
+  it: I
+  left: Int
+}
+
+impl[I: Iter[Item = A], A] Iter for Skipped[I] {
+  type Item = A
+
+  fn next(inout self) -> Option[A] {
+    while self.left > 0 {
+      self.left -= 1
+      if self.it.next().is_none() {
+        self.left = 0
+        return None
+      }
+    }
+    self.it.next()
+  }
+}
+
+pub record TakenWhile[I, A] {
+  it: I
+  keep: fn(A) -> Bool
+  done: Bool
+}
+
+impl[I: Iter[Item = A], A] Iter for TakenWhile[I, A] {
+  type Item = A
+
+  fn next(inout self) -> Option[A] {
+    if self.done { return None }
+    match self.it.next() {
+      Some(x) if self.keep(x) => Some(x)
+      _ => {
+        self.done = true
+        None
+      }
+    }
+  }
+}
+
+pub record Zipped[I, J, A, B] {
+  a: I
+  b: J
+}
+
+impl[I: Iter[Item = A], J: Iter[Item = B], A, B] Iter for Zipped[I, J, A, B] {
+  type Item = (A, B)
+
+  fn next(inout self) -> Option[(A, B)] = match self.a.next() {
+    Some(x) => match self.b.next() {
+      Some(y) => Some((x, y))
+      None => None
+    }
+    None => None
+  }
+}
+
+pub record Enumerated[I, A] {
+  it: I
+  at: Int
+}
+
+impl[I: Iter[Item = A], A] Iter for Enumerated[I, A] {
+  type Item = (Int, A)
+
+  fn next(inout self) -> Option[(Int, A)] = match self.it.next() {
+    Some(x) => {
+      self.at += 1
+      Some((self.at - 1, x))
+    }
+    None => None
+  }
+}
+
+pub record Chained[I, J, A] {
+  a: I
+  b: J
+  first: Bool
+}
+
+impl[I: Iter[Item = A], J: Iter[Item = A], A] Iter for Chained[I, J, A] {
+  type Item = A
+
+  fn next(inout self) -> Option[A] {
+    if self.first {
+      let x = self.a.next()
+      if x.is_some() { return x }
+      self.first = false
+    }
+    self.b.next()
+  }
+}
+
+// `Iter` without the methods that a `dyn` value cannot have.
+trait Step[A] {
+  fn step(inout self) -> Option[A]
+}
+
+record Boxed[I] {
+  it: I
+}
+
+impl[I: Iter[Item = A], A] Step[A] for Boxed[I] {
+  fn step(inout self) -> Option[A] = self.it.next()
+}
+
+// An iterator over values of type `A`, however it is made: for a list of different iterators, or
+// for a result whose type would be long. Each step is a dynamic call. An iterator that holds a
+// capability cannot be one, as with `dyn`.
+pub record AnyIter[A] {
+  step: dyn Step[A]
+}
+
+impl[A] AnyIter[A] {
+  // `it`, with its type forgotten.
+  pub fn from[I: Iter[Item = A]](it: I) -> AnyIter[A] = AnyIter(step: Boxed(it: it) as dyn Step[A])
+}
+
+impl[A] Iter for AnyIter[A] {
+  type Item = A
+
+  fn next(inout self) -> Option[A] = self.step.step()
+}
+
+pub record ListIter[A] {
+  xs: List[A]
+  at: Int
+}
+
+impl[A] Iter for ListIter[A] {
+  type Item = A
+
+  fn next(inout self) -> Option[A] {
+    if self.at >= self.xs.len() { return None }
+    self.at += 1
+    Some(self.xs[self.at - 1])
+  }
+}
+
+impl[A] List[A] {
+  // The elements one at a time, for the lazy methods of `Iter`.
+  pub fn iter(self) -> ListIter[A] = ListIter(xs: self, at: 0)
+}
+
+pub record RangeIter {
+  from: Int
+  left: Int
+}
+
+impl Iter for RangeIter {
+  type Item = Int
+
+  fn next(inout self) -> Option[Int] {
+    if self.left == 0 { return None }
+    self.left -= 1
+    self.from = self.from +% 1
+    Some(self.from -% 1)
+  }
+}
+
+impl Range {
+  // The integers one at a time.
+  pub fn iter(self) -> RangeIter {
+    for first in self {
+      return RangeIter(from: first, left: self.len())
+    }
+    RangeIter(from: 0, left: 0)
+  }
+}
+
+impl[K, V] Map[K, V] {
+  // The pairs in the order of the keys.
+  pub fn iter(self) -> ListIter[(K, V)] = self.entries().iter()
+}
+
+// The lines of standard input, without their ends.
+pub record InLines {
+  input: In
+  done: Bool
+}
+
+impl Iter for InLines {
+  type Item = Result[String, IoError]
+
+  fn next(inout self) -> Option[Result[String, IoError]] {
+    if self.done { return None }
+    match self.input.read_line() {
+      Ok(Some(line)) => Some(Ok(line))
+      Ok(None) => {
+        self.done = true
+        None
+      }
+      Err(e) => {
+        self.done = true
+        Some(Err(e))
+      }
+    }
+  }
+}
+
+impl In {
+  // The lines one at a time; an error is the last value.
+  pub fn lines(self) -> InLines = InLines(input: self, done: false)
+}

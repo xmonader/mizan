@@ -1,5 +1,6 @@
 //! The checker proper.
 use crate::exhaust::{self, Lit, SPat};
+use crate::iterate;
 use crate::types::{IntKind, TraitTy, Ty};
 use crate::{Annotations, CheckOutput, ConvMode, LawCase, Res};
 use mizan_syntax::ast::*;
@@ -185,6 +186,8 @@ pub(crate) struct Ck<'a> {
     unnamed: HashSet<NodeId>,
     /// The last node id given to such an argument; they count down from the largest.
     default_ids: NodeId,
+    /// Is `Iter` of `std.iter` part of the program?
+    iter_trait: bool,
 }
 
 /// Bind the parameters of an impl's target pattern (`List[T]`) against a type (`List[Int]`).
@@ -273,6 +276,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         defaults: HashMap::new(),
         unnamed: Default::default(),
         default_ids: NodeId::MAX,
+        iter_trait: modules.iter().any(|m| m.name.as_ref().is_some_and(|n| n.join(".") == "std.iter")),
     };
     for m in modules {
         ck.imports(m);
@@ -293,6 +297,12 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     if ck.diags.is_empty() {
         ck.check_boxed_params(modules, &out);
     }
+    let lowered = (ck.diags.is_empty() && !out.ann.iter_loops.is_empty()).then(|| {
+        let mut ms = modules.to_vec();
+        crate::lower_loops(&mut ms, &out.ann.iter_loops);
+        ms
+    });
+    let modules = lowered.as_deref().unwrap_or(modules);
     if ck.diags.is_empty() {
         crate::affine::run(modules, &mut out, &mut ck.diags);
     }
@@ -300,6 +310,11 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         crate::exclusive::run(modules, &out, &mut ck.diags);
     }
     crate::names::show_all(&mut ck.diags);
+    // The copies of a library trait's default methods in an impl fail with it: the impl is to blame.
+    let library: HashSet<_> = modules.iter().filter(|m| is_std_module(m)).map(|m| m.name_span.file).collect();
+    if ck.diags.iter().any(|d| !library.contains(&d.span.file)) {
+        ck.diags.retain(|d| !library.contains(&d.span.file));
+    }
     (out, ck.diags)
 }
 
@@ -1032,9 +1047,9 @@ impl<'a> Ck<'a> {
             return;
         }
         let key = match self.type_key(&target) {
-            Some(k) if !OPAQUE.contains(&k.as_str()) => k,
+            Some(k) if in_std || !OPAQUE.contains(&k.as_str()) => k,
             _ => {
-                self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` (only named types, Int, the sized integers, Float64, Bool, String, List, Map, Option and Result)"));
+                self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` (only named types, Int, the sized integers, Float64, Bool, String, Range, List, Map, Option and Result)"));
                 return;
             }
         };
@@ -2119,7 +2134,7 @@ impl<'a> Ck<'a> {
                 Ty::Unit
             }
             ExprKind::For { pat, iter, body } => {
-                let elem = self.iter_elem(iter);
+                let elem = self.iter_elem(iter, Some(e));
                 let mark = self.cx.locals.len();
                 self.bind_irrefutable(pat, &elem, false);
                 self.loop_body(body, false);
@@ -2263,7 +2278,7 @@ impl<'a> Ck<'a> {
                 r
             }
             ExprKind::Quant { var, iter, body, .. } => {
-                let elem = self.iter_elem(iter);
+                let elem = self.iter_elem(iter, None);
                 let mark = self.cx.locals.len();
                 self.push_local(&var.0, elem, false, true);
                 self.check(body, Some(&Ty::Bool));
@@ -2290,8 +2305,12 @@ impl<'a> Ck<'a> {
         }
     }
 
-    fn iter_elem(&mut self, iter: &'a Expr) -> Ty {
+    /// The type of the values that `iter` gives, to the loop `of` or (`None`) to a quantifier.
+    fn iter_elem(&mut self, iter: &'a Expr, of: Option<&Expr>) -> Ty {
         let t = self.infer(iter, None);
+        if let Some(item) = of.and_then(|e| self.next_item(&t, e, iter.span)) {
+            return item;
+        }
         match self.root(&t) {
             Ty::List(t) => *t,
             Ty::Range => Ty::Int,
@@ -2304,10 +2323,48 @@ impl<'a> Ck<'a> {
             }
             t => {
                 let z = self.zonk(&t);
-                self.err("M0305", iter.span, format!("cannot iterate over `{z}` (lists, ranges and maps are iterable)"));
+                let mut d = Diagnostic::new("M0305", iter.span, format!("cannot iterate over `{z}` (lists, ranges and maps are iterable)"));
+                if of.is_some() {
+                    d = d.with_note("a type of your own is iterable with `impl Iter` of `std.iter` (docs/iteration.md)");
+                } else if self.is_iterator(&z) {
+                    d = d.with_note("`forall` and `exists` do not take an iterator: give them the list, `.to_list()`");
+                }
+                self.diags.push(d);
                 Ty::Error
             }
         }
+    }
+
+    fn is_iterator(&self, t: &Ty) -> bool {
+        self.iter_trait && self.satisfies(t, &TraitTy { name: iterate::ITER.into(), args: Vec::new() })
+    }
+
+    /// What the loop `e` over a value of type `t` gets in each turn, if `t` implements `Iter`.
+    /// Everything that [`iterate::lower`] will need is recorded.
+    fn next_item(&mut self, t: &Ty, e: &Expr, span: Span) -> Option<Ty> {
+        let t = self.root(t);
+        if matches!(t, Ty::List(_) | Ty::Range | Ty::Map(..) | Ty::Var(_) | Ty::Error) || !self.is_iterator(&t) {
+            return None;
+        }
+        let tr = TraitTy { name: iterate::ITER.into(), args: Vec::new() };
+        let key = format!("Self.{}", iterate::ITEM);
+        let item = self.trait_bindings(&tr, &t, span).into_iter().find(|(n, _)| *n == key).map(|(_, t)| t)?;
+        if self.cx.in_contract && self.contains_cap(&t) {
+            self.err("M0501", span, "contracts may only call pure functions, but this iterator holds a capability");
+        }
+        self.default_ids -= iterate::Ids::COUNT;
+        let ids = iterate::Ids(self.default_ids);
+        self.ann.iter_loops.insert(e.id, ids);
+        self.ann.inout_self.insert(ids.call());
+        let next = Res::Method { self_ty: t.clone(), trait_name: Some(tr.name), trait_args: Vec::new(), name: iterate::NEXT.into(), targs: Vec::new() };
+        self.ann.res.insert(ids.call(), next);
+        let given = Ty::Option(Box::new(item.clone()));
+        self.tys.extend(ids.iterator().map(|id| (id, t.clone())));
+        self.tys.push((ids.call(), given.clone()));
+        self.tys.extend(ids.patterns().map(|id| (id, given.clone())));
+        self.tys.extend(ids.units().map(|id| (id, Ty::Unit)));
+        self.tys.push((ids.stop(), Ty::Never));
+        Some(item)
     }
 
     fn is_num(&self, t: &Ty) -> bool {

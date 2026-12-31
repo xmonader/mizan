@@ -1,0 +1,33 @@
+// A `dyn` value that a generic function makes holds a capability only for some calls: the error is there.
+// expect-error: M0724
+// expect-error: M0724
+// expect-error: M0724
+import std.iter.{AnyIter, Iter}
+
+trait Show {
+  fn show(self) -> String
+}
+
+record W[T] {
+  x: T
+}
+
+impl[T] Show for W[T] {
+  fn show(self) -> String = "w"
+}
+
+fn box[T](x: T) -> dyn Show = W(x: x) as dyn Show
+
+fn deeper[T](x: T) -> String = box([x]).show()
+
+impl[T] W[T] {
+  fn boxed(self) -> dyn Show = self as dyn Show
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${deeper(1)} ${box("a").show()} ${W(x: 1).boxed().show()}")
+  sys.out.print_line(deeper(sys.out))
+  sys.out.print_line(W(x: sys.clock).boxed().show())
+  let ls = AnyIter.from(sys.stdin.lines())
+  let _ = AnyIter.from([1].iter())
+}

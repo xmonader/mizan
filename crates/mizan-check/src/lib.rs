@@ -6,6 +6,7 @@ pub mod builtins;
 mod affine;
 mod exclusive;
 mod hints;
+pub mod iterate;
 mod cstruct;
 pub mod desugar;
 pub mod api;
@@ -176,6 +177,8 @@ pub struct Annotations {
     /// Expressions coerced to `dyn Trait` (docs/dyn.md): the trait and the expression's own
     /// (concrete) type. The backends box the value with that type's implementation of the trait.
     pub dyn_coerce: HashMap<NodeId, (TraitTy, Ty)>,
+    /// Loops over a value that implements `Iter`; [`fill_defaults`] writes them as core forms.
+    pub iter_loops: HashMap<NodeId, iterate::Ids>,
     /// Method calls `place.m(...)` whose `m` takes `inout self`, so the call changes `place`
     /// (keyed by the call node). Like the built-in `Res::BuiltinMut` methods.
     pub inout_self: HashSet<NodeId>,
@@ -766,6 +769,7 @@ pub fn erase_ghost(modules: &[Module]) -> Vec<Module> {
 /// Standard modules written in Mizan, loaded when a program imports them (docs/stdlib.md).
 pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.time", include_str!("std/time.mz")),
+    ("std.iter", include_str!("std/iter.mz")),
     ("std.fs", include_str!("std/fs.mz")),
     ("std.file", include_str!("std/file.mz")),
     ("std.process", include_str!("std/process.mz")),
@@ -865,11 +869,22 @@ pub fn expanded(sm: &mut SourceMap, name: &str, src: &str, next_id: &mut u32) ->
     (vec![pm, um], diags)
 }
 
+/// Write the loops over iterators as core forms ([`iterate`]).
+pub(crate) fn lower_loops(mods: &mut [Module], loops: &HashMap<NodeId, iterate::Ids>) {
+    for it in mods.iter_mut().flat_map(|m| &mut m.items) {
+        item_exprs_mut(it, &mut |e| visit_mut(e, &mut |x| iterate::lower(x, loops)));
+    }
+}
+
 /// Write the arguments left to default values into the calls of a checked program, after the
 /// written ones, so that the backends and the prover see calls with every argument.
 pub(crate) fn fill_defaults(mods: &mut [Module], out: &mut CheckOutput) {
     let mut defaults = std::mem::take(&mut out.defaults);
     let unnamed = std::mem::take(&mut out.unnamed);
+    let loops = std::mem::take(&mut out.ann.iter_loops);
+    if !loops.is_empty() {
+        lower_loops(mods, &loops);
+    }
     if defaults.is_empty() && unnamed.is_empty() {
         return;
     }

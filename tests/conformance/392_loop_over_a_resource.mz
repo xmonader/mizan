@@ -1,0 +1,45 @@
+// The loop takes a resource over: its `drop` runs when the loop is left.
+// expect-output: 2
+// expect-output: 1
+// expect-output: 0
+// expect-output: dropped
+// expect-output: after
+// expect-output: 4
+// expect-output: 3
+// expect-output: dropped
+// expect-output: 2
+import std.iter.{Iter}
+
+resource record R {
+  n: Int
+  out: Out
+  drop {
+    out.print_line("dropped")
+  }
+}
+
+impl Iter for R {
+  type Item = Int
+  fn next(inout self) -> Option[Int] {
+    if self.n == 0 { return None }
+    self.n -= 1
+    Some(self.n)
+  }
+}
+
+fn go(out: Out) -> Int {
+  for x in R(n: 5, out: out) {
+    if x == 2 { return x }
+    out.print_line("${x}")
+  }
+  0
+}
+
+fn main(sys: System) -> Unit {
+  let r = R(n: 3, out: sys.out)
+  for x in r {
+    sys.out.print_line("${x}")
+  }
+  sys.out.print_line("after")
+  sys.out.print_line("${go(sys.out)}")
+}

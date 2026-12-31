@@ -1,0 +1,39 @@
+// The default methods of `Iter` that would copy a resource are not there for it.
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0480
+// expect-error: M0484
+import std.iter.{Iter}
+
+resource record R {
+  n: Int
+  drop {
+    let _ = n
+  }
+}
+
+impl Iter for R {
+  type Item = Int
+  fn next(inout self) -> Option[Int] {
+    if self.n == 0 {
+      None
+    } else {
+      self.n -= 1
+      Some(self.n)
+    }
+  }
+}
+
+fn total[I: Iter[Item = Int]](it: I) -> Int = it.fold(0, f: fn(a, b) => a + b)
+
+fn main(sys: System) -> Unit {
+  let q = R(n: 3)
+  let l = q.map(fn(x) => x)
+  sys.out.print_line("${l.to_list()} ${q.to_list()}")
+  let r = R(n: 3)
+  for x in r {
+    sys.out.print_line("${x}")
+  }
+  sys.out.print_line("${r.n} ${total(R(n: 1))}")
+}

@@ -25,6 +25,19 @@ const LINES: &str = r#"fn main(sys: System) -> Unit {
 }
 "#;
 
+const ITER: &str = r#"import std.iter.{Iter}
+
+fn main(sys: System) -> Unit {
+  for (i, line) in sys.stdin.lines().enumerate().take(3) {
+    match line {
+      Ok(l) => sys.out.print_line("${i} [${l}]")
+      Err(e) => sys.out.print_line(e.message)
+    }
+  }
+  sys.out.print_line("${sys.stdin.read_line()}")
+}
+"#;
+
 const MIX: &str = r#"fn main(sys: System) -> Unit {
   sys.out.print_line("${sys.stdin.read_line()}")
   match sys.stdin.read_bytes() {
@@ -122,6 +135,17 @@ fn lines() {
         // the line that is not UTF-8 is an error and is gone
         (b"\xff\xfe\nok\n", "standard input: invalid UTF-8 at byte offset 0\n[ok] 2\nlines=1 total=2\n"),
         (&big, &big_out),
+    ]);
+}
+
+#[test]
+fn lines_one_at_a_time() {
+    check("iter", ITER, &[
+        (b"", "Ok(None)\n"),
+        // `take(3)` reads no fourth line.
+        (b"a\r\n\nb\nc\n", "0 [a]\n1 []\n2 [b]\nOk(Some(\"c\"))\n"),
+        // An error is the last value.
+        (b"a\n\xff\nb\n", "0 [a]\nstandard input: invalid UTF-8 at byte offset 0\nOk(Some(\"b\"))\n"),
     ]);
 }
 

@@ -2,41 +2,165 @@
 module std.file
 
 import std.fs.{FsError}
+import std.iter.{Iter}
 import std.path.{Path}
 import std.rand.{SecureRandom}
 
 pub resource record File {
   handle: FileHandle
+  name: String
   drop {
     handle.close()
   }
 }
 
+// The pieces of a file; made by `File.chunks`.
+pub record FileChunks {
+  handle: FileHandle
+  size: Int
+  at: Int
+  done: Bool
+}
+
+impl Iter for FileChunks {
+  type Item = Result[Bytes, FsError]
+
+  fn next(inout self) -> Option[Result[Bytes, FsError]] {
+    if self.done { return None }
+    let piece = self.handle.read_at(self.at, self.size)
+    match piece {
+      Ok(b) => {
+        self.at += b.len()
+        self.done = b.len() < self.size
+        if b.is_empty() { None } else { Some(piece) }
+      }
+      Err(_) => {
+        self.done = true
+        Some(piece)
+      }
+    }
+  }
+}
+
+// The lines of a file; made by `File.lines`.
+pub record FileLines {
+  chunks: FileChunks
+  name: String
+  // Read, but without the end of its line.
+  rest: Bytes
+  // The lines of the last piece, and the next to give.
+  lines: List[String]
+  at: Int
+}
+
+impl FileLines {
+  // Internal: the whole lines of the next pieces to `lines`, `false` at the end of the file.
+  fn more(inout self) -> Result[Bool, FsError] {
+    self.at = 0
+    self.lines = []
+    loop {
+      match self.chunks.next() {
+        Some(piece) => {
+          let b = piece?
+          match tf_last_newline(b) {
+            Some(end) => {
+              let whole = self.rest.concat(b.take(end + 1))
+              self.rest = b.skip(end + 1)
+              self.lines = tf_text(whole, name: self.name)?.lines()
+              return Ok(true)
+            }
+            None => self.rest.append(b)
+          }
+        }
+        None => {
+          if self.rest.is_empty() { return Ok(false) }
+          let last = self.rest
+          self.rest = Bytes.empty()
+          self.lines = [tf_text(last, name: self.name)?]
+          return Ok(true)
+        }
+      }
+    }
+  }
+}
+
+impl Iter for FileLines {
+  type Item = Result[String, FsError]
+
+  fn next(inout self) -> Option[Result[String, FsError]] {
+    if self.at == self.lines.len() {
+      match self.more() {
+        Ok(true) => {}
+        Ok(false) => return None
+        Err(e) => {
+          self.chunks.done = true
+          self.rest = Bytes.empty()
+          self.lines = []
+          self.at = 0
+          return Some(Err(e))
+        }
+      }
+    }
+    self.at += 1
+    Some(Ok(self.lines[self.at - 1]))
+  }
+}
+
+fn tf_last_newline(b: Bytes) -> Option[Int] {
+  var i = b.len()
+  while i > 0 {
+    i -= 1
+    if b[i] == 10 { return Some(i) }
+  }
+  None
+}
+
+fn tf_text(b: Bytes, name: String) -> Result[String, FsError] = match b.to_text() {
+  Ok(s) => Ok(s)
+  Err(_) => Err(FsOther(path: name, message: "the text is not UTF-8"))
+}
+
 impl File {
   // An existing file, to read and write.
   pub fn open(fs: Fs, path: Path) -> Result[File, FsError] = Ok(
-    File(handle: fs.handle_open(path, 1)?),
+    File(handle: fs.handle_open(path, 1)?, name: "${path}"),
   )
 
   // The same, made empty first when there is none.
   pub fn open_or_create(fs: Fs, path: Path) -> Result[File, FsError] = Ok(
-    File(handle: fs.handle_open(path, 2)?),
+    File(handle: fs.handle_open(path, 2)?, name: "${path}"),
   )
 
   // A new file: `FsExists` when there is one already.
   pub fn create_new(fs: Fs, path: Path) -> Result[File, FsError] = Ok(
-    File(handle: fs.handle_open(path, 3)?),
+    File(handle: fs.handle_open(path, 3)?, name: "${path}"),
   )
 
   // An existing file, to read only.
   pub fn open_read(fs: FsRead, path: Path) -> Result[File, FsError] = Ok(
-    File(handle: fs.handle_open(path, 0)?),
+    File(handle: fs.handle_open(path, 0)?, name: "${path}"),
   )
 
   // Up to `count` bytes from `offset`: fewer only where the file ends.
   pub fn read_at(self, offset: Int, count: Int) -> Result[Bytes, FsError] = self.handle.read_at(
     offset,
     count,
+  )
+
+  // The contents from the start in pieces of `size` bytes, the last maybe shorter. One piece is in
+  // memory at a time. An error is the last value; so it is when the file is closed before.
+  pub fn chunks(self, size: Int) -> FileChunks
+    requires size > 0
+  = FileChunks(handle: self.handle, size: size, at: 0, done: false)
+
+  // The lines of a file of any size, without their ends (`\n` or `\r\n`). A few of them are in memory
+  // at a time. An error, also for text that is not UTF-8, is the last value.
+  pub fn lines(self) -> FileLines = FileLines(
+    chunks: self.chunks(65536),
+    name: self.name,
+    rest: Bytes.empty(),
+    lines: [],
+    at: 0,
   )
 
   // All of `data` at `offset`; a gap after the end reads as zeros.

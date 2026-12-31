@@ -1,0 +1,43 @@
+// What a `for` loop does not take, and an impl that lacks its associated type (one error, not one for each default method).
+// expect-error: M0708
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+import std.iter.{Iter}
+
+record A {
+  n: Int
+}
+
+record B {
+  n: Int
+}
+
+impl Iter for B {
+  fn next(inout self) -> Option[Int] = None
+}
+
+record Gen[I] {
+  it: I
+}
+
+impl[I: Iter] Iter for Gen[I] {
+  type Item = I.Item
+  fn next(inout self) -> Option[I.Item] = self.it.next()
+}
+
+fn use(r: Int) {}
+
+fn main(sys: System) -> Unit {
+  for x in A(n: 1) {
+    use(x)
+  }
+  for x in 5 {
+    use(x)
+  }
+  for x in Gen(it: A(n: 1)) {
+    use(x)
+  }
+  assert forall x in [1].iter() { x == 1 }
+}

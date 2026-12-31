@@ -240,6 +240,7 @@ impl Ty {
             Ty::Str => "String".into(),
             Ty::Unit => "Unit".into(),
             Ty::Duration => "Duration".into(),
+            Ty::Range => "Range".into(),
             Ty::List(_) => "List".into(),
             Ty::Map(..) => "Map".into(),
             Ty::Option(_) => "Option".into(),

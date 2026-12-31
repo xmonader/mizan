@@ -284,6 +284,7 @@ tested for failing writes.
 - `read_line()` gives the next line without its end, and `Ok(None)` at the end of the input. A line
   ends with `\n` or `\r\n`, as on a `TcpStream`; a `\r` anywhere else belongs to the line, also at the
   end of an input with no final newline. An input that ends in a newline has no extra empty line.
+- `lines()`, with `import std.iter.{Iter}`, is an [iterator](iteration.md) over the lines: `for line in sys.stdin.lines()`.
 - `read_bytes()` gives everything that is left, and `read_text()` the same as text. At the end of the
   input both give nothing.
 - Text must be UTF-8: otherwise the result is `Err`, and what was read for that call is gone (for
@@ -380,6 +381,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | Module | Items | Backends |
 | --- | --- | --- |
 | `std.fs` | `FsError` (`FsNotFound`, `FsDenied`, `FsExists`, `FsEscapes`, `FsOther(path, message)`) with `message()`, `FileInfo { size, is_dir, is_link }` (`is_link`: the path itself is a symbolic link; the other two describe what it names) | both |
+| `std.iter` | `Iter`, the trait behind `for` loops over your own types, with lazy `map`, `filter`, `take`, `zip`, `enumerate`, `chain`, ...; `iter()` on lists, ranges and maps, `lines()` on `In`; `AnyIter` ([iteration.md](iteration.md)) | both (`In` not on wasm) |
 | `std.file` | `File`, an open file; [see below](#stdfile-open-files-all-backends-but-wasm) | interpreter, C and LLVM on Unix; not wasm (`M1004`) |
 | `std.process` | `Command`, `Child`, `Output`, `ExitStatus`, `ProcessError`, `FakeProgram`, `ProcessOutput` | running programs: pipelines, limits, time limits, fakes ([process.md](process.md)) |
 | `std.time` | `Instant { unix_millis }` with `add`, `sub`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
@@ -454,6 +456,7 @@ outside its root, by `..` or through a link. Only regular files open.
 | Method | Does |
 | --- | --- |
 | `read_at(offset, count: n) -> Result[Bytes, FsError]` | up to `n` bytes; fewer only where the file ends |
+| `lines()`, `chunks(size)` | the contents from the start as an [iterator](iteration.md): one piece in memory at a time |
 | `write_at(offset, data: bytes)` | writes all of it (short writes are retried); a gap past the end reads as zeros |
 | `len()`, `set_len(n)` | the length; cut or extend with zeros |
 | `sync()` | contents and metadata to the disk (`fsync`; `F_FULLFSYNC` on macOS) |
