@@ -1,5 +1,7 @@
 // Removing, copying, permissions, times and temporary files, in memory and on disk, and
 // `remove_dir_all` does not follow links. Works under target/.
+// Unix permissions, messages of the system and `ln -s`:
+// only: unix
 // expect-output: fake: create Ok(()) false Ok(()) false Err("exists") Err("not found")
 // expect-output: fake: remove_dir Err("Directory not empty (os error 39)") Ok(()) Err("not found") Err("Not a directory (os error 20)") true
 // expect-output: fake: mode Ok(420) Ok(()) Ok(384) Ok(()) Ok(448) true
