@@ -559,3 +559,56 @@ fn one_task_reads_a_tls_stream_while_another_writes_it() {
         assert_eq!(out.trim(), "client got 2000000, server got 2000000", "{b:?}: exit {code}: {err}");
     }
 }
+
+/// TLS streams used by several tasks, with cancels and closes in the middle, and streams used
+/// after the task that made their handshake ended: std.tls, HTTPS and HTTP/2, under
+/// AddressSanitizer and ThreadSanitizer on the parallel schedule (`tls_tasks/main.mz`).
+#[cfg(unix)]
+#[test]
+fn tls_streams_shared_between_tasks_are_clean_under_sanitizers() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(p) = Pki::new("tasks") else {
+        eprintln!("openssl not found: skipped");
+        return;
+    };
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    std::fs::create_dir_all(p.dir.join("src")).unwrap();
+    std::fs::write(p.dir.join("src/main.mz"), include_str!("tls_tasks/main.mz")).unwrap();
+    let manifest = format!("[package]\nname = \"tls_tasks\"\nversion = \"0.1.0\"\n\n[dependencies]\nhttp2 = {{ path = \"{}\", allow = [\"Net\", \"Clock\"] }}\n", root.join("pkg/http2").display());
+    std::fs::write(p.dir.join("mizan.toml"), manifest).unwrap();
+    let mizan = env!("CARGO_BIN_EXE_mizan");
+    let o = Command::new(mizan).args(["pkg", "lock", "."]).current_dir(&p.dir).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // Where it can, without the address randomization that ThreadSanitizer cannot live with.
+    let run = |exe: &std::path::Path| {
+        let setarch = Command::new("setarch").args(["-R", "true"]).output().is_ok_and(|o| o.status.success());
+        let mut c = if setarch { Command::new("setarch") } else { Command::new(exe) };
+        if setarch {
+            c.arg("-R").arg(exe);
+        }
+        c.current_dir(&p.dir).env("MIZAN_SCHEDULE", "parallel").env("ASAN_OPTIONS", "detect_leaks=0");
+        c
+    };
+    for sanitizer in ["address", "thread"] {
+        let probe = p.dir.join("probe");
+        std::fs::write(p.dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
+        let built = Command::new(&cc).arg(format!("-fsanitize={sanitizer}")).arg("-o").arg(&probe).arg(p.dir.join("probe.c")).output().is_ok_and(|o| o.status.success());
+        if !built || !run(&probe).output().is_ok_and(|o| o.status.success()) {
+            eprintln!("`{cc} -fsanitize={sanitizer}` is not available: skipped");
+            continue;
+        }
+        let wrapper = p.dir.join(format!("cc-{sanitizer}"));
+        std::fs::write(&wrapper, format!("#!/bin/sh\nexec {cc} \"$@\" -fsanitize={sanitizer} -g -fno-omit-frame-pointer -DMZ_REGION_CHECK\n")).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = p.dir.join(format!("tls-{sanitizer}"));
+        let o = Command::new(mizan).args(["build", ".", "-o"]).arg(&exe).env("CC", &wrapper).current_dir(&p.dir).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        for threads in ["1", "2", "12"] {
+            let o = run(&exe).env("MIZAN_THREADS", threads).output().unwrap();
+            let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            assert!(!err.contains("Sanitizer"), "{sanitizer}, {threads} threads:\n{err}");
+            assert_eq!(out, "streams: 12 whole, server true\nhttps: 24 whole, served true\nh2: 60 whole, served true\n", "{sanitizer}, {threads} threads:\n{err}");
+        }
+    }
+}

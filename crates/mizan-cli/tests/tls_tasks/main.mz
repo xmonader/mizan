@@ -1,0 +1,203 @@
+// TLS streams used by more than one task, with cancels and closes in the middle, and streams whose
+// handshake was made by a task that has ended. `tests/tls.rs` builds this with AddressSanitizer
+// and with ThreadSanitizer. Run in a directory with ca.pem, ec.pem and ec.key.
+module main
+
+import std.fs.{Path}
+import std.http.{Request, Response, HttpServer, HttpClient, HttpCall}
+import std.net.{Net}
+import std.tls.{TlsStream, TlsListener, TlsClientConfig, TlsServerConfig}
+import http2.server.{http2_server}
+import http2.client.{Http2Connection, http2_client}
+
+const ROUNDS: Int = 6
+
+fn pem(sys: System, name: String) -> String = sys.fs.read_text(Path.from(name)).or("")
+
+fn pump(c: TlsStream, pieces: Int) -> Int {
+  let block = Bytes.from_text("x".repeat(20000))
+  var sent = 0
+  for i in 0..<pieces {
+    if c.write(block).is_err() { break }
+    sent += 1
+  }
+  sent
+}
+
+fn drain(c: TlsStream) -> Int {
+  var total = 0
+  loop {
+    match c.read(65536) {
+      Ok(b) => {
+        if b.is_empty() { break }
+        total += b.len()
+      }
+      Err(_) => break
+    }
+  }
+  total
+}
+
+// One reader and one writer at once; returns when both are done.
+fn both(c: TlsStream, pieces: Int) -> Int {
+  scope(deadline: 60.seconds) { t =>
+    let reader = t.spawn(fn() => drain(c))
+    let _sent = pump(c, pieces: pieces)
+    c.shutdown()
+    reader.join()
+  }
+}
+
+// The same, but the pair is cancelled and the stream closed while they are at work.
+fn cut(c: TlsStream, after: Duration, clock: Clock) -> Unit {
+  scope(deadline: 60.seconds) { t =>
+    let _reader = t.spawn(fn() => drain(c))
+    let _writer = t.spawn(fn() => pump(c, pieces: 100000))
+    clock.sleep(after)
+    // While they use it, `close` does nothing.
+    c.close()
+    t.cancel()
+  }
+  c.close()
+}
+
+fn serve_one(l: TlsListener, n: Int, clock: Clock) -> Int {
+  var got = 0
+  for i in 0..<n {
+    // The handshake is made by a task that has ended before the stream is used.
+    let accepted = scope(deadline: 60.seconds) { t =>
+      t.spawn_isolated(fn() => l.accept()).join()
+    }
+    match accepted {
+      Ok(Ok(c)) => if i % 3 == 2 {
+        cut(c, after: (i % 4 + 1).millis, clock: clock)
+      } else {
+        got += both(c, pieces: 40)
+        c.close()
+      }
+      _ => break
+    }
+  }
+  got
+}
+
+fn connect(net: Net, address: String, config: TlsClientConfig) -> Option[TlsStream] {
+  let connected = scope(deadline: 60.seconds) { t =>
+    t.spawn_isolated(fn() => net.tls_connect_with(address, config)).join()
+  }
+  match connected {
+    Ok(Ok(c)) => Some(c)
+    _ => None
+  }
+}
+
+fn client_side(net: Net, port: Int, config: TlsClientConfig, clock: Clock) -> Int {
+  var whole = 0
+  for i in 0..<ROUNDS * 3 {
+    match connect(net, address: "127.0.0.1:${port}", config: config) {
+      Some(c) => if i % 3 == 2 {
+        cut(c, after: (i % 5 + 1).millis, clock: clock)
+      } else {
+        if both(c, pieces: 40) == 800000 { whole += 1 }
+        c.close()
+      }
+      None => break
+    }
+  }
+  whole
+}
+
+fn streams(sys: System, net: Net, clock: Clock) -> Unit {
+  let tls = TlsServerConfig.new(pem(sys, name: "ec.pem"), key_pem: pem(sys, name: "ec.key"))
+  let config = TlsClientConfig.trusting(pem(sys, name: "ca.pem")).with_server_name("localhost")
+  let l = match net.tls_listen("127.0.0.1:0", tls) {
+    Ok(l) => l
+    Err(e) => return sys.out.print_line(e.message())
+  }
+  let port = l.port()
+  let line = scope(deadline: 120.seconds) { s =>
+    let server = s.spawn(fn() => serve_one(l, n: ROUNDS * 3, clock: clock))
+    let whole = client_side(net, port: port, config: config, clock: clock)
+    "streams: ${whole} whole, server ${server.join() > 0}"
+  }
+  sys.out.print_line(line)
+}
+
+fn answer(req: Request) -> Response = Response.text(200, body: "x".repeat(100000))
+
+fn https(sys: System, net: Net) -> Unit {
+  let tls = TlsServerConfig.new(pem(sys, name: "ec.pem"), key_pem: pem(sys, name: "ec.key"))
+  let l = match net.tls_listen("127.0.0.1:0", tls) {
+    Ok(l) => l
+    Err(e) => return sys.out.print_line(e.message())
+  }
+  let url = "https://127.0.0.1:${l.port()}/"
+  let client = HttpClient.new().with_tls(TlsClientConfig.trusting(pem(sys, name: "ca.pem")))
+  let line = scope(deadline: 120.seconds) { s =>
+    let server = s.spawn(fn() => HttpServer.new().with_max_requests(24).serve_tls(l, handler: answer).is_ok())
+    var asked: List[Task[Int]] = []
+    for i in 0..<24 {
+      asked.push(s.spawn(fn() => match client.send(net, call: HttpCall.get(url)) {
+        Ok(r) => r.body.len()
+        Err(_) => 0
+      }))
+    }
+    var whole = 0
+    for task in asked {
+      if task.join() == 100000 { whole += 1 }
+    }
+    "https: ${whole} whole, served ${server.join()}"
+  }
+  sys.out.print_line(line)
+}
+
+fn get(conn: Http2Connection) -> Int = match conn.get("/") {
+  Ok(r) => r.body.len()
+  Err(_) => 0
+}
+
+fn h2(sys: System, net: Net, clock: Clock) -> Unit {
+  let tls = TlsServerConfig.new(pem(sys, name: "ec.pem"), key_pem: pem(sys, name: "ec.key")).with_alpn(["h2"])
+  let l = match net.tls_listen("127.0.0.1:0", tls) {
+    Ok(l) => l
+    Err(e) => return sys.out.print_line(e.message())
+  }
+  let url = "https://127.0.0.1:${l.port()}"
+  let client = http2_client().with_tls(TlsClientConfig.trusting(pem(sys, name: "ca.pem")))
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  let line = scope(deadline: 120.seconds) { s =>
+    let server = http2_server().with_stop(stopped, grace: 1.seconds)
+    let serving = s.spawn(fn() => server.serve_tls(l, clock: clock, handler: answer).is_ok())
+    var whole = 0
+    for round in 0..<ROUNDS {
+      match client.connect(s, net: net, url: url, clock: clock) {
+        Ok(conn) => {
+          var asked: List[Task[Int]] = []
+          for i in 0..<20 {
+            asked.push(s.spawn(fn() => get(conn)))
+          }
+          // Every other connection is closed while its requests are under way.
+          if round % 2 == 1 {
+            clock.sleep(3.millis)
+            conn.close()
+          }
+          for task in asked {
+            if task.join() == 100000 and round % 2 == 0 { whole += 1 }
+          }
+          conn.close()
+        }
+        Err(e) => sys.out.print_line(e.message())
+      }
+    }
+    stop.send(true)
+    "h2: ${whole} whole, served ${serving.join()}"
+  }
+  sys.out.print_line(line)
+}
+
+fn main(sys: System) -> Unit {
+  let net = sys.net.only("127.0.0.1")
+  streams(sys, net: net, clock: sys.clock)
+  https(sys, net: net)
+  h2(sys, net: net, clock: sys.clock)
+}
