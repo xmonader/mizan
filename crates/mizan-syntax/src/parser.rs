@@ -917,6 +917,18 @@ impl Parser {
     fn fn_decl(&mut self, is_pub: bool, body_required: bool) -> P<FnDecl> {
         let start = self.expect(&Tok::Fn)?;
         let (name, name_span) = self.ident()?;
+        self.fn_signature(start, name, name_span, is_pub, body_required)
+    }
+
+    /// A method may be named like a keyword (`fn or(self, ...)`): it is only used after a `.`.
+    fn method_decl(&mut self, is_pub: bool, body_required: bool) -> P<FnDecl> {
+        let start = self.expect(&Tok::Fn)?;
+        let keyword = crate::lexer::KEYWORDS.iter().any(|(_, k)| k == self.peek());
+        let (name, name_span) = if keyword { self.member_name()? } else { self.ident()? };
+        self.fn_signature(start, name, name_span, is_pub, body_required)
+    }
+
+    fn fn_signature(&mut self, start: Span, name: String, name_span: Span, is_pub: bool, body_required: bool) -> P<FnDecl> {
         let generics = self.generics()?;
         let params = self.params()?;
         self.fn_rest(start, name, name_span, generics, params, is_pub, body_required)
@@ -1140,7 +1152,7 @@ impl Parser {
                 let body = self.block()?;
                 laws.push(Law { name: lname, params, body, span: ls.to(self.prev_span()) });
             } else if self.at(&Tok::Fn) {
-                methods.push(self.fn_decl(false, false)?);
+                methods.push(self.method_decl(false, false)?);
             } else {
                 let found = describe(self.peek());
                 return self.error(format!("expected `fn` or `law` in trait, found {found}"));
@@ -1197,7 +1209,7 @@ impl Parser {
                 self.skip_nl();
             }
             let is_pub = self.eat(&Tok::Pub);
-            let mut f = self.fn_decl(is_pub, true)?;
+            let mut f = self.method_decl(is_pub, true)?;
             f.level = level;
             methods.push(f);
         }

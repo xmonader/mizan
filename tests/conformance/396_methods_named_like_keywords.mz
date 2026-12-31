@@ -1,0 +1,27 @@
+// A method is only used after a dot, so its name may be a keyword.
+// expect-output: true 4
+trait Logic {
+  fn or(self, other: Self) -> Self
+
+  fn match(self) -> Bool
+}
+
+record B {
+  v: Bool
+}
+
+impl Logic for B {
+  fn or(self, other: B) -> B = B(v: self.v or other.v)
+
+  fn match(self) -> Bool = self.v
+}
+
+impl B {
+  fn if(self, x: Int) -> Int = if self.v { x } else { 0 }
+
+  fn true() -> B = B(v: true)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${B(v: false).or(B.true()).match()} ${B.true().if(4)}")
+}

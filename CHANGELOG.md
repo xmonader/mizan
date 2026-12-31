@@ -40,6 +40,7 @@ the README.
 - `fs.real_path(path)` gives the resolved absolute path of a file.
 - `mizan fmt` formats `@trusted` modules, `foreign` blocks and `@export`; `mizan build --lib` prints
   link arguments that work.
+- A method may be named like a keyword (`fn or(self, other: Self)`).
 - The interpreter (`mizan run`, `mizan test`, the REPL and macros) runs a lowered form of the program
   and is several times faster ([docs/interpreter.md](docs/interpreter.md)). A closure in it keeps only
   the variables it uses, as in compiled programs: a `Sender` that is merely in scope where a closure
