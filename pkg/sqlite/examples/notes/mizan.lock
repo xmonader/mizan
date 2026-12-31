@@ -12,5 +12,5 @@ dependencies = []
 name = "sqlite"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:fc3c3c83efc0279e9ec820b2d2df088102333120bed279e53b914293a8d64205"
+hash = "sha256:bfcbfd40ea87ff66c87899cffb3bd20c511649540c4f0b4733099fbceae5aeb1"
 dependencies = ["sql"]

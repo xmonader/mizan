@@ -4,7 +4,7 @@ module client
 import sql.error.{SqlError, SqlKind}
 import sql.value.{Value, Row, Rows}
 import sql.db.{Database, Isolation}
-import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool, sq_limit_attached}
+import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool, sq_defensive, sq_limit_attached}
 import std.decimal.{Decimal}
 import std.fs.{Fs, FsError, Path}
 
@@ -18,6 +18,9 @@ pub record SqliteOptions {
   // Allows `ATTACH` and `VACUUM INTO`, with which SQL text opens and creates any file that the
   // process can.
   pub attach: Bool = false
+  // SQLite's defensive mode: SQL cannot write the parts of the file that could corrupt it
+  // (`journal_mode = OFF`, `schema_version`, shadow tables of virtual tables).
+  pub defensive: Bool = true
 }
 
 // One connection. It is closed when its owner goes away. A statement that finds the database
@@ -234,6 +237,11 @@ impl SqliteConnection {
       Err(f) => return Err(sc_error(f))
     }
     if not options.attach { sq_limit_attached(ffi, db: db, most: 0) }
+    if options.defensive and not sq_defensive(ffi, db: db) {
+      return Err(
+        SqlError.usage("this SQLite has no defensive mode; `defensive: false` opens without"),
+      )
+    }
     var c = SqliteConnection.wrap(ffi, clock: clock, db: db, options: options)
     c.setup(options)?
     Ok(c)

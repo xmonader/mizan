@@ -20,6 +20,7 @@ foreign "C" lib "sqlite3" header "sqlite3.h" {
   const SQLITE_OPEN_FULLMUTEX: CInt = 0x10000
   const SQLITE_OPEN_NOFOLLOW: CInt = 0x1000000
   const SQLITE_LIMIT_ATTACHED: CInt = 7
+  const SQLITE_DBCONFIG_DEFENSIVE: CInt = 1010
 
   fn sqlite3_libversion_number() -> CInt
   fn sqlite3_open_v2(path: CStr, out db: Ptr[Unit], flags: CInt, vfs: Option[CStr]) -> CInt
@@ -28,6 +29,8 @@ foreign "C" lib "sqlite3" header "sqlite3.h" {
   fn sqlite3_errmsg(db: Ptr[Unit]) -> Ptr[Unit]
   fn sqlite3_get_autocommit(db: Ptr[Unit]) -> CInt
   fn sqlite3_limit(db: Ptr[Unit], id: CInt, value: CInt) -> CInt
+  // int sqlite3_db_config(sqlite3 *, int op, ...), for the options that take `int, int *`.
+  fn sqlite3_db_config(db: Ptr[Unit], op: CInt, ..., enable: CInt, out now: CInt) -> CInt
   fn sqlite3_changes(db: Ptr[Unit]) -> CInt
   fn sqlite3_total_changes(db: Ptr[Unit]) -> CInt
   fn sqlite3_last_insert_rowid(db: Ptr[Unit]) -> Int64
@@ -168,6 +171,12 @@ pub fn sq_last_failure(ffi: Foreign, db: Db, code: Int) -> Failure = failure(
 )
 
 pub fn sq_autocommit(ffi: Foreign, db: Db) -> Bool = sqlite3_get_autocommit(db.raw) != 0
+
+// SQL can no longer corrupt the database file. False when the library cannot do that.
+pub fn sq_defensive(ffi: Foreign, db: Db) -> Bool {
+  let (code, now) = sqlite3_db_config(db.raw, op: SQLITE_DBCONFIG_DEFENSIVE, enable: 1)
+  code == 0 and now == 1
+}
 
 // How many other databases a statement may attach.
 pub fn sq_limit_attached(ffi: Foreign, db: Db, most: Int) -> Unit {

@@ -56,7 +56,7 @@ fn main(sys: System) {
 | --- | --- |
 | `SqliteConnection.open(ffi, clock:, path:, options:)`, `.memory(ffi, clock:, options:)` | a connection; dropping it closes it |
 | `SqliteConnection.open_in(ffi, clock:, fs:, path:, options:)` | a connection to a file of `fs`, and nowhere else |
-| `SqliteOptions(busy_timeout: 5.seconds, foreign_keys: true, read_only: false, wal: false, attach: false)` | every field has that default |
+| `SqliteOptions(busy_timeout: 5.seconds, foreign_keys: true, read_only: false, wal: false, attach: false, defensive: true)` | every field has that default |
 | `execute`, `query`, `query_one`, `query_opt`, `begin`, `commit`, `rollback` | as `sql.db.Database` |
 | `sql.db.transact`, `transaction`, `retrying_transaction`, `migrate` | work with it unchanged |
 | `db.prepare(statement)` | a `SqliteStatement`: `parameters`, `execute(inout db, params:)`, `query(inout db, params:)` |
@@ -113,9 +113,9 @@ mentions `load_extension`, or a `PRAGMA` with `temp_store_directory`, `data_stor
 lets `ATTACH` and `VACUUM INTO` open and create any file that the process can.
 
 This limits what SQL can do; it does not make SQL from a stranger safe. It can still read and
-destroy everything in the database, fill the disk and run for ever. SQLite's "defensive" mode is
-not set: its function is variadic, which Mizan's C interface cannot call. Bind values as
-parameters.
+destroy everything in the database, fill the disk and run for ever. Every connection is in
+SQLite's "defensive" mode, so SQL cannot corrupt the file itself (`defensive: false` turns that
+off). Bind values as parameters.
 
 ## What `Foreign` gives away
 

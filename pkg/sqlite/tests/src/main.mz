@@ -329,6 +329,18 @@ fn hostile(sys: System, dir: String) -> Result[Unit, SqlError] {
     path: dir + "/hostile.db",
     options: SqliteOptions(attach: true),
   )?
+  // Only without the defensive mode does a connection give up its journal.
+  var modes: List[String] = []
+  for defensive in [true, false] {
+    var c = SqliteConnection.open(
+      ffi,
+      clock: clock,
+      path: dir + "/journal${defensive}.db",
+      options: SqliteOptions(defensive: defensive),
+    )?
+    modes.push(c.query_one("PRAGMA journal_mode = OFF", params: [])?.text("journal_mode")?)
+  }
+  check(out, name: "defensive unless asked not to be", ok: modes == ["delete", "off"])
   check(
     out,
     name: "attach: true allows it",
