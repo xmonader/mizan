@@ -1,8 +1,21 @@
 //! Child processes behind `Command` (docs/process.md). Native programs have the same in C
 //! (`proc.c`); change both together.
 use crate::iowait::{self, Signal};
-use std::fs::File;
 use std::io;
+
+/// This program's end of a pipe to a program it started.
+#[cfg(unix)]
+pub type End = std::fs::File;
+#[cfg(not(unix))]
+pub use sys::End;
+
+/// The file behind `end`, which a notifier of `Fs` is.
+#[cfg(unix)]
+pub fn file(end: &mut End) -> Option<&mut std::fs::File> {
+    Some(end)
+}
+#[cfg(not(unix))]
+pub use sys::file;
 
 /// What `Command` asks for: its `ProcessSpec`.
 #[derive(Default)]
@@ -48,12 +61,13 @@ pub struct Proc {
     /// Raised when the program has ended.
     ended: Option<Signal>,
     /// This program's ends of the pipes to its input, output and error output.
-    pub pipes: [Option<File>; 3],
+    pub pipes: [Option<End>; 3],
 }
 
 #[cfg(unix)]
 mod sys {
     use super::*;
+    use std::fs::File;
     use std::io::{PipeReader, PipeWriter, Read, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
@@ -321,20 +335,208 @@ mod sys {
     }
 }
 
+/// Elsewhere only the programs of a `Process.fake` run, and they need nothing of the system: a
+/// pipe is a buffer in memory, and a program says its part when its pipes are read.
+#[cfg(any(not(unix), test))]
+#[cfg_attr(unix, allow(dead_code))]
+mod memory {
+    use std::collections::VecDeque;
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    /// What was written to the input of a program and not yet read by it.
+    #[derive(Default)]
+    pub struct Input {
+        bytes: VecDeque<u8>,
+        closed: bool,
+    }
+
+    /// A running program of a fake. It reads its input to the end, repeating it if it echoes,
+    /// and then writes what it has to say.
+    pub struct Program {
+        pub input: Option<Box<dyn Read + Send>>,
+        pub echo: bool,
+        /// What it says at the end: to its output, and to its error output.
+        pub says: [Vec<u8>; 2],
+        /// What can be read of the two.
+        pub ready: [VecDeque<u8>; 2],
+        /// The errors go where the output goes.
+        pub merge: bool,
+    }
+
+    impl Program {
+        /// Go as far as the input that there is allows.
+        fn pump(&mut self) {
+            let mut block = [0u8; 8192];
+            while let Some(input) = &mut self.input {
+                match input.read(&mut block) {
+                    Ok(0) => self.input = None,
+                    Ok(n) if self.echo => self.ready[0].extend(&block[..n]),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => self.input = None,
+                }
+            }
+            if self.input.is_none() {
+                let [out, errors] = std::mem::take(&mut self.says);
+                self.ready[usize::from(!self.merge)].extend(errors);
+                self.ready[0].extend(out);
+            }
+        }
+    }
+
+    pub enum End {
+        /// A real file: a notifier of `Fs`.
+        File(File),
+        /// The input of a program: this side writes it, and dropping it closes it.
+        ToInput(Arc<Mutex<Input>>),
+        /// The program's side of its input.
+        FromInput(Arc<Mutex<Input>>),
+        /// The output (0) or error output (1) of a program.
+        Output(Arc<Mutex<Program>>, usize),
+    }
+
+    pub fn file(end: &mut End) -> Option<&mut File> {
+        match end {
+            End::File(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    impl From<File> for End {
+        fn from(f: File) -> End {
+            End::File(f)
+        }
+    }
+
+    impl Drop for End {
+        fn drop(&mut self) {
+            if let End::ToInput(i) = self {
+                i.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
+            }
+        }
+    }
+
+    fn take(from: &mut VecDeque<u8>, to: &mut [u8], closed: bool) -> io::Result<usize> {
+        match from.read(to) {
+            Ok(0) if !closed => Err(io::ErrorKind::WouldBlock.into()),
+            r => r,
+        }
+    }
+
+    impl Read for End {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            match self {
+                End::File(f) => f.read(to),
+                End::ToInput(_) => Err(io::ErrorKind::Unsupported.into()),
+                End::FromInput(i) => {
+                    let mut i = i.lock().unwrap_or_else(PoisonError::into_inner);
+                    let closed = i.closed;
+                    take(&mut i.bytes, to, closed)
+                }
+                End::Output(p, n) => {
+                    let mut p = p.lock().unwrap_or_else(PoisonError::into_inner);
+                    p.pump();
+                    let done = p.input.is_none();
+                    take(&mut p.ready[*n], to, done)
+                }
+            }
+        }
+    }
+
+    impl Write for End {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            match self {
+                End::File(f) => f.write(data),
+                End::ToInput(i) => {
+                    i.lock().unwrap_or_else(PoisonError::into_inner).bytes.extend(data);
+                    Ok(data.len())
+                }
+                _ => Err(io::ErrorKind::Unsupported.into()),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The pipes of a program that starts with `input`, which asks for the pipes that `spec`
+    /// does.
+    pub fn pipes(says: [Vec<u8>; 2], echo: bool, data: Option<Vec<u8>>, from: Option<End>, stdin: i64, stdout: i64, stderr: i64) -> [Option<End>; 3] {
+        let mut pipes: [Option<End>; 3] = [None, None, None];
+        let input: Option<Box<dyn Read + Send>> = match (from, stdin) {
+            (Some(f), _) => Some(Box::new(f)),
+            (None, 2) => {
+                let shared = Arc::new(Mutex::new(Input::default()));
+                pipes[0] = Some(End::ToInput(shared.clone()));
+                Some(Box::new(End::FromInput(shared)))
+            }
+            (None, 4) => data.map(|d| Box::new(io::Cursor::new(d)) as Box<dyn Read + Send>),
+            _ => None,
+        };
+        let program = Arc::new(Mutex::new(Program { input, echo, says, ready: Default::default(), merge: stderr == 3 }));
+        if stdout == 2 {
+            pipes[1] = Some(End::Output(program.clone(), 0));
+        }
+        if stderr == 2 {
+            pipes[2] = Some(End::Output(program, 1));
+        }
+        pipes
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn rest(end: &mut Option<End>) -> String {
+            let mut s = String::new();
+            end.as_mut().expect("a pipe").read_to_string(&mut s).expect("the end of the output");
+            s
+        }
+
+        #[test]
+        fn a_program_echoes_its_input_and_says_its_part_once_it_is_closed() {
+            let mut p = pipes([b"done".to_vec(), b"oops".to_vec()], true, None, None, 2, 2, 2);
+            let mut some = [0u8; 16];
+            assert_eq!(p[1].as_mut().unwrap().read(&mut some).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            p[0].as_mut().unwrap().write_all(b"hello ").unwrap();
+            let n = p[1].as_mut().unwrap().read(&mut some).unwrap();
+            assert_eq!(&some[..n], b"hello ");
+            p[0] = None;
+            assert_eq!(rest(&mut p[1]), "done");
+            assert_eq!(rest(&mut p[2]), "oops");
+        }
+
+        #[test]
+        fn a_pipeline_reads_the_program_before_it_and_errors_can_join_the_output() {
+            let mut first = pipes([b"B\nA\n".to_vec(), Vec::new()], false, None, None, 0, 2, 0);
+            let mut second = pipes([Vec::new(), b"!".to_vec()], true, None, first[1].take(), 0, 2, 3);
+            assert_eq!(rest(&mut second[1]), "B\nA\n!");
+        }
+    }
+}
+
 #[cfg(not(unix))]
 mod sys {
     use super::*;
+    pub use super::memory::{file, End};
 
     fn unsupported() -> io::Error {
         io::Error::new(io::ErrorKind::Unsupported, "`Command` needs a Unix system")
     }
 
-    pub fn start(_: &Spec, _: Option<File>) -> io::Result<Proc> {
+    pub fn start(_: &Spec, _: Option<End>) -> io::Result<Proc> {
         Err(unsupported())
     }
 
-    pub fn fake(_: &FakeProgram, _: &Spec, _: Option<File>) -> io::Result<Proc> {
-        Err(unsupported())
+    pub fn fake(program: &FakeProgram, spec: &Spec, from: Option<End>) -> io::Result<Proc> {
+        let says = [program.stdout.clone().into_bytes(), program.stderr.clone().into_bytes()];
+        let data = Some(spec.data.clone());
+        let pipes = super::memory::pipes(says, program.echo, data, from, spec.stdin, spec.stdout, spec.stderr);
+        Ok(Proc { pid: 0, group: false, status: Some(program.status), ended: None, pipes })
     }
 
     impl Proc {

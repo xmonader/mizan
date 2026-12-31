@@ -82,5 +82,5 @@ it ends; with `echo` it first copies its input. A program that is not listed doe
 ## Targets
 
 Interpreter, C and LLVM on Linux and macOS. A native Windows or WebAssembly program that uses
-`sys.process` does not build. On Windows `mizan run` has `process.run`; starting a `Command`
-there fails when it is run.
+`sys.process` does not build. On Windows `mizan run` has `process.run` and `Process.fake`;
+starting a `Command` of a real program there fails when it is run.

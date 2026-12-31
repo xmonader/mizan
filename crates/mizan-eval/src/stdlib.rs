@@ -383,7 +383,8 @@ impl<'a> Interp<'a> {
                 f.calls.borrow_mut().push(std::iter::once(spec.program.clone()).chain(spec.args.iter().cloned()).collect());
                 match f.programs.iter().find(|p| p.name == spec.program) {
                     Some(p) => proc::fake(p, &spec, from),
-                    None => Err(std::io::Error::from_raw_os_error(2)),
+                    // the words of Unix on every system, as `process.run` has them
+                    None => Err(std::io::Error::other("No such file or directory (os error 2)")),
                 }
             }
             None => proc::start(&spec, from),
@@ -867,7 +868,7 @@ impl<'a> Interp<'a> {
             })
             .collect();
         match watch::open(&real) {
-            Some(f) => some(super::netcall::wrap(Obj::Pipe(RefCell::new(Some(f)), RefCell::new(Vec::new())))),
+            Some(f) => some(super::netcall::wrap(Obj::Pipe(RefCell::new(Some(f.into())), RefCell::new(Vec::new())))),
             None => none(),
         }
     }
@@ -890,10 +891,10 @@ impl<'a> Interp<'a> {
                 let fd = f.borrow().as_ref().map(crate::iowait::fd);
                 let Some(fd) = fd else { return self.panic(span, "the notifier is closed") };
                 let mut poll = super::netcall::Poll { deadline: started.checked_add(std::time::Duration::from_millis(ms)), hard: None };
-                if !watch::drain(f.borrow_mut().as_mut()) && self.io_pause("a file to change", fd, false, &mut poll, span)? {
+                if !watch::drain(f.borrow_mut().as_mut().and_then(proc::file)) && self.io_pause("a file to change", fd, false, &mut poll, span)? {
                     // The rest of a burst, such as an editor writing a file in several steps.
                     self.parked(|s| s.sched.sleep(s.me, 20)).map_err(|m| self.block_panic(m, span))?;
-                    watch::drain(f.borrow_mut().as_mut());
+                    watch::drain(f.borrow_mut().as_mut().and_then(proc::file));
                 }
             }
             _ if self.handler_depth > 0 => std::thread::sleep(std::time::Duration::from_millis(ms)),

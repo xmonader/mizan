@@ -370,7 +370,7 @@ pub enum Obj {
     Udp(RefCell<Option<UdpSocket>>, Policy),
     FakeUdp(RefCell<Option<Arc<FakeUdp>>>, Policy),
     /// A pipe to a child process and the bytes read but not yet consumed.
-    Pipe(RefCell<Option<std::fs::File>>, RefCell<Vec<u8>>),
+    Pipe(RefCell<Option<crate::proc::End>>, RefCell<Vec<u8>>),
     /// A child process (`std.process`).
     Proc(RefCell<crate::proc::Proc>),
     /// A TCP listener whose connections are TLS servers with this configuration.
