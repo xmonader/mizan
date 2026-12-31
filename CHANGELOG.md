@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- Messages name what to write for the syntax and names of other languages (`&&`, `x => ...`, `c ? a : b`,
+  `P { x: 1 }`, `int`, `println`, `.length()`, `null`, ...), and say when a name is a reserved word.
 - `fn(inout n) => n += 1`: the body of a function value may be one assignment or `assert`, like an arm.
 - `mizan fmt` keeps a comment between the elements of a list or tuple, the arguments of a call, parameters,
   `with` updates and `|>` stages where it was written; such a list has one element per line.

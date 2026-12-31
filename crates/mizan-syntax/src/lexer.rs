@@ -265,6 +265,13 @@ impl Lexer {
                         '-' if n == '%' => two(self, Tok::MinusWrap),
                         '-' if n == '|' && self.peek(1) != '>' => two(self, Tok::MinusSat),
                         '-' => Tok::Minus,
+                        // (`$(...)++` in a macro is a repetition with `+` between.)
+                        '+' if n == '+' && self.pos >= 2 && (self.chars[self.pos - 2].is_alphanumeric() || matches!(self.chars[self.pos - 2], '_' | ']')) => {
+                            self.bump();
+                            let sp = self.finish(start);
+                            self.err("M0001", sp, "unexpected `++`; write `x += 1`");
+                            continue;
+                        }
                         '+' if n == '=' => two(self, Tok::PlusEq),
                         '+' if n == '%' => two(self, Tok::PlusWrap),
                         '+' if n == '|' && self.peek(1) != '>' => two(self, Tok::PlusSat),
@@ -273,6 +280,18 @@ impl Lexer {
                         '*' if n == '%' => two(self, Tok::StarWrap),
                         '*' if n == '|' && self.peek(1) != '>' => two(self, Tok::StarSat),
                         '*' => Tok::Star,
+                        '/' if n == '*' => {
+                            while !(self.peek(0) == '*' && self.peek(1) == '/') && self.pos < self.chars.len() {
+                                self.bump();
+                            }
+                            if self.pos < self.chars.len() {
+                                self.bump();
+                                self.bump();
+                            }
+                            let sp = self.finish(start);
+                            self.err("M0001", sp, "unexpected `/*`; a comment starts with `//` and ends with its line");
+                            continue;
+                        }
                         '/' if n == '=' => two(self, Tok::SlashEq),
                         '/' => Tok::Slash,
                         '%' if n == '=' => two(self, Tok::PercentEq),
@@ -289,14 +308,42 @@ impl Lexer {
                         '>' => Tok::Gt,
                         '|' if n == '>' => two(self, Tok::Pipe),
                         '|' => Tok::Bar,
+                        // What other languages write, read as what is meant so that one slip
+                        // gives one message.
+                        '&' if n == '&' => {
+                            let t = two(self, Tok::And);
+                            let sp = self.finish(start);
+                            self.err("M0001", sp, "unexpected `&&`; use `and`");
+                            t
+                        }
+                        '!' => {
+                            let sp = self.finish(start);
+                            self.err("M0001", sp, "unexpected `!`; use `not` for negation");
+                            Tok::Not
+                        }
+                        '\'' => {
+                            let mut k = 0;
+                            while !matches!(self.peek(k), '\'' | '\n' | '\0') {
+                                k += 1;
+                            }
+                            for _ in 0..k + usize::from(self.peek(k) == '\'') {
+                                self.bump();
+                            }
+                            let sp = self.finish(start);
+                            self.err("M0001", sp, "unexpected `'`; a string is written with double quotes, `\"a\"`");
+                            Tok::Str(Vec::new())
+                        }
+                        '#' => {
+                            while !matches!(self.peek(0), '\n' | '\0') {
+                                self.bump();
+                            }
+                            let sp = self.finish(start);
+                            self.err("M0001", sp, "unexpected `#`; a comment starts with `//`");
+                            continue;
+                        }
                         _ => {
                             let sp = self.finish(start);
-                            let msg = if c == '!' {
-                                "unexpected `!`; use `not` for negation".to_string()
-                            } else {
-                                format!("unexpected character `{c}`")
-                            };
-                            self.err("M0001", sp, msg);
+                            self.err("M0001", sp, format!("unexpected character `{c}`"));
                             continue;
                         }
                     }

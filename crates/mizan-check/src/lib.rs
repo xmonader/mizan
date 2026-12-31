@@ -4,6 +4,7 @@
 mod check;
 mod affine;
 mod exclusive;
+mod hints;
 pub mod desugar;
 pub mod api;
 pub mod ffi;

@@ -1,0 +1,26 @@
+// Names of other languages: the message says what they are called here.
+// expect-stderr: the type is called `Int`
+// expect-stderr: the type is called `List[T]`
+// expect-stderr: print with `sys.out.print_line(text)`
+// expect-stderr: there is no null
+// expect-stderr: write `.len()`
+// expect-stderr: take the value with `match`
+// expect-error: M0101
+// expect-error: M0101
+// expect-error: M0101
+// expect-error: M0102
+// expect-error: M0102
+// expect-error: M0105
+// expect-error: M0105
+// expect-error: M0105
+fn f(a: int, b: Vec[Int]) -> Unit {
+  println("x")
+  let t = True
+  let n = null
+}
+
+fn g(xs: List[Int], o: Option[Int]) -> Unit {
+  let a = xs.length()
+  let b = xs.size
+  let c = o.unwrap()
+}

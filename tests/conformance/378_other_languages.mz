@@ -1,0 +1,58 @@
+// What other languages write gives one message each, which says what to write here.
+// expect-stderr: a comment starts with `//` and ends with its line
+// expect-stderr: found `range`, which is a reserved word
+// expect-stderr: found `scope`, which is a reserved word
+// expect-stderr: use `and`
+// expect-stderr: write `x += 1`
+// expect-stderr: there is no `c ? a : b`
+// expect-stderr: a function value is written `fn(x) => ...`
+// expect-stderr: a range is written `a ..< b`
+// expect-stderr: a record is made with parentheses: `P(field: value)`
+// expect-stderr: a record is made without `new`
+// expect-stderr: write `if c { a } else { b }`
+// expect-error: M0001
+// expect-error: M0001
+// expect-error: M0001
+// expect-error: M0001
+// expect-error: M0001
+// expect-error: M0001
+// expect-error: M0010
+// expect-error: M0010
+// expect-error: M0010
+// expect-error: M0010
+// expect-error: M0010
+// expect-error: M0010
+// expect-error: M0010
+// expect-error: M0010
+/* a comment
+   of two lines */
+fn a(range: Int) -> Int = 1
+
+fn b() -> Unit {
+  # a comment
+  let s = 'text'
+  let scope = 1
+}
+
+fn c(x: Int) -> Bool = x == 1 && !true
+
+fn d() -> Unit {
+  x++
+  let y = 1 == 1 ? 2 : 3
+}
+
+fn e() -> Int = [1].map(x => x + 1).len()
+
+fn f() -> Unit {
+  for i in 0..3 {}
+}
+
+fn g() -> Unit {
+  let p = P { x: 1 }
+}
+
+fn h() -> Unit {
+  let p = new P(x: 1)
+}
+
+fn i() -> Int = if true then 1 else 2

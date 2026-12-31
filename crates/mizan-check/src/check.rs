@@ -296,6 +296,15 @@ impl<'a> Ck<'a> {
         self.diags.push(Diagnostic::new(code, span, msg));
     }
 
+    /// `err` with a note, if there is one.
+    fn err_note(&mut self, code: &'static str, span: Span, msg: impl Into<String>, note: Option<String>) {
+        let d = Diagnostic::new(code, span, msg);
+        self.diags.push(match note {
+            Some(n) => d.with_note(n),
+            None => d,
+        });
+    }
+
     // ===== type variables =====
     fn fresh(&mut self) -> Ty {
         self.subst.push(None);
@@ -773,7 +782,7 @@ impl<'a> Ck<'a> {
                     }
                     return Ty::Named(n.clone(), a);
                 }
-                self.err("M0102", te.span, format!("unknown type `{n}`"));
+                self.err_note("M0102", te.span, format!("unknown type `{n}`"), crate::hints::ty(n));
                 Ty::Error
             }
         }
@@ -2787,7 +2796,7 @@ impl<'a> Ck<'a> {
             return Ty::Error;
         }
         let hint = if name == "none" { " (`none` is only valid as `scope(deadline: none)`)" } else { "" };
-        self.err("M0101", e.span, format!("unknown name `{name}`{hint}"));
+        self.err_note("M0101", e.span, format!("unknown name `{name}`{hint}"), crate::hints::value(name));
         Ty::Error
     }
 
@@ -3084,7 +3093,7 @@ impl<'a> Ck<'a> {
             let rt = self.infer(&args[0].value, None);
             return self.method(e, rt, &args[0].value, name, &args[1..]);
         }
-        self.err("M0101", callee.span, format!("unknown function `{name}`"));
+        self.err_note("M0101", callee.span, format!("unknown function `{name}`"), crate::hints::function(name));
         for a in args {
             self.infer(&a.value, None);
         }
@@ -3306,14 +3315,9 @@ impl<'a> Ck<'a> {
             return self.method(e, b, recv, name, args);
         }
         let z = self.zonk(&rt);
-        let option_like = matches!(z, Ty::Option(_) | Ty::Result(..));
-        // What Rust calls `unwrap_or`.
-        self.err("M0105", e.span, format!("no method `{name}` on type `{z}`"));
-        if option_like && name == "unwrap_or" {
-            if let Some(d) = self.diags.pop() {
-                self.diags.push(d.with_note("use `.or(x)`: the value, or `x` when there is none"));
-            }
-        }
+        let shown = z.to_string();
+        let on = shown.split('[').next().unwrap_or("");
+        self.err_note("M0105", e.span, format!("no method `{name}` on type `{z}`"), crate::hints::method(name, on));
         if matches!(name, "to_json" | "to_json_value") && matches!(z, Ty::Named(..)) {
             if let Some(d) = self.diags.pop() {
                 self.diags.push(d.with_note(format!("put `@derive(Json)` on the declaration of `{z}`")));
@@ -3771,8 +3775,10 @@ impl<'a> Ck<'a> {
             return self.field(e, b, name);
         }
         let z = self.zonk(&rt);
-        let hint = if matches!(&rt, Ty::Named(..) | Ty::Str | Ty::List(_)) { format!(" (to call a method write `.{name}()`)") } else { String::new() };
-        self.err("M0105", e.span, format!("type `{z}` has no field `{name}`{hint}"));
+        let shown = z.to_string();
+        let note = crate::hints::method(name, shown.split('[').next().unwrap_or(""));
+        let hint = if note.is_none() && matches!(&rt, Ty::Named(..) | Ty::Str | Ty::List(_)) { format!(" (to call a method write `.{name}()`)") } else { String::new() };
+        self.err_note("M0105", e.span, format!("type `{z}` has no field `{name}`{hint}"), note);
         Ty::Error
     }
 

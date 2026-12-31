@@ -67,8 +67,41 @@ impl Parser {
     }
     fn error<T>(&mut self, msg: impl Into<String>) -> P<T> {
         let sp = self.span();
-        self.diags.push(Diagnostic::new("M0010", sp, msg));
+        let d = Diagnostic::new("M0010", sp, msg);
+        self.diags.push(match self.hint() {
+            Some(n) => d.with_note(n),
+            None => d,
+        });
         Err(())
+    }
+    /// What to write instead, when the tokens here look like another language.
+    fn hint(&self) -> Option<String> {
+        let prev = self.pos.checked_sub(1).map(|i| &self.toks[i].tok);
+        let upper = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
+        Some(match (prev, self.peek()) {
+            (Some(Tok::Ident(_) | Tok::RParen), Tok::FatArrow) => "a function value is written `fn(x) => ...`".into(),
+            (_, Tok::DotDot) => "a range is written `a ..< b` (without `b`) or `a ..= b`".into(),
+            (Some(Tok::Ident(n)), Tok::LBrace) if upper(n) => format!("a record is made with parentheses: `{n}(field: value)`"),
+            (Some(Tok::Ident(n)), Tok::Ident(r)) if n == "new" => format!("a record is made without `new`: `{r}(field: value)`"),
+            (_, Tok::Ident(n)) if n == "then" => "write `if c { a } else { b }`".into(),
+            (Some(Tok::Question), _) => "there is no `c ? a : b`; write `if c { a } else { b }`".into(),
+            (_, Tok::Ident(n)) => match n.as_str() {
+                "struct" | "class" => "a type with fields is a `record`",
+                "interface" => "a set of methods that types implement is a `trait`",
+                "def" | "func" | "function" => "a function is declared with `fn`",
+                _ => return None,
+            }
+            .into(),
+            _ => return None,
+        })
+    }
+    /// `expected a name, found ...`, which says when a word is taken.
+    fn expected(&mut self, what: &str) -> P<()> {
+        let t = self.peek().clone();
+        match crate::lexer::KEYWORDS.iter().find(|(_, k)| *k == t) {
+            Some((k, _)) => self.error(format!("expected {what}, found `{k}`, which is a reserved word")),
+            None => self.error(format!("expected {what}, found {}", describe(&t))),
+        }
     }
     fn expect(&mut self, t: &Tok) -> P<Span> {
         if self.at(t) {
@@ -96,7 +129,10 @@ impl Parser {
                 let sp = self.bump().span;
                 Ok((s, sp))
             }
-            t => self.error(format!("expected a name, found {}", describe(&t))),
+            _ => {
+                self.expected("a name")?;
+                Err(())
+            }
         }
     }
     /// A name after `.`: identifiers, keywords (e.g. `.or(...)`) and tuple indices.
@@ -1386,7 +1422,10 @@ impl Parser {
                 }
                 PatKind::Tuple(ps)
             }
-            t => return self.error(format!("expected a pattern, found {}", describe(&t))),
+            _ => {
+                self.expected("a pattern")?;
+                return Err(());
+            }
         };
         Ok(Pattern { id: self.nid(), kind, span: start.to(self.prev_span()) })
     }
