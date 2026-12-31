@@ -12,6 +12,7 @@ A fenced block is treated by its info string:
   ```mizan fragment   a fragment that is not meant to compile: not checked
                       (counted and listed in the report)
 
+Every command gets the timeout, empty input and no terminal.
 Exit status is 1 when any sample fails, 0 otherwise.
 
 Usage: python3 docs/check_samples.py [--mizan PATH] [--timeout SECONDS] [--verbose]
@@ -22,6 +23,7 @@ import glob
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -111,14 +113,24 @@ def write_sample(tmp, rel, b):
 
 
 def run(cmd, timeout, cwd):
+    """Run a command with no input and no terminal, and stop all it started after `timeout`."""
     try:
-        p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return None, "timed out after %d s" % timeout
+        # A session of its own has no terminal to read from, and is a group that can be killed.
+        p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
     except OSError as e:
         return None, "cannot run %s: %s" % (cmd[0], e)
-    return p, None
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Killing `mizan` alone would leave its children holding the pipes open.
+        if hasattr(os, "killpg"):
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            p.kill()
+        p.communicate()
+        return None, "timed out after %d s" % timeout
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err), None
 
 
 def main():
