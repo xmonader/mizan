@@ -68,28 +68,39 @@ def blocks(path):
     return out
 
 
+def dependencies(name, body):
+    """The packages a sample in the README of pkg/<name> needs."""
+    used = {name}
+    for other in re.findall(r"^import\s+([a-z0-9_]+)\.", body, re.M):
+        if os.path.isfile(os.path.join(ROOT, "pkg", other, "mizan.toml")):
+            used.add(other)
+    return sorted(used)
+
+
 def write_sample(tmp, rel, b):
     """Write a sample to disk and return the path `mizan` takes.
 
     A sample in pkg/<name>/README.md imports modules of that package, so it
-    becomes a project in which <name> is a path dependency. Other samples are
-    single files.
+    becomes a project in which <name>, and any other package it imports, is a
+    path dependency. Other samples are single files.
     """
     name = b["line"]
     m = re.match(r"pkg/([^/]+)/README\.md$", rel)
     if m:
-        pkg = os.path.join(ROOT, "pkg", m.group(1))
         proj = os.path.join(tmp, "proj_%s_%d" % (m.group(1), name))
         os.makedirs(os.path.join(proj, "src"))
-        # The package's own manifest lists the capabilities its API uses; the
-        # sample's project must allow them.
-        with open(os.path.join(pkg, "mizan.toml"), encoding="utf-8") as f:
-            uses = re.search(r"^uses\s*=\s*\[([^\]]*)\]", f.read(), re.M)
-        allow = uses.group(1) if uses else ""
+        deps = ""
+        for dep in dependencies(m.group(1), b["body"]):
+            pkg = os.path.join(ROOT, "pkg", dep)
+            # The package's own manifest lists the capabilities its API uses; the
+            # sample's project must allow them.
+            with open(os.path.join(pkg, "mizan.toml"), encoding="utf-8") as f:
+                uses = re.search(r"^uses\s*=\s*\[([^\]]*)\]", f.read(), re.M)
+            allow = uses.group(1) if uses else ""
+            deps += '%s = { path = "%s", allow = [%s] }\n' % (dep, os.path.relpath(pkg, proj), allow)
         with open(os.path.join(proj, "mizan.toml"), "w", encoding="utf-8") as f:
             f.write('[package]\nname = "sample"\nversion = "0.1.0"\nauthors = ["docs"]\n'
-                    'license = "Apache-2.0"\n\n[dependencies]\n%s = { path = "%s", allow = [%s] }\n'
-                    % (m.group(1), os.path.relpath(pkg, proj), allow))
+                    'license = "Apache-2.0"\n\n[dependencies]\n' + deps)
         with open(os.path.join(proj, "src", "main.mz"), "w", encoding="utf-8") as f:
             f.write(b["body"])
         return proj
