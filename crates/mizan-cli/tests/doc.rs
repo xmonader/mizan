@@ -137,3 +137,11 @@ fn a_program_that_does_not_check_is_not_documented() {
     let (ok, out) = mizan(&dir, &["doc", "."]);
     assert!(!ok && out.contains("error[M"), "{out}");
 }
+
+#[test]
+fn a_single_file_has_all_its_samples_checked() {
+    let dir = project("file", &[]);
+    std::fs::write(dir.join("d.mz"), "// Twice `n`.\n//\n// ```\n// assert twice(3) == 7\n// ```\nfn twice(n: Int) -> Int = n * 2\n").unwrap();
+    let (ok, out) = mizan(&dir, &["doc", "d.mz", "--check"]);
+    assert!(!ok && out.contains("FAIL d.main.twice: sample 1"), "{out}");
+}

@@ -305,7 +305,9 @@ pub fn main(args: &[String]) -> u8 {
             return 1;
         }
     };
-    let docs = model::build(std::mem::take(&mut input.sources), o.private);
+    // In a single file nothing need be `pub`, and `--check` must not pass over a sample.
+    let file_only = !o.std && !o.targets.is_empty() && o.targets.iter().all(|t| Path::new(t).is_file());
+    let docs = model::build(std::mem::take(&mut input.sources), o.private || o.check && file_only);
     if let Some(name) = &o.show {
         return show(&docs, name);
     }

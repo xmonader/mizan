@@ -62,6 +62,7 @@ declarations is the body of a test:
 
 `mizan doc --check` compiles every sample of the packages it is given and runs their tests; a sample
 marked ` ```mizan fragment ` is skipped, and ` ```text ` is not Mizan. A `main` is compiled but not run.
+In a project the samples of private items are not looked at; in a single file all are.
 
 ## JSON
 
