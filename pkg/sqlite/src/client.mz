@@ -252,7 +252,9 @@ impl SqliteConnection {
       Err(f) => return Err(sc_error(f))
     }
     if not options.attach { sq_limit_attached(ffi, db: db, most: 0) }
-    if options.defensive and not sq_defensive(ffi, db: db) {
+    // A library without the mode is not defensive either way.
+    let done = sq_defensive(ffi, db: db, wanted: options.defensive)
+    if options.defensive and not done {
       return Err(
         SqlError.usage("this SQLite has no defensive mode; `defensive: false` opens without"),
       )

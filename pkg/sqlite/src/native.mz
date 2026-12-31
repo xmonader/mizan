@@ -247,10 +247,15 @@ pub fn sq_last_failure(ffi: Foreign, db: Db, code: Int) -> Failure = failure(
 
 pub fn sq_autocommit(ffi: Foreign, db: Db) -> Bool = sqlite3_get_autocommit(db.raw) != 0
 
-// SQL can no longer corrupt the database file. False when the library cannot do that.
-pub fn sq_defensive(ffi: Foreign, db: Db) -> Bool {
-  let (code, now) = sqlite3_db_config(db.raw, op: SQLITE_DBCONFIG_DEFENSIVE, enable: 1)
-  code == 0 and now == 1
+// When `wanted`, SQL can no longer corrupt the database file. Apple's SQLite starts with that on, so
+// `false` has to be said too. False when the library does not do as asked.
+pub fn sq_defensive(ffi: Foreign, db: Db, wanted: Bool) -> Bool {
+  let (code, now) = sqlite3_db_config(
+    db.raw,
+    op: SQLITE_DBCONFIG_DEFENSIVE,
+    enable: if wanted { 1 } else { 0 },
+  )
+  code == 0 and (now == 1) == wanted
 }
 
 // How many other databases a statement may attach.
