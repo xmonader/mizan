@@ -52,7 +52,7 @@ pub const BUILTINS: &[&str] = &[
     "to_set", "set_contains", "set_len", "set_is_empty", "set_to_list", 
     "set_intersection", "set_difference", 
     // networking (net.c)
-    "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_listen_backlog", "net_udp", "net_under", "net_connect_unix", "net_listen_unix",
+    "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_listen_backlog", "net_udp", "net_under", "net_connect_unix", "net_listen_unix", "net_lookup",
     "sock_set_timeout", "sock_clear_timeout", "sock_set_deadline", "sock_clear_deadline", "sock_time_left", "net_monotonic", "tlsl_accept_tcp", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",

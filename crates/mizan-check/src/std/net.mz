@@ -1,5 +1,5 @@
-// std.net: the error and datagram types of the `Net` capability (docs/net.md). `Net`
-// (`sys.net`), `TcpListener`, `TcpStream` and `UdpSocket` are built in.
+// std.net: the error and datagram types of the `Net` capability, and IP addresses and networks
+// (docs/net.md). `Net` (`sys.net`), `TcpListener`, `TcpStream` and `UdpSocket` are built in.
 //
 // ```
 // import std.net.{NetError}
@@ -46,4 +46,262 @@ impl NetError {
     NetClosed => "the connection is closed"
     NetOther(message: m) => m
   }
+}
+
+// ---------------------------------------------------------------- addresses
+
+// An IPv4 address (4 bytes) or an IPv6 address (16 bytes). Make one with `parse`, `from_bytes`
+// or `lookup`; `==` compares the bytes, so an IPv4 address is not equal to its IPv6 form
+// `::ffff:a.b.c.d`, though the tests below (`is_private`, ...) and `IpNetwork.contains` treat
+// the two alike.
+pub record IpAddr {
+  bytes: Bytes
+}
+
+// Addresses with the same first `prefix` bits (`10.0.0.0/8`, `fc00::/7`).
+pub record IpNetwork {
+  address: IpAddr
+  prefix: Int
+}
+
+// The number written by `text` in decimal, without a sign or a leading zero, up to `max`.
+fn ip_decimal(text: String, max: Int) -> Option[Int] {
+  let digits = Bytes.from_text(text)
+  if digits.is_empty() or digits.len() > 3 or digits.len() > 1 and digits[0] == 48 { return None }
+  var n = 0
+  for d in digits {
+    if d < 48 or d > 57 { return None }
+    n = n * 10 + d - 48
+  }
+  if n > max { None } else { Some(n) }
+}
+
+fn ip_v4(text: String) -> Option[Bytes] {
+  let parts = text.split(".")
+  if parts.len() != 4 { return None }
+  var out = Bytes.empty()
+  for part in parts {
+    out.push(ip_decimal(part, max: 255)?)
+  }
+  Some(out)
+}
+
+fn ip_hex(c: Int) -> Int {
+  if c >= 48 and c <= 57 { return c - 48 }
+  if c >= 97 and c <= 102 { return c - 87 }
+  if c >= 65 and c <= 70 { return c - 55 }
+  -1
+}
+
+// The bytes of `a:b:c`: groups of up to four hex digits, the last of which may be an IPv4
+// address when `dotted` is allowed. Nothing for an empty text.
+fn ip_groups(text: String, dotted: Bool) -> Option[Bytes] {
+  var out = Bytes.empty()
+  if text == "" { return Some(out) }
+  let groups = text.split(":")
+  for i in 0..<groups.len() {
+    let group = groups[i]
+    if dotted and i == groups.len() - 1 and group.contains(".") {
+      out.append(ip_v4(group)?)
+    } else {
+      let digits = Bytes.from_text(group)
+      if digits.is_empty() or digits.len() > 4 { return None }
+      var n = 0
+      for d in digits {
+        let value = ip_hex(d)
+        if value < 0 { return None }
+        n = n * 16 + value
+      }
+      out.push(n / 256)
+      out.push(n % 256)
+    }
+  }
+  Some(out)
+}
+
+fn ip_v6(text: String) -> Option[Bytes] {
+  let halves = text.split("::")
+  if halves.len() == 1 {
+    let all = ip_groups(text, dotted: true)?
+    return if all.len() == 16 { Some(all) } else { None }
+  }
+  if halves.len() != 2 { return None }
+  let head = ip_groups(halves[0], dotted: false)?
+  let tail = ip_groups(halves[1], dotted: true)?
+  // `::` stands for at least one group.
+  if head.len() + tail.len() > 14 { return None }
+  var out = head
+  out.append(Bytes.zeros(16 - head.len() - tail.len()))
+  out.append(tail)
+  Some(out)
+}
+
+fn ip_hex_text(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  var out = digits.slice(n % 16, n % 16 + 1)
+  var rest = n / 16
+  while rest > 0 {
+    out = digits.slice(rest % 16, rest % 16 + 1) + out
+    rest = rest / 16
+  }
+  out
+}
+
+// RFC 5952: lower case, the longest run of two or more zero groups (the first of equals) as `::`.
+fn ip_v6_text(b: Bytes) -> String {
+  var groups: List[Int] = []
+  for i in 0..<8 {
+    groups.push(b[2 * i] * 256 + b[2 * i + 1])
+  }
+  var best = 0
+  var length = 1
+  var start = 0
+  for i in 0..<8 {
+    if groups[i] != 0 {
+      start = i + 1
+    } else if i + 1 - start > length {
+      best = start
+      length = i + 1 - start
+    }
+  }
+  if length < 2 { return groups.map(fn(g) => ip_hex_text(g)).join(":") }
+  let head = groups.take(best).map(fn(g) => ip_hex_text(g)).join(":")
+  let tail = groups.skip(best + length).map(fn(g) => ip_hex_text(g)).join(":")
+  head + "::" + tail
+}
+
+// Is `b` an IPv4 address written as IPv6, `::ffff:a.b.c.d`?
+fn ip_mapped(b: Bytes) -> Bool = b.len() == 16 and b.take(10) == Bytes.zeros(10) and b[10] == 255 and b[11] == 255
+
+// The IPv4 address inside a mapped one, else the address as it is.
+fn ip_plain(b: Bytes) -> Bytes = if ip_mapped(b) { b.skip(12) } else { b }
+
+// Are the first `bits` bits of `a` and `b`, of one length, the same?
+fn ip_same(a: Bytes, b: Bytes, bits: Int) -> Bool {
+  for i in 0..<bits / 8 {
+    if a[i] != b[i] { return false }
+  }
+  let rest = bits % 8
+  if rest == 0 { return true }
+  let i = bits / 8
+  a[i].shift_right(8 - rest) == b[i].shift_right(8 - rest)
+}
+
+// `address` with every bit after the first `bits` cleared.
+fn ip_masked(address: Bytes, bits: Int) -> Bytes {
+  var out = Bytes.empty()
+  for i in 0..<address.len() {
+    let keep = (bits - 8 * i).clamp(0, 8)
+    out.push(address[i].shift_right(8 - keep).shift_left(8 - keep))
+  }
+  out
+}
+
+impl IpAddr {
+  // `192.0.2.1` or `2001:db8::1`, without brackets, a port or a zone. A number of an IPv4
+  // address with a leading zero is refused: some programs read it as octal.
+  pub fn parse(text: String) -> Option[IpAddr] {
+    if text.len() > 45 { return None }
+    let bytes = if text.contains(":") { ip_v6(text)? } else { ip_v4(text)? }
+    Some(IpAddr(bytes: bytes))
+  }
+
+  // The address made of 4 or 16 bytes.
+  pub fn from_bytes(bytes: Bytes) -> Option[IpAddr] {
+    if bytes.len() == 4 or bytes.len() == 16 { Some(IpAddr(bytes: bytes)) } else { None }
+  }
+
+  // The addresses of the host `name`, by `net.lookup`.
+  pub fn lookup(net: Net, name: String) -> Result[List[IpAddr], NetError] {
+    var out: List[IpAddr] = []
+    for text in net.lookup(name)? {
+      match IpAddr.parse(text) {
+        Some(address) => out.push(address)
+        None => {}
+      }
+    }
+    Ok(out)
+  }
+
+  // As text, IPv6 in the short form of RFC 5952.
+  pub fn to_text(self) -> String {
+    if self.bytes.len() == 4 { return self.bytes.to_list().map(fn(n) => "${n}").join(".") }
+    if ip_mapped(self.bytes) { return "::ffff:" + IpAddr(bytes: self.bytes.skip(12)).to_text() }
+    ip_v6_text(self.bytes)
+  }
+
+  // 4 bytes, not 16.
+  pub fn is_v4(self) -> Bool = self.bytes.len() == 4
+
+  // `127.0.0.0/8` or `::1`.
+  pub fn is_loopback(self) -> Bool {
+    let b = ip_plain(self.bytes)
+    if b.len() == 4 { b[0] == 127 } else { b.take(15) == Bytes.zeros(15) and b[15] == 1 }
+  }
+
+  // An address of a private network: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918)
+  // or `fc00::/7` (RFC 4193). Loopback and link-local addresses are not counted here: to keep a
+  // server from calling inward, refuse `is_loopback`, `is_private`, `is_link_local` and
+  // `is_unspecified`.
+  pub fn is_private(self) -> Bool {
+    let b = ip_plain(self.bytes)
+    if b.len() == 4 {
+      b[0] == 10 or b[0] == 172 and b[1] >= 16 and b[1] < 32 or b[0] == 192 and b[1] == 168
+    } else {
+      b[0].bit_and(0xfe) == 0xfc
+    }
+  }
+
+  // `169.254.0.0/16` or `fe80::/10`: only on the same link.
+  pub fn is_link_local(self) -> Bool {
+    let b = ip_plain(self.bytes)
+    if b.len() == 4 {
+      b[0] == 169 and b[1] == 254
+    } else {
+      b[0] == 0xfe and b[1].bit_and(0xc0) == 0x80
+    }
+  }
+
+  // `0.0.0.0` or `::`: no address.
+  pub fn is_unspecified(self) -> Bool {
+    let b = ip_plain(self.bytes)
+    b == Bytes.zeros(b.len())
+  }
+
+  // `224.0.0.0/4` or `ff00::/8`: a group of receivers.
+  pub fn is_multicast(self) -> Bool {
+    let b = ip_plain(self.bytes)
+    if b.len() == 4 { b[0].bit_and(0xf0) == 0xe0 } else { b[0] == 0xff }
+  }
+}
+
+impl IpNetwork {
+  // The network of `prefix` bits that `address` is in.
+  pub fn new(address: IpAddr, prefix: Int) -> IpNetwork
+    requires 0 <= prefix and prefix <= 8 * address.bytes.len()
+  {
+    IpNetwork(address: IpAddr(bytes: ip_masked(address.bytes, bits: prefix)), prefix: prefix)
+  }
+
+  // `10.0.0.0/8` or `2001:db8::/32`. The address must have no bit set after the prefix, so that
+  // a slip such as `10.0.0.1/8` is not read as the whole of `10.0.0.0/8`.
+  pub fn parse(text: String) -> Option[IpNetwork] {
+    let parts = text.split("/")
+    if parts.len() != 2 { return None }
+    let address = IpAddr.parse(parts[0])?
+    let prefix = ip_decimal(parts[1], max: 8 * address.bytes.len())?
+    if ip_masked(address.bytes, bits: prefix) != address.bytes { return None }
+    Some(IpNetwork(address: address, prefix: prefix))
+  }
+
+  // Is `ip` in the network? An IPv4 address written as IPv6 is in the IPv4 networks that hold
+  // it.
+  pub fn contains(self, ip: IpAddr) -> Bool {
+    var b = ip.bytes
+    if self.address.bytes.len() == 4 { b = ip_plain(b) }
+    b.len() == self.address.bytes.len() and ip_same(b, b: self.address.bytes, bits: self.prefix)
+  }
+
+  // As `address/prefix`.
+  pub fn to_text(self) -> String = "${self.address.to_text()}/${self.prefix}"
 }

@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.net` has `IpAddr` and `IpNetwork`, and `net.lookup` gives the addresses of a name.
 - `std.encoding` has `Base32`.
 - `std.stats`: exact sums, mean, median, variance, standard deviation and quantiles.
 - `List` has `group_by`, `partition`, `min_by`, `max_by`, `permutations` and `combinations`; `Map`

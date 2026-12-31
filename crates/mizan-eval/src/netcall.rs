@@ -249,6 +249,7 @@ impl<'a> Interp<'a> {
                 q.root = Some(root);
                 wrap(Obj::Cap(q))
             }
+            (Obj::Cap(p), "net_lookup") => self.lookup(p, &str_of(a0), span)?,
             (Obj::Cap(p), "net_connect_unix") => self.connect_unix(p, &str_of(a0), span)?,
             (Obj::Cap(p), "net_listen_unix") => self.listen_unix(p, &str_of(a0))?,
             (Obj::UnixListener(l), "sock_close") => {
@@ -546,6 +547,59 @@ impl<'a> Interp<'a> {
             Err(last)
         };
         Ok(self.connect_thread(addr, limit, tcp, span)?.map(|s| (s, None)))
+    }
+
+    /// `net.lookup(name)`: a `Result[List[String], NetError]`.
+    fn lookup(&mut self, p: &Policy, name: &str, span: Span) -> R<Value<'a>> {
+        if name.is_empty() || name.len() > 253 || name.contains('\0') {
+            return Ok(other(format!("`{name}` is not a host name")));
+        }
+        // A `Net` for one host looks up that one; one under a directory has no names.
+        if p.nothing || p.root.is_some() || p.host.as_ref().is_some_and(|h| !h.eq_ignore_ascii_case(name)) {
+            return Ok(denied(name, p));
+        }
+        let list = |found: Vec<String>| {
+            let mut all: Vec<Value<'a>> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for a in found {
+                if seen.insert(a.clone()) {
+                    all.push(string(a));
+                }
+            }
+            ok(Value::List(Rc::new(all)))
+        };
+        if p.fake.is_some() {
+            return Ok(if name.parse::<std::net::IpAddr>().is_ok() {
+                list(vec![name.to_string()])
+            } else if name.eq_ignore_ascii_case("localhost") {
+                list(vec!["127.0.0.1".into(), "::1".into()])
+            } else {
+                other(format!("{name}: failed to lookup address information: Name or service not known"))
+            });
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done, signal) = match iowait::signal() {
+            Ok(x) => x,
+            Err(e) => return Ok(io_err(name, &e)),
+        };
+        let host = name.to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send((host.as_str(), 0).to_socket_addrs().map(|all| all.map(|a| a.ip().to_string()).collect::<Vec<_>>()));
+            done.raise();
+        });
+        let mut poll = Poll { deadline: Instant::now().checked_add(Duration::from_secs(30)), hard: None };
+        loop {
+            match rx.try_recv() {
+                Ok(Ok(found)) => return Ok(list(found)),
+                Ok(Err(e)) => return Ok(io_err(name, &e)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if !self.io_pause(&format!("look up {name}"), signal.fd(), false, &mut poll, span)? {
+                        return Ok(timed_out(name));
+                    }
+                }
+                Err(_) => return Ok(other(format!("{name}: the looking-up thread failed"))),
+            }
+        }
     }
 
     /// Run the blocking `connect` on a thread of its own and wait for it, for `limit` at most.

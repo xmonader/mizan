@@ -32,6 +32,7 @@ fn fetch_banner(net: Net) -> Result[Option[String], NetError] {
 | `net.listen("addr:port")` | `Result[TcpListener, NetError]` (port 0 picks a free port) |
 | `net.udp("addr:port")` | `Result[UdpSocket, NetError]` |
 | `net.connect_unix(path)`, `net.listen_unix(path)`, `net.under(dir)` | see [Unix domain sockets](#unix-domain-sockets) |
+| `net.lookup("host")` | `Result[List[String], NetError]`: the addresses of a name, 30 s at most ([addresses](#addresses)) |
 | `net.monotonic()` | a `Duration` since an arbitrary fixed point, for measuring time |
 | `net.tls_connect("host:port")`, `net.tls_connect_with(addr, config)` | `Result[TlsStream, TlsError]` ([tls.md](tls.md)) |
 | `net.tls_upgrade(stream, server_name, config)` | `Result[TlsStream, TlsError]`: TLS on an open stream ([tls.md](tls.md)) |
@@ -69,6 +70,35 @@ Data on the wire is `Bytes` ([stdlib.md](stdlib.md)): `read`, `read_exact`, `rea
 decodes strictly, `Bytes.from_text(s)` encodes, and `Bytes.from_list` and `to_list` convert to and
 from `List[Int]`. `read_line` and `Datagram.text` are text: invalid sequences become U+FFFD, as with
 `b.to_text_lossy()`.
+
+## Addresses
+
+`std.net` has `IpAddr` and `IpNetwork`:
+
+```mizan
+import std.net.{IpAddr, IpNetwork}
+
+fn main(sys: System) -> Unit {
+  match (IpNetwork.parse("10.0.0.0/8"), IpAddr.parse("10.1.2.3")) {
+    (Some(network), Some(address)) => sys.out.print_line(
+      "${address.to_text()} ${network.contains(address)} ${address.is_private()}",
+    )
+    _ => sys.out.print_line("not an address")
+  }
+}
+```
+
+`parse` takes the usual forms of IPv4 and IPv6, without a port, brackets or a zone, and refuses
+leading zeros in IPv4; `to_text` writes IPv6 as RFC 5952 says. `is_loopback`, `is_private`,
+`is_link_local`, `is_unspecified` and `is_multicast` treat `::ffff:a.b.c.d` as the IPv4 address it
+holds, and so does `IpNetwork.contains`. `IpNetwork.parse` refuses an address with bits set after
+the prefix; `IpNetwork.new(address, prefix:)` clears them.
+
+`net.lookup(name)` gives the addresses of a name as text, and `IpAddr.lookup(net, name:)` as
+values. A `Net` narrowed to a host looks up only that name, and one `under` a directory none.
+`Net.fake()` knows `localhost` and addresses written out. Checking the addresses of a name and
+then connecting by name looks it up twice, and the answers may differ: connect to the checked
+address.
 
 ## Blocking I/O and the scheduler
 

@@ -1,0 +1,68 @@
+// IP addresses and networks, and looking up names.
+// expect-output: 2001:db8::1:0:0:1 false false
+// expect-output: ::ffff:10.0.0.1 true false
+// expect-output: 127.0.0.1 false true
+// expect-output: None None None None
+// expect-output: 10.0.0.0/8 true false true
+// expect-output: fc00::/7 true false
+// expect-output: 192.168.4.0/22 None None
+// expect-output: 0.0.0.0/0 true false
+// expect-output: Ok(["127.0.0.1", "::1"]) Ok(["10.1.2.3"])
+// expect-output: net.other net.denied net.other
+// expect-output: [true, true]
+import std.net.{Net, NetError, IpAddr, IpNetwork}
+
+fn show(sys: System, text: String) -> Unit {
+  match IpAddr.parse(text) {
+    Some(a) => sys.out.print_line("${a.to_text()} ${a.is_private()} ${a.is_loopback()}")
+    None => sys.out.print_line("not an address")
+  }
+}
+
+fn inside(network: String, ips: List[String]) -> String {
+  match IpNetwork.parse(network) {
+    Some(n) => {
+      var out = n.to_text()
+      for text in ips {
+        match IpAddr.parse(text) {
+          Some(a) => { out = "${out} ${n.contains(a)}" }
+          None => { out = "${out} ?" }
+        }
+      }
+      out
+    }
+    None => "None"
+  }
+}
+
+fn code(result: Result[List[String], NetError]) -> String = match result {
+  Ok(found) => "${found}"
+  Err(e) => e.code()
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  show(sys, text: "2001:DB8:0:0:1:0:0:1")
+  show(sys, text: "::ffff:a00:1")
+  show(sys, text: "127.0.0.1")
+  out.print_line(
+    "${IpAddr.parse("010.0.0.1")} ${IpAddr.parse("1.2.3")} ${IpAddr.parse("::1%lo")} ${IpAddr.parse("[::1]")}",
+  )
+  out.print_line(inside("10.0.0.0/8", ips: ["10.200.0.1", "11.0.0.1", "::ffff:10.0.0.1"]))
+  out.print_line(inside("fc00::/7", ips: ["fd12::1", "10.0.0.1"]))
+  let odd = match IpAddr.parse("192.168.5.77") {
+    Some(a) => IpNetwork.new(a, prefix: 22).to_text()
+    None => ""
+  }
+  out.print_line("${odd} ${IpNetwork.parse("10.0.0.1/8")} ${IpNetwork.parse("10.0.0.0/33")}")
+  out.print_line(inside("0.0.0.0/0", ips: ["8.8.8.8", "::1"]))
+  let fake = Net.fake()
+  out.print_line("${fake.lookup("localhost")} ${fake.lookup("10.1.2.3")}")
+  out.print_line(
+    "${code(fake.lookup("example.com"))} ${code(sys.net.only("example.com").lookup("localhost"))} ${code(sys.net.lookup("no-such-host.invalid"))}",
+  )
+  match IpAddr.lookup(sys.net, name: "localhost") {
+    Ok(all) => out.print_line("${[not all.is_empty(), all.all(fn(a) => a.is_loopback())]}")
+    Err(e) => out.print_line(e.message())
+  }
+}

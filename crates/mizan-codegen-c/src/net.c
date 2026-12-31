@@ -378,7 +378,8 @@ static struct addrinfo *mz_resolve(const char *addr, int socktype, char **err, i
 /* ----- connect on a helper thread ----- */
 /* `wake` is the write end of a pipe the thread closes once `state` is set; the task waits for the
  * read end, `rfd`, which it closes. */
-typedef struct { char *addr; int64_t limit_ms; int fd, eno, rfd, wake; char *err; int state; /* 0 running, 1 done, 2 abandoned */ char unix_sock; } MzConn;
+typedef struct { char *addr; int64_t limit_ms; int fd, eno, rfd, wake; char *err; int state; /* 0 running, 1 done, 2 abandoned */ char unix_sock; char *found; /* the addresses of a lookup, one a line */ } MzConn;
+enum { MZ_CONN_TCP, MZ_CONN_UNIX, MZ_CONN_LOOKUP };
 /* The address of the Unix socket `path`; 0 when it does not fit. */
 static int mz_unix_addr(const char *path, struct sockaddr_un *sa) {
     memset(sa, 0, sizeof *sa);
@@ -414,7 +415,30 @@ static void *mz_conn_thread(void *p) {
     char *err; int eno;
     struct addrinfo *res = NULL;
     int fd = -1;
-    if (c->unix_sock) {
+    if (c->unix_sock == MZ_CONN_LOOKUP) {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_socktype = SOCK_STREAM;
+        err = NULL; eno = 0;
+        struct addrinfo *list = NULL;
+        int g = getaddrinfo(c->addr, NULL, &hints, &list);
+        if (g == EAI_SYSTEM) eno = errno;
+        else if (g) err = mz_fmt("failed to lookup address information: %s", gai_strerror(g));
+        else {
+            MzSB b; sb_init(&b);
+            for (struct addrinfo *ai = list; ai; ai = ai->ai_next) {
+                char text[64];
+                const void *bits = ai->ai_family == AF_INET ? (const void *)&((struct sockaddr_in *)ai->ai_addr)->sin_addr
+                                 : ai->ai_family == AF_INET6 ? (const void *)&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr : NULL;
+                if (bits && inet_ntop(ai->ai_family, bits, text, sizeof text)) { sb_puts(&b, text); sb_ch(&b, '\n'); }
+            }
+            sb_ch(&b, 0);
+            V all = sb_done(&b);
+            c->found = mz_dupstr(STR(all)->s);
+            mz_drop(all);
+            freeaddrinfo(list);
+        }
+    } else if (c->unix_sock) {
         struct sockaddr_un sa;
         err = NULL; eno = 0;
         if (!mz_unix_addr(c->addr, &sa)) err = mz_dupstr("path must be shorter than SUN_LEN");
@@ -435,7 +459,7 @@ static void *mz_conn_thread(void *p) {
     int wake = c->wake;
     if (__atomic_exchange_n(&c->state, 1, __ATOMIC_ACQ_REL) == 2) {
         if (fd >= 0) close(fd);
-        free(c->err); free(c->addr); free(c);
+        free(c->found); free(c->err); free(c->addr); free(c);
     }
     close(wake);
     return NULL;
@@ -444,7 +468,7 @@ static void mz_conn_abandon(MzConn *c) {
     close(c->rfd);
     if (__atomic_exchange_n(&c->state, 2, __ATOMIC_ACQ_REL) == 1) {
         if (c->fd >= 0) close(c->fd);
-        free(c->err); free(c->addr); free(c);
+        free(c->found); free(c->err); free(c->addr); free(c);
     }
 }
 static int mz_fake_wild(const char *h) { return !strcmp(h, "0.0.0.0") || !strcmp(h, "::"); }
@@ -577,18 +601,18 @@ static MzDgram *mz_fake_recv(MzNet *n, int fd) {
     if (!d) errno = EAGAIN;
     return d;
 }
-/* Connect to `addr` (a path when `unix_sock`) on a thread of its own and wait for it: the
- * socket, or -1 with the Result.Err in `*out`. */
-static int mz_connect_thread(const char *addr, int unix_sock, int64_t limit_ms, const char *site, V *out, const char **fail) {
+/* Connect to `addr` (a path, or a name to look up, by `kind`) on a thread of its own and wait
+ * for it: the finished `MzConn`, the caller's to free, or NULL with the Result.Err in `*out`. */
+static MzConn *mz_conn_run(const char *addr, int kind, int64_t limit_ms, const char *site, V *out, const char **fail) {
     MzConn *c = mz_galloc(sizeof *c);
     memset(c, 0, sizeof *c);
-    c->addr = mz_dupstr(addr); c->limit_ms = limit_ms; c->fd = -1; c->unix_sock = (char)unix_sock;
+    c->addr = mz_dupstr(addr); c->limit_ms = limit_ms; c->fd = -1; c->unix_sock = (char)kind;
     int done[2];
     if (pipe(done)) {
         int e = errno;
         free(c->addr); free(c);
         *out = mz_net_io_err(addr, e, NULL);
-        return -1;
+        return NULL;
     }
     fcntl(done[0], F_SETFD, FD_CLOEXEC);
     fcntl(done[1], F_SETFD, FD_CLOEXEC);
@@ -604,13 +628,13 @@ static int mz_connect_thread(const char *addr, int unix_sock, int64_t limit_ms, 
         free(c->addr); free(c);
         char *m = mz_fmt("%s: the connecting thread failed", addr);
         *out = mz_net_errs(NE_OTHER, m); free(m);
-        return -1;
+        return NULL;
     }
     pthread_attr_destroy(&at);
     /* the limit bounds the whole of it, name resolution included */
     MzPoll poll = {mz_after_ms(limit_ms), -1};
     int rfd = done[0];
-    char *what = mz_fmt("connect to %s", addr);
+    char *what = mz_fmt(kind == MZ_CONN_LOOKUP ? "look up %s" : "connect to %s", addr);
     while (__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) == 0) {
         /* an actor handler cannot block: this panics (the thread then frees `c` itself) */
         if (mz_hdepth > 0) { mz_conn_abandon(c); mz_io_pause(what, &rfd, rfd, POLLIN, &poll, site); }
@@ -620,17 +644,23 @@ static int mz_connect_thread(const char *addr, int unix_sock, int64_t limit_ms, 
             free(what);
             mz_conn_abandon(c);
             *out = mz_net_timeout(addr);
-            return -1;
+            return NULL;
         }
         if (r < 0) {
             free(what);
             mz_conn_abandon(c);
-            if (fail) { *fail = e; return -1; }
+            if (fail) { *fail = e; return NULL; }
             mz_block_panic(e, site);
         }
     }
     free(what);
     close(rfd);
+    return c;
+}
+/* The socket, or -1 with the Result.Err in `*out`. */
+static int mz_connect_thread(const char *addr, int unix_sock, int64_t limit_ms, const char *site, V *out, const char **fail) {
+    MzConn *c = mz_conn_run(addr, unix_sock, limit_ms, site, out, fail);
+    if (!c) return -1;
     int fd = c->fd;
     if (fd < 0) *out = mz_net_io_err(addr, c->eno, c->err);
     free(c->err); free(c->addr); free(c);
@@ -850,6 +880,48 @@ static V mz_net_connect(V r, V a0, int64_t limit_ms, const char *site) {
     return v;
 #else
     (void)r; (void)a0; (void)limit_ms;
+    mz_panic(site, "networking needs a Unix system in native programs");
+#endif
+}
+/* The addresses in `found`, one a line, each once. */
+static V mz_addr_list(const char *found) {
+    MzVec *all = mz_vec_new(0);
+    for (const char *p = found; *p;) {
+        const char *end = strchr(p, '\n');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        int seen = 0;
+        for (int64_t i = 0; i < all->len && !seen; i++) seen = (size_t)STR(all->a[i])->len == n && !memcmp(STR(all->a[i])->s, p, n);
+        if (!seen) mz_vec_push(all, mz_str(p, (int64_t)n));
+        p += n + (end != NULL);
+    }
+    return mz_ok(mz_obj(T_LIST, all));
+}
+BI(net_lookup) {
+    UNUSED;
+#ifdef MZ_NET
+    MzNet *p = NET(r);
+    const char *name = STR(a0)->s;
+    size_t n = (size_t)STR(a0)->len;
+    if (!n || n > 253 || strlen(name) != n) {
+        MzSB b; sb_init(&b);
+        sb_ch(&b, '`'); sb_put(&b, name, n); sb_puts(&b, "` is not a host name");
+        return mz_net_err(NE_OTHER, sb_done(&b));
+    }
+    if (p->pnothing || p->root || (p->phost && strcasecmp(p->phost, name))) return mz_net_denied(name, p);
+    if (p->fake) {
+        unsigned char bits[16];
+        if (inet_pton(AF_INET, name, bits) == 1 || inet_pton(AF_INET6, name, bits) == 1) return mz_addr_list(name);
+        if (!strcasecmp(name, "localhost")) return mz_addr_list("127.0.0.1\n::1");
+        return mz_net_io_err(name, 0, "failed to lookup address information: Name or service not known");
+    }
+    V e;
+    MzConn *c = mz_conn_run(name, MZ_CONN_LOOKUP, 30000, site, &e, NULL);
+    if (!c) return e;
+    V v = c->found ? mz_addr_list(c->found) : mz_net_io_err(name, c->eno, c->err);
+    free(c->found); free(c->err); free(c->addr); free(c);
+    return v;
+#else
+    (void)r; (void)a0;
     mz_panic(site, "networking needs a Unix system in native programs");
 #endif
 }

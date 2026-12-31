@@ -719,6 +719,7 @@ listen_backlog(address: String, backlog: Int) -> Result[TcpListener, NetError] |
 udp(address: String) -> Result[UdpSocket, NetError] | A UDP socket bound to `host:port`.
 connect_unix(path: Path) -> Result[TcpStream, NetError] | Connects to a Unix domain socket.
 listen_unix(path: Path) -> Result[TcpListener, NetError] | Listens on a Unix domain socket.
+lookup(name: String) -> Result[List[String], NetError] | The addresses of a host name, as text; `IpAddr.parse` reads them.
 tls_connect(address: String) -> Result[TlsStream, TlsError] | A TLS connection, checked against the system's certificates.
 tls_connect_with(address: String, config: TlsClientConfig) -> Result[TlsStream, TlsError] | A TLS connection with these settings.
 tls_upgrade(stream: TcpStream, name: String, config: TlsClientConfig) -> Result[TlsStream, TlsError] | Starts TLS as a client on an open connection, as STARTTLS does.
