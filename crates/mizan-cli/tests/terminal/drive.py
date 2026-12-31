@@ -91,8 +91,16 @@ for how in ("key", "signal"):
     os.kill(p.pid, signal.SIGCONT)
     p.expect(b"<ENTER>")
     assert p.raw()
-    p.key(b"a")
-    p.expect(b"got a resumes 1")
+    # The screen is entered first and the resume counted right after (so what a program draws once
+    # it sees the count stays): a key in between still sees the old count.
+    resumes = b"0"
+    while resumes == b"0":
+        p.key(b"a")
+        p.expect(b"got a resumes ")
+        while b"\n" not in p.out:
+            p.read(0.05)
+        resumes = p.out.split(b"\n", 1)[0].strip()
+    assert resumes == b"1", resumes
     p.key(b"q")
     p.expect(b"<LEAVE>")
     assert p.ends() == 0
