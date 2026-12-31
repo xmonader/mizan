@@ -92,7 +92,7 @@ counts. A socket's `set_timeout` and `set_deadline`, when earlier, still return 
 `std.multipart` reads and writes `multipart/form-data`. A `MultipartReader` is fed the body as
 it arrives and gives events, so that an upload of any size passes through without being held:
 
-```mizan
+```mizan fragment
 var reader = MultipartReader.new(exchange.request.header("content-type").or(""), limits: MultipartLimits.new())?
 while true {
   match reader.next()? {
@@ -124,7 +124,7 @@ comes from a hash of the form, so no part can contain it.
 A `CookieJar` keeps what servers set and sends it back where it belongs (RFC 6265). It reads the
 time from the `Clock` it is made with, so `Clock.fake` tests expiry.
 
-```mizan
+```mizan fragment
 var jar = CookieJar.new(sys.clock)
 let client = HttpClient.new().follow_redirects(5)
 let r = jar.send(client, net: sys.net, call: HttpCall.get("https://example.com/login"))?
@@ -150,7 +150,7 @@ listens at its port for that host (a listener on `0.0.0.0` takes any host; `loca
 port. The `peer_addr` and `local_addr` of a stream are empty, and there is no UDP and no
 `tls_listen`. Native programs need Unix for it, as for all networking.
 
-```mizan
+```mizan fragment
 let net = Net.fake()
 let listener = net.listen("127.0.0.1:80")?
 let client = net.connect("localhost:80")?
