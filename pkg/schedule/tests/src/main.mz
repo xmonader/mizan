@@ -1,0 +1,340 @@
+// The tests of pkg/schedule: `mizan run pkg/schedule/tests` (after `mizan pkg lock`).
+module main
+
+import check.{Checks}
+import vectors.{vectors}
+import schedule.retry.{RetryPolicy, Jitter, retry}
+import schedule.cron.{Cron, CronError}
+import schedule.runner.{Firing, Schedule, run_schedule}
+import std.rand.{Rng}
+import std.time.{Clock, Instant, DateTime}
+import std.timezone.{Timezone}
+
+// What `retry` did: the times of the attempts, and the result.
+actor Log {
+  var times: List[Int] = []
+
+  on note(at: Int) -> Int {
+    times.push(at)
+    times.len()
+  }
+  on all() -> List[Int] {
+    times
+  }
+}
+
+// Fails until attempt `ok_at`; errors are the attempt's number, or -1 for one not to retry.
+fn run(
+  t: Checks,
+  tasks: Scope,
+  policy: RetryPolicy,
+  ok_at: Int,
+  fatal_at: Int,
+  want: String,
+  what: String,
+) -> Checks {
+  var t2 = t
+  let clock = Clock.fake(0)
+  let log = tasks.start(Log())
+  let result: Result[Int, Int] = retry(
+    policy,
+    clock: clock,
+    work: fn() {
+      let n = log.ask(note(clock.ticks().to_millis())).or(0)
+      if n == ok_at { Ok(n) } else if n == fatal_at { Err(-1) } else { Err(n) }
+    },
+    when: fn(e) => e >= 0,
+  )
+  t2.eq("${result} at ${log.ask(all()).or([])}", want: want, what: what)
+  t2
+}
+
+fn retries(before: Checks, tasks: Scope) -> Checks {
+  var t = before
+  let fixed = RetryPolicy.constant(10.millis)
+  t = run(
+    t,
+    tasks: tasks,
+    policy: fixed,
+    ok_at: 1,
+    fatal_at: 0,
+    want: "Ok(1) at [0]",
+    what: "first time",
+  )
+  t = run(
+    t,
+    tasks: tasks,
+    policy: fixed,
+    ok_at: 3,
+    fatal_at: 0,
+    want: "Ok(3) at [0, 10, 20]",
+    what: "third time",
+  )
+  t = run(
+    t,
+    tasks: tasks,
+    policy: fixed,
+    ok_at: 9,
+    fatal_at: 0,
+    want: "Err(3) at [0, 10, 20]",
+    what: "gives up",
+  )
+  t = run(
+    t,
+    tasks: tasks,
+    policy: fixed,
+    ok_at: 9,
+    fatal_at: 2,
+    want: "Err(-1) at [0, 10]",
+    what: "not this error",
+  )
+  let growing = RetryPolicy.exponential(10.millis, max: 45.millis, attempts: Some(6))
+  t = run(
+    t,
+    tasks: tasks,
+    policy: growing,
+    ok_at: 9,
+    fatal_at: 0,
+    want: "Err(6) at [0, 10, 30, 70, 115, 160]",
+    what: "exponential",
+  )
+  let timed = RetryPolicy.exponential(10.millis, max: 1.seconds, attempts: None).with_max_time(
+    100.millis,
+  )
+  t = run(
+    t,
+    tasks: tasks,
+    policy: timed,
+    ok_at: 99,
+    fatal_at: 0,
+    want: "Err(4) at [0, 10, 30, 70]",
+    what: "total time",
+  )
+  t.eq(
+    RetryPolicy.exponential(60.minutes, max: 60000000.minutes, factor: 1000000).delay_after(50).to_millis(),
+    want: 3600000000000,
+    what: "no overflow",
+  )
+
+  // Jitter stays within its bounds and varies.
+  let clock = Clock.fake(0)
+  let full = RetryPolicy.constant(100.millis, attempts: None).with_jitter(
+    FullJitter(rng: Rng.seeded(1)),
+  )
+  let equal = RetryPolicy.constant(100.millis, attempts: None).with_jitter(
+    EqualJitter(rng: Rng.seeded(1)),
+  )
+  var a = full.delays(clock)
+  var b = equal.delays(clock)
+  var low = 1000
+  var high = 0
+  var low2 = 1000
+  var high2 = 0
+  for _ in 0..<500 {
+    let x = a.next_delay().or(0.millis).to_millis()
+    let y = b.next_delay().or(0.millis).to_millis()
+    low = low.min(x)
+    high = high.max(x)
+    low2 = low2.min(y)
+    high2 = high2.max(y)
+  }
+  t.that(low >= 0 and low < 20 and high <= 100 and high > 80, what: "full jitter ${low}..${high}")
+  t.that(
+    low2 >= 50 and low2 < 60 and high2 <= 100 and high2 > 90,
+    what: "equal jitter ${low2}..${high2}",
+  )
+  t
+}
+
+// Cancelling the scope ends a retry that would wait for an hour, or never wait at all.
+fn cancelled(before: Checks, clock: Clock) -> Checks {
+  var t = before
+  let start = clock.ticks().to_millis()
+  scope(deadline: 60.seconds) { s =>
+    let _ = s.spawn(fn() {
+      let r: Result[Int, String] = retry(
+        RetryPolicy.constant(60.minutes),
+        clock: clock,
+        work: fn() => Err("no"),
+      )
+      r.is_ok()
+    })
+    let _ = s.spawn(fn() {
+      let r: Result[Int, String] = retry(
+        RetryPolicy.constant(0.millis, attempts: None),
+        clock: clock,
+        work: fn() => Err("no"),
+      )
+      r.is_ok()
+    })
+    clock.sleep(20.millis)
+    s.cancel()
+  }
+  t.that(clock.ticks().to_millis() - start < 30000, what: "cancelled")
+  t
+}
+
+fn zone(name: String, data: Bytes) -> Timezone {
+  match Timezone.parse(name, data: data) {
+    Ok(z) => z
+    Err(_) => Timezone.utc()
+  }
+}
+
+fn iso(ms: Int) -> String = DateTime.from_unix_millis(ms).format_iso()
+
+fn parse_errors(before: Checks) -> Checks {
+  var t = before
+  let bad = [
+    "",
+    "* * * *",
+    "* * * * * *",
+    "60 * * * *",
+    "* 24 * * *",
+    "* * 0 * *",
+    "* * 32 * *",
+    "* * * 13 *",
+    "* * * * 8",
+    "*/0 * * * *",
+    "5-1 * * * *",
+    "1-2-3 * * * *",
+    "1/2/3 * * * *",
+    "a * * * *",
+    "-1 * * * *",
+    "+1 * * * *",
+    "1, * * * *",
+    "@reboot",
+    "* * * foo *",
+    "99999999999999999999 * * * *",
+  ]
+  for line in bad {
+    t.that(Cron.parse(line).is_err(), what: "`${line}` is refused")
+  }
+  for line in ["@daily", "0 0 * JAN-mar Mon,7", " 5/15  *  *  *  * ", "0 0 30 2 *"] {
+    t.that(Cron.parse(line).is_ok(), what: "`${line}` parses")
+  }
+  // Damaged input gives an answer, never a panic.
+  let alphabet = ["0", "1", "9", " ", "*", "/", "-", ",", "@", "a", "j", "é", "daily"]
+  let rng = Rng.seeded(3)
+  var parsed = 0
+  for _ in 0..<3000 {
+    var chars = "1-5,7/2 */3 1,15 jan-jun mon".chars()
+    for _ in 0..<rng.int_in(1, 4) {
+      let at = rng.int_in(0, chars.len() - 1)
+      match rng.int_in(0, 2) {
+        0 => { chars[at] = alphabet[rng.int_in(0, alphabet.len() - 1)] }
+        1 => chars.insert(at, x: alphabet[rng.int_in(0, alphabet.len() - 1)])
+        _ => { let _ = chars.remove(at) }
+      }
+    }
+    if Cron.parse(chars.join("")).is_ok() { parsed += 1 }
+  }
+  t.that(parsed > 0 and parsed < 2000, what: "damaged lines: ${parsed} parse")
+  t
+}
+
+fn cron_runs(before: Checks) -> Checks {
+  var t = before
+  let zones = Map.from(
+    [
+      ("London", zone("London", data: embed_bytes!("zones/London"))),
+      ("New_York", zone("New_York", data: embed_bytes!("zones/New_York"))),
+      ("Lord_Howe", zone("Lord_Howe", data: embed_bytes!("zones/Lord_Howe"))),
+    ],
+  )
+  for v in vectors() {
+    match (Cron.parse(v.line), zones.get(v.zone)) {
+      (Ok(cron), Some(z)) => {
+        var at = Instant(unix_millis: v.start)
+        for want in v.runs {
+          match cron.next(at, zone: z) {
+            Some(next) => {
+              if next.unix_millis != want {
+                t.that(
+                  false,
+                  what: "${v.line} in ${v.zone} after ${iso(at.unix_millis)}: ${iso(next.unix_millis)}, not ${iso(want)}",
+                )
+                break
+              }
+              at = next
+            }
+            None => {
+              t.that(false, what: "${v.line} in ${v.zone}: no run")
+              break
+            }
+          }
+        }
+        t.that(true, what: v.line)
+      }
+      _ => t.that(false, what: "${v.line}: setup")
+    }
+  }
+  match Cron.parse("0 0 30 2 *") {
+    Ok(c) => t.that(c.next(Instant(unix_millis: 0), zone: Timezone.utc()).is_none(), what: "never")
+    Err(e) => t.that(false, what: e.message)
+  }
+  t
+}
+
+// A job that takes `busy` milliseconds of the clock and stops after `runs`.
+fn job_of(clock: Clock, log: Log, busy: Int, runs: Int) -> fn(Firing) -> Bool = fn(f) {
+  let _ = log.ask(note(f.due.unix_millis))
+  let _ = log.ask(note(f.missed))
+  clock.advance(busy.millis)
+  if f.run == 2 {
+    let none: List[Int] = []
+    let _ = none[0]
+  }
+  f.run < runs
+}
+
+fn runners(before: Checks, tasks: Scope) -> Checks {
+  var t = before
+  let clock = Clock.fake(1000)
+  let log = tasks.start(Log())
+  let report = run_schedule(
+    clock,
+    schedule: Every(interval: 100.millis),
+    job: job_of(clock, log: log, busy: 250, runs: 4),
+  )
+  t.eq(log.ask(all()).or([]), want: [1100, 0, 1400, 2, 1700, 2, 2000, 2], what: "no overlap")
+  t.eq("${report.runs} ${report.failures} ${report.missed}", want: "4 1 6", what: "report")
+
+  let log2 = tasks.start(Log())
+  let clock2 = Clock.fake(0)
+  let report2 = run_schedule(
+    clock2,
+    schedule: Every(interval: 10.seconds),
+    job: job_of(clock2, log: log2, busy: 1, runs: 100),
+    until: Some(Instant(unix_millis: 45000)),
+  )
+  t.eq(report2.runs, want: 4, what: "until")
+
+  match Cron.parse("0 * * * *") {
+    Ok(c) => {
+      let log3 = tasks.start(Log())
+      let clock3 = Clock.fake(1800000)
+      let r = run_schedule(
+        clock3,
+        schedule: At(cron: c, zone: Timezone.utc()),
+        job: job_of(clock3, log: log3, busy: 0, runs: 3),
+      )
+      t.eq(log3.ask(all()).or([]), want: [3600000, 0, 7200000, 0, 10800000, 0], what: "cron runs")
+      t.eq(r.runs, want: 3, what: "stops when told")
+    }
+    Err(e) => t.that(false, what: e.message)
+  }
+  t
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  let first = t
+  t = scope(deadline: 60.seconds) { s =>
+    runners(retries(first, tasks: s), tasks: s)
+  }
+  t = cancelled(t, clock: sys.clock)
+  t = parse_errors(t)
+  t = cron_runs(t)
+  t.done("schedule")
+}

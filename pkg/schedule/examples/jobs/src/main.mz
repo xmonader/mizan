@@ -1,0 +1,51 @@
+// A job every weekday morning, with retries, on a clock that only moves when told to: a week
+// passes at once. With `sys.clock` the same program really waits.
+module main
+
+import schedule.cron.{Cron}
+import schedule.retry.{RetryPolicy, Jitter, retry}
+import schedule.runner.{Firing, Schedule, run_schedule}
+import std.time.{Clock, DateTime}
+import std.timezone.{Timezone}
+
+// Stands in for a service that fails now and then.
+fn send_report(run: Int, tries: Receiver[Int]) -> Result[String, String] {
+  var attempt = 0
+  select {
+    n from tries => { attempt = n }
+    after 0.millis => ()
+  }
+  if run % 3 == 0 and attempt == 0 {
+    Err("busy")
+  } else if attempt > 0 {
+    Ok("sent report ${run} after a retry")
+  } else {
+    Ok("sent report ${run}")
+  }
+}
+
+fn main(sys: System) {
+  // 2026-01-01T00:00:00Z
+  let clock = Clock.fake(1767225600000)
+  match Cron.parse("30 8 * * mon-fri") {
+    Ok(cron) => {
+      let report = run_schedule(
+        clock,
+        schedule: At(cron: cron, zone: Timezone.fixed(3600)),
+        job: fn(f: Firing) {
+          let (failed, tries) = channel[Int](capacity: 1)
+          let sent = retry(RetryPolicy.constant(30.seconds), clock: clock, work: fn() {
+            let result = send_report(f.run, tries: tries)
+            if result.is_err() { failed.send(1) }
+            result
+          })
+          let when = DateTime.from_unix_millis(f.due.unix_millis).format_iso()
+          sys.out.print_line("${when} ${sent}")
+          f.run < 6
+        },
+      )
+      sys.out.print_line("${report.runs} runs, ${report.failures} failures")
+    }
+    Err(e) => sys.out.print_line(e.message)
+  }
+}

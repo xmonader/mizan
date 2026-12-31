@@ -1,0 +1,226 @@
+// schedule.cron: the five fields of crontab(5), with time zones.
+//
+// Fields: minute, hour, day of the month, month, day of the week. Each is `*`, a number, a range
+// `a-b`, a list `a,b-c`, and any of those with a step `/n`. Months and days of the week may be
+// written `jan`..`dec` and `sun`..`sat`; Sunday is 0 or 7. `@yearly`, `@monthly`, `@weekly`,
+// `@daily`, `@midnight` and `@hourly` stand for the usual lines. When both the day of the month and
+// the day of the week are restricted (neither starts with `*`), a day that matches either counts.
+//
+// Daylight saving time, as in the cron of Debian:
+// - when the hour field starts with `*`, the job follows the wall clock. It runs at every
+//   matching time that the clock shows: twice in an hour that is repeated, not at all in an hour
+//   that is skipped.
+// - otherwise the line names times of day, and each runs once on each matching day. A time that
+//   is repeated runs the first time only. A time that is skipped runs when the gap has passed,
+//   moved forward by its length (02:30 runs at 03:30); times that then coincide run once.
+module cron
+
+import std.time.{Instant, DateTime, Date}
+import std.timezone.{Timezone, LocalTime}
+
+pub record CronError {
+  pub message: String
+}
+
+// A parsed line. Each list says which values match.
+pub record Cron {
+  minutes: List[Bool]
+  hours: List[Bool]
+  days: List[Bool]
+  months: List[Bool]
+  weekdays: List[Bool]
+  // Whether the field does not start with `*`.
+  day_given: Bool
+  weekday_given: Bool
+  any_hour: Bool
+}
+
+fn cr_fail[T](message: String) -> Result[T, CronError] = Err(CronError(message: message))
+
+fn cr_value(text: String, names: List[String], base: Int) -> Result[Int, CronError] {
+  match names.index_of(text.to_lower()) {
+    Some(i) => Ok(i + base)
+    None => {
+      let digits = text.len() > 0 and text.len() <= 4 and text.codes().all(
+        fn(c) => c >= 48 and c <= 57,
+      )
+      match Int.parse(text) {
+        Ok(n) if digits => Ok(n)
+        _ => cr_fail("`${text}` is not a value")
+      }
+    }
+  }
+}
+
+fn cr_field(text: String, name: String, low: Int, high: Int, names: List[String]) -> Result[List[Bool], CronError] {
+  var set: List[Bool] = []
+  for _ in 0..<high {
+    set.push(false)
+  }
+  set.push(false)
+  for part in text.split(",") {
+    let pieces = part.split("/")
+    if pieces.len() > 2 { return cr_fail("${name}: two steps in `${part}`") }
+    var from = low
+    var to = high
+    var single = false
+    if pieces[0] != "*" {
+      let ends = pieces[0].split("-")
+      if ends.len() > 2 { return cr_fail("${name}: `${part}` is not a range") }
+      from = cr_value(ends[0], names: names, base: low)?
+      if ends.len() == 2 {
+        to = cr_value(ends[1], names: names, base: low)?
+      } else {
+        to = from
+        single = true
+      }
+    }
+    var step = 1
+    if pieces.len() == 2 {
+      step = cr_value(pieces[1], names: [], base: 0)?
+      if step < 1 { return cr_fail("${name}: the step of `${part}` must be at least 1") }
+      // `5/10` means from 5 to the end.
+      if single { to = high }
+    }
+    if from < low or to > high or from > to {
+      return cr_fail("${name}: `${part}` is not within ${low}-${high}")
+    }
+    var v = from
+    while v <= to {
+      set[v] = true
+      v += step
+    }
+  }
+  Ok(set)
+}
+
+impl Cron {
+  pub fn parse(text: String) -> Result[Cron, CronError] {
+    if text.len() > 1000 { return cr_fail("the line is too long") }
+    let line = match text.trim() {
+      "@yearly" => "0 0 1 1 *"
+      "@annually" => "0 0 1 1 *"
+      "@monthly" => "0 0 1 * *"
+      "@weekly" => "0 0 * * 0"
+      "@daily" => "0 0 * * *"
+      "@midnight" => "0 0 * * *"
+      "@hourly" => "0 * * * *"
+      other => other
+    }
+    let f = line.words()
+    if f.len() != 5 { return cr_fail("expected 5 fields, found ${f.len()}") }
+    let months = [
+      "jan",
+      "feb",
+      "mar",
+      "apr",
+      "may",
+      "jun",
+      "jul",
+      "aug",
+      "sep",
+      "oct",
+      "nov",
+      "dec",
+    ]
+    let names = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+    var weekdays = cr_field(f[4], name: "day of the week", low: 0, high: 7, names: names)?
+    if weekdays[7] { weekdays[0] = true }
+    Ok(
+      Cron(
+        minutes: cr_field(f[0], name: "minute", low: 0, high: 59, names: [])?,
+        hours: cr_field(f[1], name: "hour", low: 0, high: 23, names: [])?,
+        days: cr_field(f[2], name: "day of the month", low: 1, high: 31, names: [])?,
+        months: cr_field(f[3], name: "month", low: 1, high: 12, names: months)?,
+        weekdays: weekdays,
+        day_given: not f[2].starts_with("*"),
+        weekday_given: not f[4].starts_with("*"),
+        any_hour: f[1].starts_with("*"),
+      ),
+    )
+  }
+
+  // Whether the line runs on this day.
+  pub fn matches_date(self, date: Date) -> Bool {
+    if not self.months[date.month] { return false }
+    let day = self.days[date.day]
+    // `weekday` counts Monday as 1 and Sunday as 7.
+    let weekday = self.weekdays[date.weekday() % 7]
+    if self.day_given and self.weekday_given { day or weekday } else { day and weekday }
+  }
+
+  // The first run after `after` (not at it), in `zone`. `None` when there is none within nine
+  // years, as for `0 0 30 2 *`.
+  pub fn next(self, after: Instant, zone: Timezone) -> Option[Instant] {
+    let now = after.unix_millis
+    let first = zone.at(after).local.date().days_since_epoch() - 1
+    var best: Option[Int] = None
+    for day in first..<first + 3300 {
+      let midnight = day * 86400000
+      match best {
+        // No later day can come sooner: offsets are within 26 hours.
+        Some(b) => if midnight - 93600000 > b { break }
+        None => ()
+      }
+      let date = Date.from_days(day)
+      if not self.matches_date(date) { continue }
+      match self.first_on(date, midnight: midnight, now: now, zone: zone) {
+        Some(t) => if t < best.or(t + 1) { best = Some(t) }
+        None => ()
+      }
+    }
+    match best {
+      Some(t) => Some(Instant(unix_millis: t))
+      None => None
+    }
+  }
+
+  // The first run of this day after `now`, in milliseconds.
+  fn first_on(self, date: Date, midnight: Int, now: Int, zone: Timezone) -> Option[Int] {
+    // Every instant of this local day lies between these two.
+    let low = midnight - 93600000
+    let high = midnight + 86400000 + 93600000
+    if high <= now { return None }
+    let before = zone.offset_at(Instant(unix_millis: low)).seconds
+    // The usual day has one offset throughout.
+    let steady = before == zone.offset_at(Instant(unix_millis: high)).seconds
+    var best: Option[Int] = None
+    for hour in 0..<24 {
+      if not self.hours[hour] { continue }
+      for minute in 0..<60 {
+        if not self.minutes[minute] { continue }
+        if steady {
+          let t = midnight + hour * 3600000 + minute * 60000 - before * 1000
+          if t > now { return Some(t) }
+          continue
+        }
+        let local = DateTime(
+          year: date.year,
+          month: date.month,
+          day: date.day,
+          hour: hour,
+          minute: minute,
+          second: 0,
+          millis: 0,
+        )
+        let found = zone.resolve(local)
+        var times: List[Instant] = []
+        match found {
+          LocalOnce(instant: t) => times.push(t)
+          LocalTwice(earlier: a, later: b) => {
+            times.push(a)
+            if self.any_hour { times.push(b) }
+          }
+          LocalSkipped(earlier: _, later: _) => if not self.any_hour {
+            times.push(found.compatible())
+          }
+        }
+        for t in times {
+          let ms = t.unix_millis
+          if ms > now and ms < best.or(ms + 1) { best = Some(ms) }
+        }
+      }
+    }
+    best
+  }
+}

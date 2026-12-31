@@ -1,0 +1,116 @@
+// schedule.runner: a job that runs again and again, never twice at once.
+module runner
+
+import cron.{Cron}
+import std.time.{Clock, Instant}
+import std.timezone.{Timezone}
+
+pub enum Schedule {
+  // At the start plus `interval`, plus twice that, and so on.
+  Every(interval: Duration)
+  At(cron: Cron, zone: Timezone)
+}
+
+// One run of a job.
+pub record Firing {
+  // When it was to run; it may start later.
+  pub due: Instant
+  // 1 for the first run.
+  pub run: Int
+  // Times that passed since the run before while it was still running.
+  pub missed: Int
+}
+
+// What a runner did.
+pub record RunReport {
+  pub runs: Int = 0
+  // Runs that panicked.
+  pub failures: Int = 0
+  pub missed: Int = 0
+}
+
+impl Schedule {
+  // The first time after `after`, when runs are counted from `start`.
+  fn after(self, after: Instant, start: Instant) -> Option[Instant] {
+    match self {
+      Every(interval: d) => {
+        let step = d.to_millis()
+        assert step >= 1
+        let k = (after.unix_millis - start.unix_millis).max(0) / step + 1
+        Some(Instant(unix_millis: start.unix_millis + k * step))
+      }
+      At(cron: cron, zone: zone) => cron.next(after, zone: zone)
+    }
+  }
+}
+
+// Sleeps until the clock shows `due`. It looks at the clock at least once a minute, so a clock
+// that is set, or a machine that slept, does not put it far off.
+fn rn_sleep_until(clock: Clock, due: Instant) -> Unit {
+  while true {
+    let left = due.unix_millis - clock.now().unix_millis
+    if left <= 0 { break }
+    clock.sleep(left.min(60000).millis)
+  }
+  clock.yield_now()
+}
+
+// Runs `job` at each time of `schedule`, until `job` returns `false`, the next time is after
+// `until`, or the task is cancelled. Runs never overlap: a time that passes while the job still
+// runs is skipped and counted in `missed`. A job that panics is counted in `failures` (the panic
+// is written to stderr) and runs again at its next time.
+//
+// Start it in a task of its own for each job; `s.cancel()` stops them all, also during a run,
+// at its next blocking operation. A run longer than `limit` ends the runner with a panic.
+pub fn run_schedule(
+  clock: Clock,
+  schedule: Schedule,
+  job: fn(Firing) -> Bool,
+  until: Option[Instant] = None,
+  limit: Duration = 1440.minutes,
+) -> RunReport {
+  var report = RunReport()
+  let start = clock.now()
+  var due = schedule.after(start, start: start)
+  var missed = 0
+  while true {
+    let at = match due {
+      Some(t) => t
+      None => break
+    }
+    match until {
+      Some(end) => if at.unix_millis > end.unix_millis { break }
+      None => ()
+    }
+    rn_sleep_until(clock, due: at)
+    let firing = Firing(due: at, run: report.runs + 1, missed: missed)
+    let outcome = scope(deadline: limit) { s =>
+      s.spawn_isolated(fn() => job(firing)).join()
+    }
+    report.runs += 1
+    match outcome {
+      Ok(go_on) => if not go_on { break }
+      Err(_) => { report.failures += 1 }
+    }
+    // Skip the times that passed during the run.
+    let now = clock.now()
+    missed = 0
+    due = schedule.after(at, start: start)
+    while true {
+      match due {
+        Some(t) => {
+          if t.unix_millis >= now.unix_millis { break }
+          if missed >= 1000 {
+            due = schedule.after(now, start: start)
+            break
+          }
+          missed += 1
+          due = schedule.after(t, start: start)
+        }
+        None => break
+      }
+    }
+    report.missed += missed
+  }
+  report
+}

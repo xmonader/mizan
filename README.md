@@ -600,6 +600,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [s3](pkg/s3) | Amazon S3 and services that speak its protocol: objects, listing, multipart upload, streaming and presigned URLs |
 | [smtp](pkg/smtp) | Sending mail: SMTP with STARTTLS or TLS, AUTH PLAIN, LOGIN and XOAUTH2, and MIME messages with attachments |
 | [sqlite](pkg/sqlite) | SQLite through the system's `libsqlite3`, with the `sql.db.Database` trait, prepared statements, transactions and a connection pool |
+| [schedule](pkg/schedule) | Retry policies with backoff and jitter, cron lines with time zones, and periodic jobs without overlaps |
 | [sql](pkg/sql) | The part of database access that does not depend on the database: values, rows, errors, the `Database` trait, transactions and migrations |
 | [tar](pkg/tar) | Tar archives in memory: reading ustar, pax and GNU long names, writing, `.tar.gz` through `std.compress`, and safe extraction |
 | [readline](pkg/readline) | Line editing with history, completion and multi-line input |

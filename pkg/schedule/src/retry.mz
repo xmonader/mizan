@@ -1,0 +1,160 @@
+// schedule.retry: retry policies as values.
+module retry
+
+import std.rand.{Rng}
+import std.time.{Clock}
+
+// How long to wait before the next attempt.
+pub enum Backoff {
+  Constant(delay: Duration)
+  // `first`, then `factor` times the one before, never more than `max`.
+  Exponential(first: Duration, factor: Int, max: Duration)
+}
+
+// Spreads out callers that failed together.
+pub enum Jitter {
+  NoJitter
+  // Anywhere from nothing to the whole delay.
+  FullJitter(rng: Rng)
+  // Half the delay, and anywhere up to the other half.
+  EqualJitter(rng: Rng)
+}
+
+// How often and how long to try. Make one with `constant` or `exponential`.
+pub record RetryPolicy {
+  pub backoff: Backoff
+  // Attempts in all, the first one included; `None`: no limit.
+  pub attempts: Option[Int]
+  // No attempt starts later than this after the first one did.
+  pub max_time: Option[Duration] = None
+  pub jitter: Jitter
+}
+
+fn rt_check(attempts: Option[Int]) -> Bool = match attempts {
+  Some(n) => n >= 1
+  None => true
+}
+
+impl RetryPolicy {
+  // The same wait every time.
+  pub fn constant(delay: Duration, attempts: Option[Int] = Some(3)) -> RetryPolicy
+    requires delay.to_millis() >= 0
+    requires rt_check(attempts)
+  = RetryPolicy(backoff: Constant(delay: delay), attempts: attempts, jitter: NoJitter)
+
+  // Waits that grow: `first`, `first * factor`, and so on up to `max`.
+  pub fn exponential(
+    first: Duration,
+    max: Duration,
+    attempts: Option[Int] = Some(3),
+    factor: Int = 2,
+  ) -> RetryPolicy
+    requires first.to_millis() >= 0 and max.to_millis() >= first.to_millis()
+    requires factor >= 1
+    requires rt_check(attempts)
+  = RetryPolicy(
+    backoff: Exponential(first: first, factor: factor, max: max),
+    attempts: attempts,
+    jitter: NoJitter,
+  )
+
+  pub fn with_max_time(self, max_time: Duration) -> RetryPolicy = self with {
+    max_time: Some(max_time),
+  }
+
+  pub fn with_jitter(self, jitter: Jitter) -> RetryPolicy = self with { jitter: jitter }
+
+  // The wait after attempt number `attempt` (the first is 1), before jitter.
+  pub fn delay_after(self, attempt: Int) -> Duration
+    requires attempt >= 1
+  {
+    match self.backoff {
+      Constant(delay: d) => d
+      Exponential(first: first, factor: factor, max: max) => {
+        let limit = max.to_millis()
+        var d = first.to_millis()
+        var i = 1
+        while i < attempt and d > 0 and d < limit and factor > 1 {
+          d = if d > limit / factor { limit } else { d * factor }
+          i += 1
+        }
+        d.min(limit).millis
+      }
+    }
+  }
+
+  // The waits of one run of this policy, for a loop of one's own (when the work changes
+  // something, such as a connection, that a function value cannot).
+  pub fn delays(self, clock: Clock) -> Delays = Delays(
+    policy: self,
+    clock: clock,
+    start: clock.ticks().to_millis(),
+    attempt: 0,
+  )
+}
+
+pub record Delays {
+  policy: RetryPolicy
+  clock: Clock
+  start: Int
+  attempt: Int
+}
+
+impl Delays {
+  // An attempt has failed: how long to wait before the next one, or `None` to give up.
+  pub fn next_delay(inout self) -> Option[Duration] {
+    self.attempt += 1
+    match self.policy.attempts {
+      Some(n) => if self.attempt >= n { return None }
+      None => ()
+    }
+    var d = self.policy.delay_after(self.attempt).to_millis()
+    match self.policy.jitter {
+      NoJitter => ()
+      FullJitter(rng: rng) => { d = rng.int_in(0, d) }
+      EqualJitter(rng: rng) => { d = d / 2 + rng.int_in(0, d - d / 2) }
+    }
+    match self.policy.max_time {
+      Some(limit) => {
+        let elapsed = self.clock.ticks().to_millis() - self.start
+        if elapsed > limit.to_millis() - d { return None }
+      }
+      None => ()
+    }
+    Some(d.millis)
+  }
+
+  // Waits `delay`, letting other tasks run. A cancelled task stops here.
+  pub fn wait(self, delay: Duration) -> Unit {
+    self.clock.sleep(delay)
+    self.clock.yield_now()
+  }
+}
+
+// Calls `work` until it succeeds, `when` says that its error is not one to retry, or the policy
+// gives up. The result is that of the last attempt.
+//
+// It waits with `clock.sleep`, so cancelling the task (or the scope it runs in) ends the retries.
+// `work` must be safe to run more than once.
+pub fn retry[T, E](
+  policy: RetryPolicy,
+  clock: Clock,
+  work: fn() -> Result[T, E],
+  when: fn(E) -> Bool = fn(_) => true,
+) -> Result[T, E] {
+  var delays = policy.delays(clock)
+  while true {
+    let result = work()
+    match result {
+      Ok(_) => return result
+      Err(e) => {
+        if not when(e) { return result }
+        match delays.next_delay() {
+          Some(d) => delays.wait(d)
+          None => return result
+        }
+      }
+    }
+  }
+  work()
+}
