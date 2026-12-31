@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "cache"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:85e08111d4d36456724a0a5e14ceb557924204730f67b877507e73a600c41b7c"
+dependencies = []

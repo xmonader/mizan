@@ -26,5 +26,5 @@ dependencies = []
 name = "web"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:5f99eee406cca2acd2b942828715c631f5bffe71f5615e832e200d01db7788a2"
+hash = "sha256:ae3aecb97ed322e0fe80661ad1efa951a4f73da971eea8b010b01191a0d7d2a8"
 dependencies = []

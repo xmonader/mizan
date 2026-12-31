@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "web"
+version = "0.1.0"
+source = "path+../.."
+hash = "sha256:ae3aecb97ed322e0fe80661ad1efa951a4f73da971eea8b010b01191a0d7d2a8"
+dependencies = []
