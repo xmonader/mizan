@@ -7,7 +7,8 @@
 //   Ok(out) => { assert out.status.success() and out.text().starts_with("git") }
 //   Err(_) => { assert false }
 // }
-// assert process.calls() == [["git", "--version"]]
+// let started = process.calls()
+// assert started == [["git", "--version"]]
 // ```
 module std.process
 
