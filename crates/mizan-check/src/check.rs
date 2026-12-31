@@ -3735,7 +3735,7 @@ impl<'a> Ck<'a> {
                         })
                     }
                     _ => {
-                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `err`, `stdin`, `fs`, `args`, `clock`, `rng`, `random`, `env`, `process`, `signals` and `net`)"));
+                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `err`, `stdin`, `fs`, `args`, `clock`, `rng`, `random`, `env`, `process`, `signals`, `net` and `foreign`)"));
                         return Ty::Error;
                     }
                 };
