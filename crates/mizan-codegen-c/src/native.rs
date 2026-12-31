@@ -24,6 +24,8 @@ const HOT: [&str; 22] = [
     "mz_map_", "mz_cmp", "mz_msort", "mz_eq", "mz_drop", "mz_free", "mz_alloc", "mz_vec_", "mz_agg_", "mz_box", "mz_call",
     "mz_hash", "mz_concat", "mz_str_", "mz_append", "mz_b_map", "mz_b_filter", "mz_b_fold", "mz_b_get", "mz_b_push", "mz_set_index", "mz_index",
 ];
+/// The files of the runtime that are compiled on Windows only.
+const WINDOWS_ONLY: [&str; 1] = [include_str!("win.c")];
 /// The most generated text a development build still optimizes: more would be noticed.
 const OPTIMIZE_BELOW: usize = 384 << 10;
 
@@ -71,10 +73,29 @@ fn runtime(preamble: &str) -> Runtime {
     // Frames are several times larger without optimization, and the limit of 10000 calls must
     // be reached in a task too before its stack ends. The pages are only used when touched.
     start.push_str("#define MZ_TASK_STACK ((size_t)256 << 20)\n");
+    // The names are read from the text, whichever `#if` they are under. One that only the files
+    // for Windows define is renamed there alone: elsewhere it is the system's, as
+    // `pthread_create` is.
+    let mut on_windows: Vec<String> = WINDOWS_ONLY.iter().flat_map(|file| split::items(file)).filter_map(|it| split::defined_name(&it)).collect();
+    let (mut always, mut windows) = (String::new(), String::new());
     for name in items.iter().filter_map(split::defined_name) {
-        if !name.starts_with("mz") && !name.starts_with("MZ") && name != "main" {
-            start.push_str(&format!("#define {name} mz_rt_{name}\n"));
+        if name.starts_with("mz") || name.starts_with("MZ") || name == "main" {
+            continue;
         }
+        // Each definition of a file for Windows accounts for one of the whole runtime; one more
+        // is a definition that the other systems have too.
+        let list = match on_windows.iter().position(|n| *n == name) {
+            Some(at) => {
+                on_windows.swap_remove(at);
+                &mut windows
+            }
+            None => &mut always,
+        };
+        list.push_str(&format!("#define {name} mz_rt_{name}\n"));
+    }
+    start.push_str(&always);
+    if !windows.is_empty() {
+        start.push_str(&format!("#ifdef _WIN32\n{windows}#endif\n"));
     }
     let mut header = start;
     for it in &items {

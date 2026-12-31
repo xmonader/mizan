@@ -84,6 +84,37 @@ fn the_cache_does_not_change_the_output() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A development build renames the names of the runtime and compiles it in pieces: what tasks,
+/// `par_map` and sockets use must still link.
+#[test]
+fn tasks_and_sockets_build() {
+    let dir = project("tasks");
+    let src = r#"fn double(x: Int) -> Int = x * 2
+
+fn main(sys: System) -> Unit {
+  let sum = scope(deadline: 5.seconds) { s =>
+    let t = s.spawn(fn() => 1)
+    let ys = s.par_map([1, 2, 3], double)
+    t.join() + ys[0] + ys[1] + ys[2]
+  }
+  match sys.net.listen("127.0.0.1:0") {
+    Ok(l) => {
+      sys.out.print_line("${sum} ${l.port() > 0}")
+      l.close()
+    }
+    Err(e) => sys.out.print_line("${e}")
+  }
+}
+"#;
+    std::fs::write(dir.join("p.mz"), src).unwrap();
+    for cc in ["cc", "gcc", "clang"] {
+        if with_compiler(cc) {
+            build_printing(&dir, "off", &["--cc", cc], "out", "13 true\n");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn another_compiler_can_be_named() {
     let dir = project("cc");
