@@ -186,6 +186,63 @@ fn log10(x: Float64) -> Float64 {
   low + e * 0.30102999566361177
 }
 
+// The split of 1 / ln(2) and the reduction are those of musl's `log2`.
+fn log2(x: Float64) -> Float64 {
+  if x != x or x == 1.0 / 0.0 { return x }
+  if x < 0.0 { return 0.0 / 0.0 }
+  if x == 0.0 { return -1.0 / 0.0 }
+  var (m, k) = h_frexp(x)
+  if m > 1.4142135623730951 {
+    m = m * 0.5
+    k += 1
+  }
+  let f = m - 1.0
+  let hfsq = 0.5 * f * f
+  let hi = h_hi(f - hfsq)
+  let lo = f - hi - hfsq + h_log_tail(f)
+  let ivln2hi = 1.4426950407214463
+  let ivln2lo = 0.00000000016751713164886512
+  let high = hi * ivln2hi
+  var low = (lo + hi) * ivln2lo + lo * ivln2hi
+  let e = k.to_float()
+  let sum = e + high
+  low += e - sum + high
+  low + sum
+}
+
+// ln(1 + x) without the rounding of `1 + x` (fdlibm).
+fn log1p(x: Float64) -> Float64 {
+  if x != x or x == 1.0 / 0.0 { return x }
+  if x < -1.0 { return 0.0 / 0.0 }
+  if x == -1.0 { return -1.0 / 0.0 }
+  if x.abs() < 0.00000000000000005551115123125783 { return x }
+  var f = x
+  var c = 0.0
+  var k = 0
+  if x <= -0.2928932188134525 or x >= 0.41421356237309503 {
+    let u = 1.0 + x
+    var (m, n) = h_frexp(u)
+    if m > 1.4142135623730951 {
+      m = m * 0.5
+      n += 1
+    }
+    k = n
+    f = m - 1.0
+    // What rounding `1 + x` lost, relative to it.
+    if k < 54 { c = (if k >= 2 { 1.0 - (u - x) } else { x - (u - 1.0) }) / u }
+  }
+  let hfsq = 0.5 * f * f
+  let e = k.to_float()
+  let low = h_log_tail(f) + (e * 0.00000000019082149292705877 + c)
+  e * 0.6931471803691238 - ((hfsq - low) - f)
+}
+
+// e to the power `x`, minus 1, without the loss of subtracting 1 from a number near it.
+fn expm1(x: Float64) -> Float64 {
+  if x != x or x == 1.0 / 0.0 { return x }
+  h_expm1(x)
+}
+
 fn exp(x: Float64) -> Float64 {
   if x != x { return x }
   if x > 709.782712893384 { return 1.0 / 0.0 }
@@ -212,7 +269,7 @@ fn exp(x: Float64) -> Float64 {
 
 // ===== Trigonometry and the other elementary functions =====
 //
-// sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh and the expm1 under them are ported
+// sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, expm1 and log1p are ported
 // from fdlibm 5.3; see THIRD_PARTY.md for its notice:
 //   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunSoft, a
 //   Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this

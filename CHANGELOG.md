@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `Float64` has `log2`, `log1p` and `expm1`.
 - `std.crypto` encrypts (AES-256-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305, nonces made by
   `seal`), agrees on keys (X25519), makes, reads and writes RSA, ECDSA P-256 and Ed25519 keys and
   signs with them, and has `InsecureMd5` ([docs/crypto.md](docs/crypto.md)). Not audited.

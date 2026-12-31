@@ -136,6 +136,9 @@ pow(exponent: Float64) -> Float64 | Raised to `exponent`.
 exp() -> Float64 | e raised to this value.
 ln() -> Float64 | The natural logarithm; NaN below zero.
 log10() -> Float64 | The logarithm to base 10; NaN below zero.
+log2() -> Float64 | The logarithm to base 2; exact for powers of two.
+log1p() -> Float64 | The natural logarithm of 1 plus this value, accurate near zero; NaN below -1.
+expm1() -> Float64 | e raised to this value, minus 1, accurate near zero.
 sin() -> Float64 | The sine of an angle in radians.
 cos() -> Float64 | The cosine of an angle in radians.
 tan() -> Float64 | The tangent of an angle in radians.

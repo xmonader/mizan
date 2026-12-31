@@ -8,7 +8,8 @@ used under its MIT license:
 ## fdlibm
 
 `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp` (and the `expm1`
-behind the hyperbolic functions), `ln` and `log10` in `crates/mizan-check/src/core.mz` are ported from
+behind the hyperbolic functions and `expm1()`), `ln`, `log10` and `log1p` in
+`crates/mizan-check/src/core.mz` are ported from
 fdlibm 5.3. The step of `cbrt` follows FreeBSD's version of it.
 
 ```
