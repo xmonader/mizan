@@ -1,0 +1,122 @@
+// The frames of HTTP/2 (RFC 9113 section 4 and 6) and its error codes.
+module frame
+
+pub const H2_DATA: Int = 0
+
+pub const H2_HEADERS: Int = 1
+
+pub const H2_PRIORITY: Int = 2
+
+pub const H2_RST_STREAM: Int = 3
+
+pub const H2_SETTINGS: Int = 4
+
+pub const H2_PUSH_PROMISE: Int = 5
+
+pub const H2_PING: Int = 6
+
+pub const H2_GOAWAY: Int = 7
+
+pub const H2_WINDOW_UPDATE: Int = 8
+
+pub const H2_CONTINUATION: Int = 9
+
+// Flags. END_STREAM and ACK share a bit.
+pub const H2_END_STREAM: Int = 1
+
+pub const H2_ACK: Int = 1
+
+pub const H2_END_HEADERS: Int = 4
+
+pub const H2_PADDED: Int = 8
+
+pub const H2_PRIORITY_FLAG: Int = 32
+
+// Error codes (section 7).
+pub const H2_NO_ERROR: Int = 0
+
+pub const H2_PROTOCOL_ERROR: Int = 1
+
+pub const H2_INTERNAL_ERROR: Int = 2
+
+pub const H2_FLOW_CONTROL_ERROR: Int = 3
+
+pub const H2_SETTINGS_TIMEOUT: Int = 4
+
+pub const H2_STREAM_CLOSED: Int = 5
+
+pub const H2_FRAME_SIZE_ERROR: Int = 6
+
+pub const H2_REFUSED_STREAM: Int = 7
+
+pub const H2_CANCEL: Int = 8
+
+pub const H2_COMPRESSION_ERROR: Int = 9
+
+pub const H2_CONNECT_ERROR: Int = 10
+
+pub const H2_ENHANCE_YOUR_CALM: Int = 11
+
+// The largest window and the largest stream number.
+pub const H2_MAX_WINDOW: Int = 2147483647
+
+// The frame size every peer must take.
+pub const H2_MIN_FRAME: Int = 16384
+
+// What a client sends first.
+pub const H2_PREFACE: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+pub fn h2_code_name(code: Int) -> String {
+  let names = [
+    "NO_ERROR",
+    "PROTOCOL_ERROR",
+    "INTERNAL_ERROR",
+    "FLOW_CONTROL_ERROR",
+    "SETTINGS_TIMEOUT",
+    "STREAM_CLOSED",
+    "FRAME_SIZE_ERROR",
+    "REFUSED_STREAM",
+    "CANCEL",
+    "COMPRESSION_ERROR",
+    "CONNECT_ERROR",
+    "ENHANCE_YOUR_CALM",
+    "INADEQUATE_SECURITY",
+    "HTTP_1_1_REQUIRED",
+  ]
+  if code >= 0 and code < names.len() { names[code] } else { "error ${code}" }
+}
+
+pub record H2Frame {
+  pub kind: Int
+  pub flags: Int
+  pub stream: Int
+  pub payload: Bytes
+}
+
+impl H2Frame {
+  pub fn has(self, flag: Int) -> Bool = self.flags.bit_and(flag) != 0
+}
+
+pub fn h2_u32(b: Bytes, at: Int) -> Int = b[at] * 16777216 + b[at + 1] * 65536 + b[at + 2] * 256 + b[at + 3]
+
+pub fn h2_put_u32(inout out: Bytes, n: Int) -> Unit {
+  out.push(n.shift_right(24).bit_and(255))
+  out.push(n.shift_right(16).bit_and(255))
+  out.push(n.shift_right(8).bit_and(255))
+  out.push(n.bit_and(255))
+}
+
+// The nine bytes before a payload.
+pub fn h2_put_head(inout out: Bytes, length: Int, kind: Int, flags: Int, stream: Int) -> Unit {
+  out.push(length.shift_right(16).bit_and(255))
+  out.push(length.shift_right(8).bit_and(255))
+  out.push(length.bit_and(255))
+  out.push(kind)
+  out.push(flags)
+  h2_put_u32(inout out, n: stream)
+}
+
+pub fn h2_put_frame(inout out: Bytes, kind: Int, flags: Int, stream: Int, payload: Bytes) -> Unit {
+  h2_put_head(inout out, length: payload.len(), kind: kind, flags: flags, stream: stream)
+  out.append(payload)
+}

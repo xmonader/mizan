@@ -1,0 +1,315 @@
+// HPACK, the header compression of HTTP/2 (RFC 7541).
+//
+// The decoder bounds what a header block can make it hold: integers have 32 bits, a string is not
+// longer than the block that carries it, the dynamic table is not larger than what we announced,
+// and past `max_list` bytes of headers nothing more is kept (the block is still read to its end,
+// so that both sides go on agreeing about the table). That is the whole of an HPACK bomb.
+//
+// The encoder keeps no dynamic table: it uses the static one and Huffman, so nothing that a
+// response says about one request can be probed through the compression of another.
+module hpack
+
+import tables.{H2_STATIC, H2_HUFF_CODE, H2_HUFF_BITS}
+
+pub record HpackError {
+  pub message: String
+}
+
+fn hp_err[T](message: String) -> Result[T, HpackError] = Err(HpackError(message: message))
+
+// The code is canonical: codes of one length are consecutive, in the order of the symbols.
+record HpTree {
+  // For each length: the first code, how many there are, and where their symbols start.
+  first: List[Int]
+  count: List[Int]
+  start: List[Int]
+  symbols: List[Int]
+}
+
+fn hp_tree() -> HpTree {
+  var first: List[Int] = []
+  var count: List[Int] = []
+  var start: List[Int] = []
+  var symbols: List[Int] = []
+  for bits in 0..=30 {
+    var low = 0
+    var n = 0
+    start.push(symbols.len())
+    for symbol in 0..<257 {
+      if H2_HUFF_BITS[symbol] != bits { continue }
+      if n == 0 { low = H2_HUFF_CODE[symbol] }
+      n += 1
+      symbols.push(symbol)
+    }
+    first.push(low)
+    count.push(n)
+  }
+  HpTree(first: first, count: count, start: start, symbols: symbols)
+}
+
+fn hp_huffman_decode(tree: HpTree, data: Bytes, from: Int, to: Int) -> Result[Bytes, HpackError] {
+  var out = Bytes.empty()
+  var code = 0
+  var bits = 0
+  var ones = true
+  for i in from..<to {
+    let byte = data[i]
+    var mask = 128
+    while mask > 0 {
+      let bit = if byte.bit_and(mask) != 0 { 1 } else { 0 }
+      code = code * 2 + bit
+      bits += 1
+      if bit == 0 { ones = false }
+      mask = mask.shift_right(1)
+      if bits > 30 { return hp_err("a Huffman code that does not exist") }
+      let at = code - tree.first[bits]
+      if at >= 0 and at < tree.count[bits] {
+        let symbol = tree.symbols[tree.start[bits] + at]
+        if symbol == 256 { return hp_err("the end symbol inside a Huffman string") }
+        out.push(symbol)
+        code = 0
+        bits = 0
+        ones = true
+      }
+    }
+  }
+  if bits > 7 or not ones { return hp_err("bad padding of a Huffman string") }
+  Ok(out)
+}
+
+// The bytes `data` takes in Huffman code.
+fn hp_huffman_size(data: Bytes) -> Int {
+  var bits = 0
+  for i in 0..<data.len() {
+    bits += H2_HUFF_BITS[data[i]]
+  }
+  (bits + 7) / 8
+}
+
+fn hp_huffman_encode(inout out: Bytes, data: Bytes) {
+  var held = 0
+  var count = 0
+  for i in 0..<data.len() {
+    let symbol = data[i]
+    let width = H2_HUFF_BITS[symbol]
+    held = held.shift_left(width).bit_or(H2_HUFF_CODE[symbol])
+    count += width
+    while count >= 8 {
+      count -= 8
+      out.push(held.shift_right(count).bit_and(255))
+    }
+    held = held.bit_and(1.shift_left(count) - 1)
+  }
+  if count > 0 {
+    let pad = 8 - count
+    out.push(held.shift_left(pad).bit_or(1.shift_left(pad) - 1).bit_and(255))
+  }
+}
+
+// ----- decoder -----
+
+pub record HpackDecoder {
+  tree: HpTree
+  // The dynamic table, the oldest entry first.
+  table: List[(String, String)]
+  size: Int
+  // The size the peer has chosen, at most `limit`.
+  capacity: Int
+  // What we announced as SETTINGS_HEADER_TABLE_SIZE.
+  limit: Int
+}
+
+// The headers of one block, and whether there were more than the list may hold.
+pub record HpackBlock {
+  pub headers: List[(String, String)]
+  pub too_large: Bool
+}
+
+fn hp_entry_size(name: String, value: String) -> Int = Bytes.from_text(name).len() + Bytes.from_text(
+  value,
+).len() + 32
+
+pub fn hpack_decoder(table_size: Int = 4096) -> HpackDecoder = HpackDecoder(
+  tree: hp_tree(),
+  table: [],
+  size: 0,
+  capacity: table_size,
+  limit: table_size,
+)
+
+record HpInput {
+  data: Bytes
+  at: Int
+}
+
+impl HpInput {
+  // An integer with a prefix of `prefix` bits (section 5.1).
+  fn number(inout self, prefix: Int) -> Result[Int, HpackError] {
+    if self.at >= self.data.len() { return hp_err("a header block ends too soon") }
+    let mask = 1.shift_left(prefix) - 1
+    var n = self.data[self.at].bit_and(mask)
+    self.at += 1
+    if n < mask { return Ok(n) }
+    var shift = 0
+    loop {
+      if self.at >= self.data.len() { return hp_err("a header block ends too soon") }
+      if shift > 28 { return hp_err("an integer that is too long") }
+      let byte = self.data[self.at]
+      self.at += 1
+      n += byte.bit_and(127).shift_left(shift)
+      shift += 7
+      if byte < 128 { break }
+    }
+    Ok(n)
+  }
+
+  fn text(inout self, tree: HpTree) -> Result[String, HpackError] {
+    if self.at >= self.data.len() { return hp_err("a header block ends too soon") }
+    let huffman = self.data[self.at] >= 128
+    let n = self.number(7)?
+    if n > self.data.len() - self.at { return hp_err("a string longer than the header block") }
+    let from = self.at
+    self.at += n
+    let raw = if huffman {
+      hp_huffman_decode(tree, data: self.data, from: from, to: from + n)?
+    } else {
+      self.data.slice(from, from + n)
+    }
+    match raw.to_text() {
+      Ok(s) => Ok(s)
+      Err(_) => hp_err("a header that is not UTF-8")
+    }
+  }
+}
+
+impl HpackDecoder {
+  fn lookup(self, index: Int) -> Result[(String, String), HpackError] {
+    if index >= 1 and index <= H2_STATIC.len() { return Ok(H2_STATIC[index - 1]) }
+    let at = index - H2_STATIC.len() - 1
+    if index < 1 or at >= self.table.len() { return hp_err("no entry ${index} in the table") }
+    Ok(self.table[self.table.len() - 1 - at])
+  }
+
+  fn evict(inout self, room: Int) {
+    var gone = 0
+    while gone < self.table.len() and self.size > room {
+      let old = self.table[gone]
+      self.size -= hp_entry_size(old.0, value: old.1)
+      gone += 1
+    }
+    if gone > 0 { self.table = self.table.skip(gone) }
+  }
+
+  fn add(inout self, name: String, value: String) {
+    let size = hp_entry_size(name, value: value)
+    if size > self.capacity {
+      self.table = []
+      self.size = 0
+      return
+    }
+    self.evict(self.capacity - size)
+    self.table.push((name, value))
+    self.size += size
+  }
+
+  // One whole header block. An error is the end of the connection (COMPRESSION_ERROR).
+  pub fn decode(inout self, block: Bytes, max_list: Int = 65536) -> Result[HpackBlock, HpackError] {
+    var input = HpInput(data: block, at: 0)
+    var headers: List[(String, String)] = []
+    var held = 0
+    var over = false
+    var began = false
+    while input.at < block.len() {
+      let first = block[input.at]
+      var name = ""
+      var value = ""
+      if first >= 128 {
+        let entry = self.lookup(input.number(7)?)?
+        name = entry.0
+        value = entry.1
+      } else if first >= 64 {
+        let index = input.number(6)?
+        name = if index == 0 { input.text(self.tree)? } else { self.lookup(index)?.0 }
+        value = input.text(self.tree)?
+        self.add(name, value: value)
+      } else if first >= 32 {
+        // A change of the table's size: only before the first field.
+        if began { return hp_err("a table size update after a field") }
+        let n = input.number(5)?
+        if n > self.limit { return hp_err("a table larger than we allow") }
+        self.capacity = n
+        self.evict(n)
+        continue
+      } else {
+        let index = input.number(4)?
+        name = if index == 0 { input.text(self.tree)? } else { self.lookup(index)?.0 }
+        value = input.text(self.tree)?
+      }
+      began = true
+      held += hp_entry_size(name, value: value)
+      if held > max_list { over = true }
+      if not over { headers.push((name, value)) }
+    }
+    Ok(HpackBlock(headers: headers, too_large: over))
+  }
+}
+
+// ----- encoder -----
+
+fn hp_number(inout out: Bytes, first: Int, prefix: Int, n: Int) {
+  let mask = 1.shift_left(prefix) - 1
+  if n < mask {
+    out.push(first + n)
+    return
+  }
+  out.push(first + mask)
+  var rest = n - mask
+  while rest >= 128 {
+    out.push(rest.bit_and(127) + 128)
+    rest = rest.shift_right(7)
+  }
+  out.push(rest)
+}
+
+fn hp_string(inout out: Bytes, text: String) {
+  let raw = Bytes.from_text(text)
+  let packed = hp_huffman_size(raw)
+  if packed < raw.len() {
+    hp_number(inout out, first: 128, prefix: 7, n: packed)
+    hp_huffman_encode(inout out, data: raw)
+  } else {
+    hp_number(inout out, first: 0, prefix: 7, n: raw.len())
+    out.append(raw)
+  }
+}
+
+// Fields whose values a proxy must not store in a table either (section 7.1).
+fn hp_secret(name: String) -> Bool = name == "authorization" or name == "cookie" or name == "set-cookie" or name == "proxy-authorization"
+
+// One header block for `headers`, whose names must be in lower case.
+pub fn hpack_encode(headers: List[(String, String)]) -> Bytes {
+  var out = Bytes.empty()
+  for h in headers {
+    var name_at = 0
+    var full = 0
+    for i in 0..<H2_STATIC.len() {
+      let entry = H2_STATIC[i]
+      if entry.0 != h.0 { continue }
+      if name_at == 0 { name_at = i + 1 }
+      if entry.1 == h.1 {
+        full = i + 1
+        break
+      }
+    }
+    if full > 0 {
+      hp_number(inout out, first: 128, prefix: 7, n: full)
+      continue
+    }
+    // Literal without indexing, or never indexed for what is secret.
+    let kind = if hp_secret(h.0) { 16 } else { 0 }
+    hp_number(inout out, first: kind, prefix: 4, n: name_at)
+    if name_at == 0 { hp_string(inout out, text: h.0) }
+    hp_string(inout out, text: h.1)
+  }
+  out
+}

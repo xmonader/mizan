@@ -1,0 +1,257 @@
+// The rules for header fields in HTTP/2 (RFC 9113 section 8) and the translation to and from the
+// types of std.http.
+//
+// Whatever passes here can be written into an HTTP/1.1 message without changing its meaning: no
+// CR, LF or NUL anywhere, names that are tokens, no connection-specific field, one Content-Length
+// that matches the data, one authority. That is what a proxy needs to not smuggle requests.
+module headers
+
+import std.http.{Request, HttpHeaders}
+import std.encoding.{Percent}
+
+pub record H2Head {
+  pub method: String
+  pub scheme: String
+  pub authority: String
+  // As sent: percent-encoded, with the query.
+  pub path: String
+  // Without the pseudo-headers; `host` is the authority.
+  pub headers: HttpHeaders
+  // The Content-Length, or -1.
+  pub length: Int
+}
+
+fn hd_bad[T](what: String) -> Result[T, String] = Err(what)
+
+fn hd_name_ok(name: String) -> Bool {
+  if name.is_empty() or not HttpHeaders.valid_name(name) { return false }
+  for c in name.codes() {
+    if c >= 65 and c <= 90 { return false }
+  }
+  true
+}
+
+// No control characters, and no blank at either end.
+fn hd_value_ok(value: String) -> Bool {
+  if not HttpHeaders.valid_value(value) { return false }
+  let cs = value.codes()
+  if cs.is_empty() { return true }
+  let first = cs[0]
+  let last = cs[cs.len() - 1]
+  not (first == 32 or first == 9 or last == 32 or last == 9)
+}
+
+// Visible ASCII, or above ASCII: nothing that could end a request line.
+fn hd_visible(s: String) -> Bool {
+  for c in s.codes() {
+    if c <= 32 or c == 127 { return false }
+  }
+  true
+}
+
+fn hd_connection_field(name: String) -> Bool = name == "connection" or name == "keep-alive" or name == "proxy-connection" or name == "transfer-encoding" or name == "upgrade"
+
+fn hd_length(value: String) -> Result[Int, String] {
+  let cs = value.codes()
+  if cs.is_empty() or cs.len() > 18 { return hd_bad("a bad content-length") }
+  var n = 0
+  for c in cs {
+    if c < 48 or c > 57 { return hd_bad("a bad content-length") }
+    n = n * 10 + c - 48
+  }
+  Ok(n)
+}
+
+// A regular field (not a pseudo-header), checked.
+fn hd_field(name: String, value: String) -> Result[Unit, String] {
+  if not hd_name_ok(name) { return hd_bad("a bad header name") }
+  if not hd_value_ok(value) { return hd_bad("a bad value of `${name}`") }
+  if hd_connection_field(name) { return hd_bad("`${name}` belongs to one HTTP/1.1 connection") }
+  if name == "te" and value != "trailers" { return hd_bad("`te` may only say trailers") }
+  Ok(())
+}
+
+// The head of a request from its field list.
+pub fn h2_request_head(fields: List[(String, String)]) -> Result[H2Head, String] {
+  var method = ""
+  var scheme = ""
+  var authority: Option[String] = None
+  var path = ""
+  var regular: List[(String, String)] = []
+  var cookies: List[String] = []
+  var length = -1
+  var host: Option[String] = None
+  for f in fields {
+    let name = f.0
+    let value = f.1
+    if name.starts_with(":") {
+      if not regular.is_empty() or not cookies.is_empty() {
+        return hd_bad("a pseudo-header after a header")
+      }
+      if not hd_value_ok(value) { return hd_bad("a bad value of `${name}`") }
+      if name == ":method" {
+        if not method.is_empty() { return hd_bad("`:method` twice") }
+        if not HttpHeaders.valid_name(value) { return hd_bad("a bad method") }
+        method = value
+      } else if name == ":scheme" {
+        if not scheme.is_empty() { return hd_bad("`:scheme` twice") }
+        if not HttpHeaders.valid_name(value) { return hd_bad("a bad scheme") }
+        scheme = value
+      } else if name == ":authority" {
+        if authority != None { return hd_bad("`:authority` twice") }
+        if not hd_visible(value) or value.contains("@") or value.contains("/") {
+          return hd_bad("a bad authority")
+        }
+        authority = Some(value)
+      } else if name == ":path" {
+        if not path.is_empty() { return hd_bad("`:path` twice") }
+        if value.is_empty() or not hd_visible(value) { return hd_bad("a bad path") }
+        path = value
+      } else {
+        return hd_bad("an unknown pseudo-header")
+      }
+      continue
+    }
+    hd_field(name, value: value)?
+    if name == "cookie" {
+      cookies.push(value)
+      continue
+    }
+    if name == "content-length" {
+      let n = hd_length(value)?
+      if length >= 0 { return hd_bad("two content-length fields") }
+      length = n
+    }
+    if name == "host" {
+      if host != None { return hd_bad("two host fields") }
+      if not hd_visible(value) { return hd_bad("a bad host") }
+      host = Some(value)
+      continue
+    }
+    regular.push(f)
+  }
+  if method == "CONNECT" { return hd_bad("CONNECT is not supported") }
+  if method.is_empty() or scheme.is_empty() or path.is_empty() {
+    return hd_bad("`:method`, `:scheme` and `:path` are required")
+  }
+  if not (path.starts_with("/") or method == "OPTIONS" and path == "*") {
+    return hd_bad("a path that does not start with a slash")
+  }
+  let at = match authority {
+    Some(a) => {
+      match host {
+        Some(h) => if h.to_lower() != a.to_lower() {
+          return hd_bad("`host` and `:authority` differ")
+        }
+        None => ()
+      }
+      a
+    }
+    None => host.or("")
+  }
+  var out: List[(String, String)] = []
+  if not at.is_empty() { out.push(("host", at)) }
+  out.append(regular)
+  if not cookies.is_empty() { out.push(("cookie", cookies.join("; "))) }
+  Ok(
+    H2Head(
+      method: method,
+      scheme: scheme,
+      authority: at,
+      path: path,
+      headers: HttpHeaders(items: out),
+      length: length,
+    ),
+  )
+}
+
+pub record H2Status {
+  pub status: Int
+  pub headers: HttpHeaders
+  pub length: Int
+}
+
+// The status and headers of a response from its field list.
+pub fn h2_response_head(fields: List[(String, String)]) -> Result[H2Status, String] {
+  var status = 0
+  var regular: List[(String, String)] = []
+  var length = -1
+  for f in fields {
+    let name = f.0
+    if name == ":status" {
+      if status != 0 or not regular.is_empty() { return hd_bad("`:status` out of place") }
+      let n = hd_length(f.1)?
+      if f.1.len() != 3 or n < 100 { return hd_bad("a bad status") }
+      status = n
+      continue
+    }
+    hd_field(name, value: f.1)?
+    if name == "content-length" {
+      let n = hd_length(f.1)?
+      if length >= 0 and length != n { return hd_bad("two content-length fields") }
+      length = n
+    }
+    regular.push(f)
+  }
+  if status == 0 { return hd_bad("a response without `:status`") }
+  if status == 101 { return hd_bad("HTTP/2 has no 101") }
+  Ok(H2Status(status: status, headers: HttpHeaders(items: regular), length: length))
+}
+
+// Trailers: regular fields only.
+pub fn h2_trailer_fields(fields: List[(String, String)]) -> Result[HttpHeaders, String] {
+  for f in fields {
+    hd_field(f.0, value: f.1)?
+  }
+  Ok(HttpHeaders(items: fields))
+}
+
+// The fields to send for `headers`: names in lower case, those of an HTTP/1.1 connection and
+// `host` left out. `Err` for what may not be on the wire at all.
+pub fn h2_outgoing(headers: HttpHeaders) -> Result[List[(String, String)], String] {
+  var out: List[(String, String)] = []
+  for h in headers.items {
+    let name = h.0.to_lower()
+    if hd_connection_field(name) or name == "host" { continue }
+    hd_field(name, value: h.1)?
+    out.push((name, h.1))
+  }
+  Ok(out)
+}
+
+fn hd_query_part(s: String) -> Result[String, String] = match Percent.decode(s.replace("+", " ")) {
+  Ok(t) => Ok(t)
+  Err(e) => Err("bad query: " + e.message)
+}
+
+// The `Request` of std.http for a head, with an empty body. `Err` for a path that does not
+// decode.
+pub fn h2_to_request(head: H2Head) -> Result[Request, String] {
+  let at = head.path.index_of("?").or(-1)
+  let raw = if at < 0 { head.path } else { head.path.slice(0, at) }
+  let path = match Percent.decode(raw) {
+    Ok(p) => p
+    Err(e) => return hd_bad("bad path: " + e.message)
+  }
+  var query: List[(String, String)] = []
+  if at >= 0 {
+    for part in head.path.slice(at + 1, head.path.len()).split("&") {
+      if part.is_empty() { continue }
+      let eq = part.index_of("=").or(-1)
+      let name = if eq < 0 { part } else { part.slice(0, eq) }
+      let value = if eq < 0 { "" } else { part.slice(eq + 1, part.len()) }
+      query.push((hd_query_part(name)?, hd_query_part(value)?))
+    }
+  }
+  Ok(
+    Request(
+      method: head.method,
+      path: path,
+      target: head.path,
+      query: query,
+      params: Map.empty(),
+      headers: head.headers,
+      body: Bytes.empty(),
+    ),
+  )
+}

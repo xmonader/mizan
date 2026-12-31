@@ -1,0 +1,292 @@
+// The client side: one connection that many tasks send requests on at the same time.
+module client
+
+import std.http.{Response, HttpCall, HttpHeaders}
+import std.net.{Net}
+import std.tls.{TlsClientConfig}
+import std.url.{Url}
+import types.{Http2Error, Http2Limits, H2Io, H2Reply, H2Cmd}
+import frame.{H2_CANCEL}
+import headers.{H2Status, h2_outgoing}
+import run.{H2Handle, H2Side, h2_handle, h2_drive}
+
+pub record Http2Client {
+  pub limits: Http2Limits
+  // For `https`; `None` trusts what the system trusts.
+  pub tls: Option[TlsClientConfig]
+}
+
+// A client that collects response bodies of up to 16 MiB.
+pub fn http2_client() -> Http2Client = Http2Client(
+  limits: Http2Limits(max_body: 16777216, stream_window: 1048576, connection_window: 4194304),
+  tls: None,
+)
+
+// An open connection. It is a value that tasks may share: each request gets a stream of its own.
+pub record Http2Connection {
+  pub scheme: String
+  pub authority: String
+  handle: H2Handle
+  max_body: Int
+}
+
+// One request and its response, both as they come.
+pub record Http2Stream {
+  pub id: Int
+  // The trailers of the response, once `read` has returned `None`.
+  pub trailers: HttpHeaders
+  handle: H2Handle
+  max_body: Int
+  read_all: Bool
+}
+
+fn cl_done(reply: H2Reply) -> Result[Unit, Http2Error] = match reply {
+  H2Fail(error: e) => Err(e)
+  _ => Ok(())
+}
+
+fn cl_unexpected[T]() -> Result[T, Http2Error] = Err(H2Closed(message: "an unexpected answer"))
+
+impl Http2Client {
+  pub fn with_tls(self, config: TlsClientConfig) -> Http2Client = self with { tls: Some(config) }
+
+  pub fn with_limits(self, limits: Http2Limits) -> Http2Client = self with { limits: limits }
+
+  // Connect to `url` (`https://host[:port]`, by ALPN, or `http://host[:port]`, with prior
+  // knowledge). The connection runs in a task of `tasks`, so end it with `close`: the scope waits
+  // for it.
+  pub fn connect(self, tasks: Scope, net: Net, url: String, clock: Clock) -> Result[Http2Connection, Http2Error] {
+    let u = match Url.parse(url) {
+      Ok(u) => u
+      Err(e) => return Err(H2Invalid(message: "not a URL: " + e.message))
+    }
+    if u.scheme != "http" and u.scheme != "https" {
+      return Err(H2Invalid(message: "the URL must start with http:// or https://"))
+    }
+    let host = match u.host {
+      Some(h) => h
+      None => return Err(H2Invalid(message: "the URL has no host"))
+    }
+    let port = u.port_or_default().or(0)
+    let addr = if host.contains(":") { "[${host}]:${port}" } else { "${host}:${port}" }
+    let io = if u.scheme == "http" {
+      match net.connect(addr) {
+        Ok(c) => H2Tcp(c: c)
+        Err(e) => return Err(H2Net(message: e.message()))
+      }
+    } else {
+      let config = match self.tls {
+        Some(c) => c
+        None => TlsClientConfig.system()
+      }
+      match net.tls_connect_with(addr, config.with_alpn(["h2"])) {
+        Ok(t) => {
+          if t.alpn() != Some("h2") {
+            t.close()
+            return Err(H2Net(message: "the server does not speak HTTP/2"))
+          }
+          H2Secure(t: t)
+        }
+        Err(e) => return Err(H2Net(message: e.message()))
+      }
+    }
+    let (cmds_in, cmds) = channel[H2Cmd](capacity: 1024)
+    let handle = h2_handle(tasks, cmds: cmds_in, clock: clock)
+    let limits = self.limits
+    let side = H2Side(server: false, stopping: fn() => false, start: fn(_, _) => ())
+    let _task = tasks.spawn_isolated(
+      fn() => h2_drive(io, limits: limits, clock: clock, cmds: cmds, handle: handle, side: side),
+    )
+    Ok(
+      Http2Connection(
+        scheme: u.scheme,
+        authority: u.authority(),
+        handle: handle,
+        max_body: limits.max_body,
+      ),
+    )
+  }
+}
+
+impl Http2Connection {
+  // The path and query to ask for: `url` is one, or a whole URL of this connection's origin.
+  fn target(self, url: String, query: List[(String, String)]) -> Result[String, Http2Error] {
+    var u = match Url.parse(url) {
+      Ok(u) => u
+      Err(e) => return Err(H2Invalid(message: "not a URL: " + e.message))
+    }
+    if u.is_absolute() and (u.scheme != self.scheme or u.authority() != self.authority) {
+      return Err(H2Invalid(message: "the URL is of another origin than the connection"))
+    }
+    for q in query {
+      u.add(q.0, value: q.1)
+    }
+    let path = if u.path.is_empty() { "/" } else { u.path }
+    if not path.starts_with("/") { return Err(H2Invalid(message: "a path starts with a slash")) }
+    Ok(
+      match u.query {
+        Some(q) => path + "?" + q
+        None => path
+      },
+    )
+  }
+
+  fn begin(self, method: String, target: String, headers: HttpHeaders, end: Bool) -> Result[Http2Stream, Http2Error] {
+    if not HttpHeaders.valid_name(method) or method == "CONNECT" {
+      return Err(H2Invalid(message: "a bad method"))
+    }
+    var fields = [
+      (":method", method),
+      (":scheme", self.scheme),
+      (":authority", self.authority),
+      (":path", target),
+    ]
+    match h2_outgoing(headers) {
+      Ok(more) => fields.append(more)
+      Err(m) => return Err(H2Invalid(message: m))
+    }
+    let head_request = method == "HEAD"
+    match self.handle.request(
+      fn(reply) => H2Open(fields: fields, end: end, head_request: head_request, reply: reply),
+    ) {
+      H2Opened(id: id) => Ok(
+        Http2Stream(
+          id: id,
+          trailers: HttpHeaders.empty(),
+          handle: self.handle,
+          max_body: self.max_body,
+          read_all: false,
+        ),
+      )
+      H2Fail(error: e) => Err(e)
+      _ => cl_unexpected()
+    }
+  }
+
+  // Begin a request whose body follows: `write` it, `finish`, then ask for the `response`.
+  pub fn open(self, method: String, path: String, headers: HttpHeaders) -> Result[Http2Stream, Http2Error] {
+    let target = self.target(path, query: [])?
+    self.begin(method, target: target, headers: headers, end: false)
+  }
+
+  // Send a request and collect its response. Several tasks may do this on one connection at once.
+  pub fn send(self, call: HttpCall) -> Result[Response, Http2Error] {
+    let target = self.target(call.url, query: call.query)?
+    var headers = call.headers.without("content-length")
+    let empty = call.body.is_empty()
+    if not empty or call.method == "POST" or call.method == "PUT" {
+      headers.items.push(("content-length", "${call.body.len()}"))
+    }
+    var stream = self.begin(call.method, target: target, headers: headers, end: empty)?
+    // A server may answer before it has the body: then the response says what happened.
+    var sent: Result[Unit, Http2Error] = Ok(())
+    if not empty { sent = stream.send(call.body, end: true, trailers: []) }
+    let head = match stream.response() {
+      Ok(h) => h
+      Err(e) => return Err(
+        match sent {
+          Err(first) => first
+          Ok(_) => e
+        },
+      )
+    }
+    var body = Bytes.empty()
+    loop {
+      match stream.read()? {
+        Some(chunk) => {
+          if body.len() + chunk.len() > self.max_body {
+            stream.cancel()
+            return Err(H2TooLarge(message: "the response is larger than ${self.max_body} bytes"))
+          }
+          if body.is_empty() { body = chunk } else { body.append(chunk) }
+        }
+        None => break
+      }
+    }
+    Ok(Response(status: head.status, headers: head.headers, body: body))
+  }
+
+  pub fn get(self, path: String) -> Result[Response, Http2Error] = self.send(HttpCall.get(path))
+
+  // A `POST` of `body` with the content type `content_type`.
+  pub fn post(self, path: String, content_type: String, body: Bytes) -> Result[Response, Http2Error] {
+    var call = HttpCall.post(path)
+    call.headers.items.push(("content-type", content_type))
+    call.body = body
+    self.send(call)
+  }
+
+  // Send PING and wait for the answer.
+  pub fn ping(self) -> Result[Unit, Http2Error] = cl_done(
+    self.handle.request(fn(reply) => H2Ping(reply: reply)),
+  )
+
+  // Send GOAWAY, cancel what is open and close the connection.
+  pub fn close(self) -> Unit {
+    let _sent = self.handle.submit(H2Close)
+  }
+}
+
+impl Http2Stream {
+  fn send(self, data: Bytes, end: Bool, trailers: List[(String, String)]) -> Result[Unit, Http2Error] {
+    let id = self.id
+    cl_done(
+      self.handle.request(
+        fn(reply) => H2Send(
+          id: id,
+          head: [],
+          data: data,
+          end: end,
+          trailers: trailers,
+          reply: reply,
+        ),
+      ),
+    )
+  }
+
+  // Send more of the request body. It returns when the server can be given more.
+  pub fn write(self, data: Bytes) -> Result[Unit, Http2Error] = self.send(
+    data,
+    end: false,
+    trailers: [],
+  )
+
+  // End the request, with trailers if there are any.
+  pub fn finish(self, trailers: HttpHeaders) -> Result[Unit, Http2Error] {
+    match h2_outgoing(trailers) {
+      Ok(fields) => self.send(Bytes.empty(), end: true, trailers: fields)
+      Err(m) => Err(H2Invalid(message: m))
+    }
+  }
+
+  // Wait for the status and headers of the response.
+  pub fn response(self) -> Result[H2Status, Http2Error] {
+    let id = self.id
+    match self.handle.request(fn(reply) => H2WaitHead(id: id, reply: reply)) {
+      H2HeadIs(head: h) => Ok(h)
+      H2Fail(error: e) => Err(e)
+      _ => cl_unexpected()
+    }
+  }
+
+  // The next piece of the response body; `None` at its end.
+  pub fn read(inout self) -> Result[Option[Bytes], Http2Error] {
+    if self.read_all { return Ok(None) }
+    let id = self.id
+    match self.handle.request(fn(reply) => H2Read(id: id, reply: reply)) {
+      H2Chunk(data: d) => Ok(Some(d))
+      H2End(trailers: t) => {
+        self.trailers = t
+        self.read_all = true
+        Ok(None)
+      }
+      H2Fail(error: e) => Err(e)
+      _ => cl_unexpected()
+    }
+  }
+
+  // Give the request up: the server is told (RST_STREAM) and stops its work on it.
+  pub fn cancel(self) -> Unit {
+    let _sent = self.handle.submit(H2Cancel(id: self.id, code: H2_CANCEL))
+  }
+}

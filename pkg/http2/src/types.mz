@@ -1,0 +1,166 @@
+// What the client and the server of pkg/http2 share: errors, limits, the connection's stream and
+// the messages between the tasks of a connection.
+module types
+
+import std.net.{TcpStream, NetError}
+import std.tls.{TlsStream}
+import std.http.{HttpHeaders}
+import frame.{h2_code_name}
+import headers.{H2Head, H2Status}
+
+pub enum Http2Error {
+  // The connection could not be made, or broke.
+  H2Net(message: String)
+  // The peer reset the stream; `code` is an error code of RFC 9113.
+  H2Reset(code: Int)
+  // The request was not processed and may be sent again.
+  H2Refused(message: String)
+  // The connection was closed for an error, ours or the peer's (GOAWAY).
+  H2Protocol(code: Int, message: String)
+  H2Closed(message: String)
+  // More bytes than the limit allows.
+  H2TooLarge(message: String)
+  // What was to be sent may not be sent.
+  H2Invalid(message: String)
+}
+
+impl Http2Error {
+  pub fn message(self) -> String = match self {
+    H2Net(message: m) => m
+    H2Reset(code: c) => "the stream was reset (${h2_code_name(c)})"
+    H2Refused(message: m) => "refused, may be sent again: " + m
+    H2Protocol(code: c, message: m) => "${h2_code_name(c)}: ${m}"
+    H2Closed(message: m) => m
+    H2TooLarge(message: m) => m
+    H2Invalid(message: m) => m
+  }
+}
+
+// The bounds of one connection. They answer the known attacks on HTTP/2; each has a test in
+// `tests`.
+pub record Http2Limits {
+  // Streams open at once. A reset stream keeps its place until its handler has ended.
+  pub max_streams: Int = 100
+  // Bytes of one header list, as RFC 9113 counts them (name, value and 32 for each field).
+  pub max_header_list: Int = 65536
+  // Bytes of one header block as sent, and the CONTINUATION frames it may take.
+  pub max_header_block: Int = 65536
+  pub max_continuations: Int = 16
+  // Bytes of a body that is collected whole (`body`, and the plain handler).
+  pub max_body: Int = 1048576
+  // Bytes a peer may send on one stream, and on all of them, before they are read.
+  pub stream_window: Int = 131072
+  pub connection_window: Int = 1048576
+  // Streams that may be reset, by either side for the peer's doing, faster than two a second.
+  pub max_resets: Int = 100
+  // Frames that carry nothing (PING, SETTINGS, PRIORITY, empty DATA, tiny window updates and
+  // such) beyond twenty a second and what traffic earns.
+  pub max_control_frames: Int = 500
+  // The preface and each header block must arrive within this.
+  pub header_timeout: Duration = 10.seconds
+  // A server's wait for a whole request body; `None` for streams that stay open, as in gRPC.
+  pub body_timeout: Option[Duration] = Some(60.seconds)
+  // Each write, and a stream that the peer gives no window to send on.
+  pub io_timeout: Duration = 30.seconds
+  // A server closes a connection without streams after this.
+  pub idle_timeout: Duration = 120.seconds
+}
+
+pub enum H2Io {
+  H2Tcp(c: TcpStream)
+  H2Secure(t: TlsStream)
+}
+
+impl H2Io {
+  pub fn read_exact(self, n: Int) -> Result[Bytes, NetError] = match self {
+    H2Tcp(c: c) => c.read_exact(n)
+    H2Secure(t: t) => t.read_exact(n)
+  }
+
+  pub fn write(self, data: Bytes) -> Result[Unit, NetError] = match self {
+    H2Tcp(c: c) => c.write(data)
+    H2Secure(t: t) => t.write(data)
+  }
+
+  // For each write, and each wait of a read (which is taken up again).
+  pub fn ready(self, limit: Duration) -> Unit {
+    match self {
+      H2Tcp(c: c) => {
+        c.clear_deadline()
+        c.set_timeout(limit)
+      }
+      H2Secure(t: t) => {
+        t.clear_deadline()
+        t.set_timeout(limit)
+      }
+    }
+  }
+
+  // Close the writing half.
+  pub fn done_writing(self) -> Unit {
+    match self {
+      H2Tcp(c: c) => c.shutdown()
+      H2Secure(t: t) => t.shutdown()
+    }
+  }
+
+  pub fn close(self) -> Unit {
+    match self {
+      H2Tcp(c: c) => {
+        c.shutdown()
+        c.close()
+      }
+      H2Secure(t: t) => {
+        t.shutdown()
+        t.close()
+      }
+    }
+  }
+
+  pub fn peer_addr(self) -> String = match self {
+    H2Tcp(c: c) => c.peer_addr()
+    H2Secure(t: t) => t.peer_addr()
+  }
+}
+
+// From the reading and the writing task to the connection.
+pub enum H2Event {
+  H2Preface(ok: Bool)
+  H2Got(kind: Int, flags: Int, stream: Int, payload: Bytes)
+  H2Oversized(length: Int)
+  H2Broke(message: String)
+  H2Wrote(failed: Option[String])
+}
+
+// The answer to a command.
+pub enum H2Reply {
+  H2Ack
+  H2Opened(id: Int)
+  H2HeadIs(head: H2Status)
+  H2Chunk(data: Bytes)
+  H2End(trailers: HttpHeaders)
+  H2Fail(error: Http2Error)
+}
+
+// From the users of a connection to the connection.
+pub enum H2Cmd {
+  // A client's new request.
+  H2Open(fields: List[(String, String)], end: Bool, head_request: Bool, reply: Sender[H2Reply])
+  // Headers (a server's response), data and the end of a stream, in any combination.
+  H2Send(id: Int, head: List[(String, String)], data: Bytes, end: Bool, trailers: List[(String, String)], reply: Sender[H2Reply])
+  H2WaitHead(id: Int, reply: Sender[H2Reply])
+  H2Read(id: Int, reply: Sender[H2Reply])
+  H2Cancel(id: Int, code: Int)
+  // A server's handler of the stream has ended, after a panic when `failed`.
+  H2Ended(id: Int, failed: Bool)
+  H2Ping(reply: Sender[H2Reply])
+  // Send GOAWAY, cancel what is open and close.
+  H2Close
+}
+
+// A request whose headers have arrived, for a server to start a handler on.
+pub record H2Ready {
+  pub id: Int
+  pub head: H2Head
+  pub kill: Receiver[Bool]
+}

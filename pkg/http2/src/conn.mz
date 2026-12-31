@@ -1,0 +1,1214 @@
+// The protocol of one HTTP/2 connection, both sides.
+//
+// One task owns all of it. A second reads frames and a third writes what the first has made;
+// they, and the users of the connection, talk to it over channels, and it never waits for any of
+// them, so a peer that does not read cannot make it hold more than what the limits say.
+module conn
+
+import std.http.{HttpHeaders}
+import types.{Http2Error, Http2Limits, H2Io, H2Event, H2Reply, H2Cmd, H2Ready}
+import frame.{H2_DATA, H2_HEADERS, H2_PRIORITY, H2_RST_STREAM, H2_SETTINGS, H2_PUSH_PROMISE, H2_PING, H2_GOAWAY, H2_WINDOW_UPDATE, H2_CONTINUATION, H2_END_STREAM, H2_ACK, H2_END_HEADERS, H2_PADDED, H2_PRIORITY_FLAG, H2_NO_ERROR, H2_PROTOCOL_ERROR, H2_INTERNAL_ERROR, H2_FLOW_CONTROL_ERROR, H2_STREAM_CLOSED, H2_FRAME_SIZE_ERROR, H2_REFUSED_STREAM, H2_CANCEL, H2_COMPRESSION_ERROR, H2_ENHANCE_YOUR_CALM, H2_MAX_WINDOW, H2_MIN_FRAME, H2_PREFACE, h2_u32, h2_put_u32, h2_put_head, h2_put_frame}
+import hpack.{HpackDecoder, hpack_decoder, hpack_encode}
+import headers.{H2Status, h2_request_head, h2_response_head, h2_trailer_fields}
+
+// Bytes of data kept ready for the writer, and what a sender may have queued on a stream before
+// it waits.
+const H2_OUT_TARGET: Int = 65536
+
+// Past this much unsent (answers to a peer that does not read) the connection is given up.
+const H2_OUT_LIMIT: Int = 4194304
+
+const H2_REMEMBERED: Int = 256
+
+record H2Stream {
+  // What we may still send, what the peer may still send, and what was read but not yet given
+  // back to the peer's window.
+  send_window: Int
+  recv_window: Int
+  unread: Int = 0
+  inbox: List[Bytes] = []
+  recv_done: Bool = false
+  // A client's response.
+  head: Option[H2Status] = None
+  trailers: List[(String, String)] = []
+  pending: Bytes = Bytes.empty()
+  at: Int = 0
+  // The end of what we send has been asked for.
+  end: Bool = false
+  end_trailers: List[(String, String)] = []
+  sent_head: Bool = false
+  send_done: Bool = false
+  error: Option[Http2Error] = None
+  read_waiter: Option[Sender[H2Reply]]
+  head_waiter: Option[Sender[H2Reply]]
+  write_waiter: Option[Sender[H2Reply]]
+  // A server's handler is at work, and can be told to stop.
+  running: Bool = false
+  kill: Option[Sender[Bool]]
+  head_request: Bool = false
+  // The Content-Length, or -1, and the data so far.
+  expect: Int = -1
+  got: Int = 0
+  // Whether the client has been told of the end.
+  told: Bool = false
+  since: Int = 0
+  moved: Int = 0
+}
+
+pub record H2Core {
+  pub server: Bool
+  pub limits: Http2Limits
+  decoder: HpackDecoder
+  pub out: Bytes = Bytes.empty()
+  pub now: Int = 0
+  streams: Map[Int, H2Stream]
+  last_peer: Int = 0
+  next_id: Int = 1
+  // Streams we have reset: their frames still on the way are not errors.
+  forgotten: List[Int] = []
+  peer_initial: Int = 65535
+  peer_frame: Int = 16384
+  peer_streams: Int = 2147483647
+  send_window: Int = 65535
+  recv_window: Int = 65535
+  unread: Int = 0
+  // Streams with something to send, in turn.
+  sending: List[Int] = []
+  // A header block that is not complete: its stream, 0 for none.
+  block_stream: Int = 0
+  block_flags: Int = 0
+  block: Bytes = Bytes.empty()
+  block_frames: Int = 0
+  block_since: Int = 0
+  got_settings: Bool = false
+  control_debt: Int = 0
+  reset_debt: Int = 0
+  pub ready: List[H2Ready]
+  waiting: List[(List[(String, String)], Bool, Bool, Sender[H2Reply])]
+  pings: List[Sender[H2Reply]]
+  goaway_sent: Bool = false
+  pub stopping: Bool = false
+  peer_goaway: Bool = false
+  // Why the connection is over, once it is.
+  pub dead: Option[Http2Error] = None
+  started: Int = 0
+  idle_since: Int = 0
+  window_moved: Int = 0
+  decayed: Int = 0
+}
+
+pub fn h2_core(server: Bool, limits: Http2Limits, now: Int) -> H2Core {
+  var core = H2Core(
+    server: server,
+    limits: limits,
+    decoder: hpack_decoder(),
+    streams: Map.empty(),
+    ready: [],
+    waiting: [],
+    pings: [],
+    now: now,
+    started: now,
+    idle_since: now,
+    window_moved: now,
+    decayed: now,
+  )
+  if not server { core.out = Bytes.from_text(H2_PREFACE) }
+  core.send_settings()
+  core
+}
+
+fn h2_setting(inout out: Bytes, id: Int, value: Int) {
+  out.push(0)
+  out.push(id)
+  h2_put_u32(inout out, n: value)
+}
+
+fn h2_stream(send_window: Int, recv_window: Int, now: Int) -> H2Stream = H2Stream(
+  send_window: send_window,
+  recv_window: recv_window,
+  read_waiter: None,
+  head_waiter: None,
+  write_waiter: None,
+  kill: None,
+  since: now,
+  moved: now,
+)
+
+fn h2_say(reply: Sender[H2Reply], what: H2Reply) {
+  let _room = reply.try_send(what)
+}
+
+fn h2_gone() -> Http2Error = H2Closed(message: "the stream is closed")
+
+impl H2Core {
+  fn send_settings(inout self) {
+    var s = Bytes.empty()
+    if not self.server { h2_setting(inout s, id: 2, value: 0) }
+    h2_setting(inout s, id: 3, value: self.limits.max_streams)
+    h2_setting(inout s, id: 4, value: self.limits.stream_window)
+    h2_setting(inout s, id: 6, value: self.limits.max_header_list)
+    h2_put_frame(inout self.out, kind: H2_SETTINGS, flags: 0, stream: 0, payload: s)
+    let more = self.limits.connection_window - 65535
+    if more > 0 {
+      self.window_update(0, n: more)
+      self.recv_window += more
+    }
+  }
+
+  fn window_update(inout self, id: Int, n: Int) {
+    h2_put_head(inout self.out, length: 4, kind: H2_WINDOW_UPDATE, flags: 0, stream: id)
+    h2_put_u32(inout self.out, n: n)
+  }
+
+  fn put_reset(inout self, id: Int, code: Int) {
+    h2_put_head(inout self.out, length: 4, kind: H2_RST_STREAM, flags: 0, stream: id)
+    h2_put_u32(inout self.out, n: code)
+    self.forgotten.push(id)
+    if self.forgotten.len() > H2_REMEMBERED {
+      self.forgotten = self.forgotten.skip(H2_REMEMBERED / 2)
+    }
+  }
+
+  fn put_goaway(inout self, code: Int, message: String) {
+    let text = Bytes.from_text(message)
+    h2_put_head(inout self.out, length: 8 + text.len(), kind: H2_GOAWAY, flags: 0, stream: 0)
+    h2_put_u32(inout self.out, n: self.last_peer)
+    h2_put_u32(inout self.out, n: code)
+    self.out.append(text)
+    self.goaway_sent = true
+  }
+
+  // A connection error: GOAWAY, and every stream fails.
+  pub fn fail(inout self, code: Int, message: String) -> Unit {
+    if self.dead != None { return }
+    if code == H2_NO_ERROR {
+      self.put_goaway(code, message: "")
+      self.broke(H2Closed(message: message))
+    } else {
+      self.put_goaway(code, message: message)
+      self.broke(H2Protocol(code: code, message: message))
+    }
+  }
+
+  // The connection is over: tell everybody who waits.
+  pub fn broke(inout self, error: Http2Error) -> Unit {
+    if self.dead == None { self.dead = Some(error) }
+    for id in self.streams.keys() {
+      self.abort(id, error: error)
+    }
+    for w in self.waiting {
+      h2_say(w.3, what: H2Fail(error: error))
+    }
+    self.waiting = []
+    for p in self.pings {
+      h2_say(p, what: H2Fail(error: error))
+    }
+    self.pings = []
+  }
+
+  // End a stream with an error: its users are told, its handler is stopped.
+  fn abort(inout self, id: Int, error: Http2Error) {
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return
+    }
+    self.give_back(st.unread_bytes())
+    st.inbox = []
+    st.pending = Bytes.empty()
+    st.at = 0
+    st.error = Some(error)
+    st.recv_done = true
+    st.send_done = true
+    var told = false
+    match st.read_waiter {
+      Some(w) => {
+        h2_say(w, what: H2Fail(error: error))
+        told = true
+      }
+      None => ()
+    }
+    match st.head_waiter {
+      Some(w) => {
+        h2_say(w, what: H2Fail(error: error))
+        told = true
+      }
+      None => ()
+    }
+    match st.write_waiter {
+      Some(w) => h2_say(w, what: H2Fail(error: error))
+      None => ()
+    }
+    st.read_waiter = None
+    st.head_waiter = None
+    st.write_waiter = None
+    match st.kill {
+      Some(k) => { let _sent = k.try_send(true) }
+      None => ()
+    }
+    // A server keeps the stream's place until the handler has ended; a client keeps the error
+    // until it has asked.
+    if st.running or not self.server and not told { self.streams.insert(id, st) }
+  }
+
+  fn stream_error(inout self, id: Int, code: Int) {
+    self.put_reset(id, code: code)
+    self.reset_debt += 1
+    self.abort(id, error: H2Reset(code: code))
+  }
+
+  // ----- flow control -----
+
+  fn give_back(inout self, n: Int) {
+    self.unread += n
+    if self.unread >= self.limits.connection_window / 2 {
+      self.window_update(0, n: self.unread)
+      self.recv_window += self.unread
+      self.unread = 0
+    }
+  }
+
+  // `n` bytes of the stream have been read: the peer may send as many more.
+  fn credit(inout self, id: Int, inout st: H2Stream, n: Int) {
+    self.give_back(n)
+    st.unread += n
+    if st.unread >= self.limits.stream_window / 2 and not st.recv_done {
+      self.window_update(id, n: st.unread)
+      st.recv_window += st.unread
+      st.unread = 0
+    }
+  }
+
+  // ----- sending -----
+
+  fn put_headers(inout self, id: Int, fields: List[(String, String)], end: Bool) {
+    let block = hpack_encode(fields)
+    var at = 0
+    var kind = H2_HEADERS
+    var flags = if end { H2_END_STREAM } else { 0 }
+    loop {
+      let n = (block.len() - at).min(self.peer_frame)
+      let last = at + n == block.len()
+      h2_put_frame(
+        inout self.out,
+        kind: kind,
+        flags: if last { flags + H2_END_HEADERS } else { flags },
+        stream: id,
+        payload: block.slice(at, at + n),
+      )
+      at += n
+      kind = H2_CONTINUATION
+      flags = 0
+      if last { break }
+    }
+  }
+
+  // Make DATA frames of what waits, a frame for each stream in turn, as far as the windows and
+  // the writer's buffer allow.
+  pub fn pump(inout self) -> Unit {
+    var progress = true
+    while progress and self.out.len() < H2_OUT_TARGET and self.dead == None {
+      progress = false
+      for id in self.sending {
+        var st = match self.streams.remove(id) {
+          Some(s) => s
+          None => {
+            self.drop_sending(id)
+            continue
+          }
+        }
+        var left = st.pending.len() - st.at
+        let n = left.min(st.send_window).min(self.send_window).min(self.peer_frame)
+        if n > 0 and self.out.len() < H2_OUT_TARGET {
+          left -= n
+          let last = left == 0 and st.end and st.end_trailers.is_empty()
+          h2_put_frame(
+            inout self.out,
+            kind: H2_DATA,
+            flags: if last { H2_END_STREAM } else { 0 },
+            stream: id,
+            payload: st.pending.slice(st.at, st.at + n),
+          )
+          st.at += n
+          st.send_window -= n
+          self.send_window -= n
+          st.moved = self.now
+          self.window_moved = self.now
+          if n >= 1024 { self.earn() }
+          if last { st.send_done = true }
+          progress = true
+        }
+        if left == 0 {
+          if st.end and not st.send_done {
+            if st.end_trailers.is_empty() {
+              h2_put_head(
+                inout self.out,
+                length: 0,
+                kind: H2_DATA,
+                flags: H2_END_STREAM,
+                stream: id,
+              )
+            } else {
+              self.put_headers(id, fields: st.end_trailers, end: true)
+            }
+            st.send_done = true
+          }
+          st.pending = Bytes.empty()
+          st.at = 0
+          self.drop_sending(id)
+        } else if st.at >= H2_OUT_TARGET {
+          st.pending = st.pending.slice(st.at, st.pending.len())
+          st.at = 0
+        }
+        if left <= H2_OUT_TARGET {
+          match st.write_waiter {
+            Some(w) => h2_say(w, what: H2Ack)
+            None => ()
+          }
+          st.write_waiter = None
+        }
+        self.streams.insert(id, st)
+        self.settle(id)
+      }
+    }
+  }
+
+  fn drop_sending(inout self, id: Int) {
+    var rest: List[Int] = []
+    for other in self.sending {
+      if other != id { rest.push(other) }
+    }
+    self.sending = rest
+  }
+
+  // Forget a stream that both sides are done with.
+  fn settle(inout self, id: Int) {
+    let st = match self.streams.get(id) {
+      Some(s) => s
+      None => return
+    }
+    if st.running or not st.send_done { return }
+    if self.server {
+      // The response is complete: what the client still sends is not wanted (section 8.1).
+      if not st.recv_done { self.put_reset(id, code: H2_NO_ERROR) }
+      self.give_back(st.unread_bytes())
+    } else if not st.recv_done or not st.told {
+      return
+    }
+    let _gone = self.streams.remove(id)
+    if self.streams.is_empty() { self.idle_since = self.now }
+  }
+
+  fn earn(inout self) {
+    self.control_debt = (self.control_debt - 4).max(0)
+  }
+
+  fn cost(inout self) {
+    self.control_debt += 1
+    if self.control_debt > self.limits.max_control_frames {
+      self.fail(H2_ENHANCE_YOUR_CALM, message: "too many frames that carry nothing")
+    }
+  }
+
+  // ----- receiving -----
+
+  // Whether no frame may arrive for `id` yet.
+  fn idle_stream(self, id: Int) -> Bool {
+    if self.server { id % 2 == 0 or id > self.last_peer } else { id % 2 == 0 or id >= self.next_id }
+  }
+
+  pub fn receive(inout self, kind: Int, flags: Int, stream: Int, payload: Bytes) -> Unit {
+    if self.dead != None { return }
+    if self.block_stream != 0 and (kind != H2_CONTINUATION or stream != self.block_stream) {
+      return self.fail(H2_PROTOCOL_ERROR, message: "a header block was interrupted")
+    }
+    if not self.got_settings and (kind != H2_SETTINGS or flags.bit_and(H2_ACK) != 0) {
+      return self.fail(H2_PROTOCOL_ERROR, message: "the first frame must be SETTINGS")
+    }
+    if kind == H2_DATA {
+      self.on_data(flags, id: stream, payload: payload)
+    } else if kind == H2_HEADERS {
+      self.on_headers(flags, id: stream, payload: payload)
+    } else if kind == H2_CONTINUATION {
+      self.on_continuation(flags, id: stream, payload: payload)
+    } else if kind == H2_SETTINGS {
+      self.on_settings(flags, id: stream, payload: payload)
+    } else if kind == H2_WINDOW_UPDATE {
+      self.on_window(stream, payload: payload)
+    } else if kind == H2_RST_STREAM {
+      self.on_reset(stream, payload: payload)
+    } else if kind == H2_PING {
+      self.on_ping(flags, id: stream, payload: payload)
+    } else if kind == H2_GOAWAY {
+      self.on_goaway(stream, payload: payload)
+    } else if kind == H2_PRIORITY {
+      if stream == 0 { return self.fail(H2_PROTOCOL_ERROR, message: "PRIORITY of stream 0") }
+      if payload.len() != 5 {
+        return self.fail(H2_FRAME_SIZE_ERROR, message: "PRIORITY of the wrong size")
+      }
+      if h2_u32(payload, at: 0).bit_and(H2_MAX_WINDOW) == stream {
+        return self.fail(H2_PROTOCOL_ERROR, message: "a stream that depends on itself")
+      }
+      self.cost()
+    } else if kind == H2_PUSH_PROMISE {
+      self.fail(H2_PROTOCOL_ERROR, message: "PUSH_PROMISE where push is not allowed")
+    } else {
+      self.cost()
+    }
+  }
+
+  // A frame for a stream that the peer has ended, or reset. After a reset of ours it was only
+  // on its way.
+  fn after_end(inout self, id: Int, open: Bool) {
+    if open { return self.stream_error(id, code: H2_STREAM_CLOSED) }
+    if not self.forgotten.contains(id) {
+      self.put_reset(id, code: H2_STREAM_CLOSED)
+      self.cost()
+    }
+  }
+
+  fn on_data(inout self, flags: Int, id: Int, payload: Bytes) {
+    if id == 0 { return self.fail(H2_PROTOCOL_ERROR, message: "DATA on stream 0") }
+    let size = payload.len()
+    var from = 0
+    var to = size
+    if flags.bit_and(H2_PADDED) != 0 {
+      if size == 0 or payload[0] >= size {
+        return self.fail(H2_PROTOCOL_ERROR, message: "more padding than data")
+      }
+      from = 1
+      to = size - payload[0]
+    }
+    self.recv_window -= size
+    if self.recv_window < 0 {
+      return self.fail(H2_FLOW_CONTROL_ERROR, message: "more data than the connection's window")
+    }
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => {
+        if self.idle_stream(id) {
+          return self.fail(H2_PROTOCOL_ERROR, message: "DATA on a stream that is not open")
+        }
+        self.give_back(size)
+        if not self.forgotten.contains(id) {
+          self.put_reset(id, code: H2_STREAM_CLOSED)
+          self.cost()
+        }
+        return
+      }
+    }
+    if st.recv_done {
+      self.streams.insert(id, st)
+      self.give_back(size)
+      return self.after_end(id, open: st.error == None)
+    }
+    if not self.server and st.head == None {
+      self.streams.insert(id, st)
+      return self.stream_error(id, code: H2_PROTOCOL_ERROR)
+    }
+    st.recv_window -= size
+    if st.recv_window < 0 {
+      self.streams.insert(id, st)
+      self.give_back(size)
+      return self.stream_error(id, code: H2_FLOW_CONTROL_ERROR)
+    }
+    let ends = flags.bit_and(H2_END_STREAM) != 0
+    let n = to - from
+    st.got += n
+    if st.expect >= 0 and (st.got > st.expect or ends and st.got != st.expect) {
+      self.streams.insert(id, st)
+      self.give_back(size)
+      return self.stream_error(id, code: H2_PROTOCOL_ERROR)
+    }
+    if size > n { self.credit(id, st: inout st, n: size - n) }
+    if n > 0 {
+      let data = payload.slice(from, to)
+      match st.read_waiter {
+        Some(w) => {
+          st.read_waiter = None
+          self.credit(id, st: inout st, n: n)
+          h2_say(w, what: H2Chunk(data: data))
+        }
+        None => st.inbox.push(data)
+      }
+    }
+    if n >= 1024 or ends { self.earn() }
+    if ends {
+      st.recv_done = true
+      self.finished_receiving(inout st)
+    }
+    self.streams.insert(id, st)
+    self.settle(id)
+    if n == 0 and not ends { self.cost() }
+    // Many tiny chunks that nobody reads would cost far more than their bytes.
+    self.join_inbox(id)
+  }
+
+  fn join_inbox(inout self, id: Int) {
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return
+    }
+    let n = st.inbox.len()
+    if n >= 2 and st.inbox[n - 1].len() < 4096 and st.inbox[n - 2].len() < 16384 {
+      var joined = st.inbox[n - 2]
+      joined.append(st.inbox[n - 1])
+      st.inbox = st.inbox.slice(0, n - 2)
+      st.inbox.push(joined)
+    }
+    self.streams.insert(id, st)
+  }
+
+  fn finished_receiving(inout self, inout st: H2Stream) {
+    match st.read_waiter {
+      Some(w) => {
+        if st.inbox.is_empty() {
+          st.read_waiter = None
+          st.told = true
+          h2_say(w, what: H2End(trailers: HttpHeaders(items: st.trailers)))
+        }
+      }
+      None => ()
+    }
+  }
+
+  fn on_headers(inout self, flags: Int, id: Int, payload: Bytes) {
+    if id == 0 { return self.fail(H2_PROTOCOL_ERROR, message: "HEADERS on stream 0") }
+    var from = 0
+    var to = payload.len()
+    if flags.bit_and(H2_PADDED) != 0 {
+      if to == 0 { return self.fail(H2_FRAME_SIZE_ERROR, message: "HEADERS too short") }
+      to -= payload[0]
+      from = 1
+    }
+    if flags.bit_and(H2_PRIORITY_FLAG) != 0 {
+      if to - from < 5 { return self.fail(H2_FRAME_SIZE_ERROR, message: "HEADERS too short") }
+      if h2_u32(payload, at: from).bit_and(H2_MAX_WINDOW) == id {
+        return self.fail(H2_PROTOCOL_ERROR, message: "a stream that depends on itself")
+      }
+      from += 5
+    }
+    if to < from { return self.fail(H2_PROTOCOL_ERROR, message: "more padding than headers") }
+    self.block_stream = id
+    self.block_flags = flags
+    self.block = payload.slice(from, to)
+    self.block_frames = 0
+    self.block_since = self.now
+    self.check_block(flags)
+  }
+
+  fn on_continuation(inout self, flags: Int, id: Int, payload: Bytes) {
+    if self.block_stream == 0 {
+      return self.fail(H2_PROTOCOL_ERROR, message: "CONTINUATION without HEADERS")
+    }
+    self.block_frames += 1
+    if self.block_frames > self.limits.max_continuations {
+      return self.fail(H2_ENHANCE_YOUR_CALM, message: "too many CONTINUATION frames")
+    }
+    self.block.append(payload)
+    self.check_block(flags)
+  }
+
+  fn check_block(inout self, flags: Int) {
+    if self.block.len() > self.limits.max_header_block {
+      return self.fail(H2_ENHANCE_YOUR_CALM, message: "a header block that is too large")
+    }
+    if flags.bit_and(H2_END_HEADERS) == 0 { return }
+    let id = self.block_stream
+    let ends = self.block_flags.bit_and(H2_END_STREAM) != 0
+    let block = self.block
+    self.block_stream = 0
+    self.block = Bytes.empty()
+    // Read even when nobody wants it: both sides' tables depend on it.
+    let got = match self.decoder.decode(block, max_list: self.limits.max_header_list) {
+      Ok(g) => g
+      Err(e) => return self.fail(H2_COMPRESSION_ERROR, message: e.message)
+    }
+    if self.streams.contains_key(id) {
+      self.on_later_headers(id, fields: got.headers, ends: ends, too_large: got.too_large)
+    } else if not self.server {
+      if self.idle_stream(id) {
+        self.fail(H2_PROTOCOL_ERROR, message: "HEADERS on a stream that is not open")
+      }
+    } else if id % 2 == 0 {
+      self.fail(H2_PROTOCOL_ERROR, message: "a client's stream has an odd number")
+    } else if id <= self.last_peer {
+      if not self.forgotten.contains(id) {
+        self.fail(H2_STREAM_CLOSED, message: "HEADERS on a closed stream")
+      }
+    } else {
+      self.on_request(id, fields: got.headers, ends: ends, too_large: got.too_large)
+    }
+  }
+
+  fn on_request(inout self, id: Int, fields: List[(String, String)], ends: Bool, too_large: Bool) {
+    if self.goaway_sent {
+      self.put_reset(id, code: H2_REFUSED_STREAM)
+      return self.cost()
+    }
+    self.last_peer = id
+    if self.streams.len() >= self.limits.max_streams {
+      self.put_reset(id, code: H2_REFUSED_STREAM)
+      self.reset_debt += 1
+      return
+    }
+    if too_large {
+      self.put_headers(id, fields: [(":status", "431"), ("content-length", "0")], end: true)
+      if not ends { self.put_reset(id, code: H2_NO_ERROR) }
+      self.reset_debt += 1
+      return
+    }
+    let head = match h2_request_head(fields) {
+      Ok(h) => h
+      Err(_) => {
+        self.put_reset(id, code: H2_PROTOCOL_ERROR)
+        self.reset_debt += 1
+        return
+      }
+    }
+    if ends and head.length > 0 {
+      self.put_reset(id, code: H2_PROTOCOL_ERROR)
+      self.reset_debt += 1
+      return
+    }
+    let (kill, killed) = channel[Bool](capacity: 1)
+    var st = h2_stream(self.peer_initial, recv_window: self.limits.stream_window, now: self.now)
+    st.recv_done = ends
+    st.running = true
+    st.kill = Some(kill)
+    st.head_request = head.method == "HEAD"
+    st.expect = head.length
+    self.streams.insert(id, st)
+    self.earn()
+    self.ready.push(H2Ready(id: id, head: head, kill: killed))
+  }
+
+  // A client's response head, and either side's trailers.
+  fn on_later_headers(
+    inout self,
+    id: Int,
+    fields: List[(String, String)],
+    ends: Bool,
+    too_large: Bool,
+  ) {
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return
+    }
+    if st.recv_done {
+      self.streams.insert(id, st)
+      return self.after_end(id, open: st.error == None)
+    }
+    if too_large {
+      self.streams.insert(id, st)
+      return self.stream_error(id, code: H2_CANCEL)
+    }
+    if not self.server and st.head == None {
+      let head = match h2_response_head(fields) {
+        Ok(h) => h
+        Err(_) => {
+          self.streams.insert(id, st)
+          return self.stream_error(id, code: H2_PROTOCOL_ERROR)
+        }
+      }
+      // An interim response (100 and such) says nothing; more may follow.
+      if head.status < 200 {
+        self.streams.insert(id, st)
+        if ends { return self.stream_error(id, code: H2_PROTOCOL_ERROR) }
+        return self.cost()
+      }
+      st.head = Some(head)
+      if not st.head_request and head.status != 304 { st.expect = head.length }
+      if ends and st.expect > 0 {
+        self.streams.insert(id, st)
+        return self.stream_error(id, code: H2_PROTOCOL_ERROR)
+      }
+      match st.head_waiter {
+        Some(w) => h2_say(w, what: H2HeadIs(head: head))
+        None => ()
+      }
+      st.head_waiter = None
+    } else {
+      if not ends or h2_trailer_fields(fields).is_err() or st.expect >= 0 and st.got != st.expect {
+        self.streams.insert(id, st)
+        return self.stream_error(id, code: H2_PROTOCOL_ERROR)
+      }
+      st.trailers = fields
+    }
+    if ends {
+      st.recv_done = true
+      self.finished_receiving(inout st)
+    }
+    self.streams.insert(id, st)
+    self.settle(id)
+  }
+
+  fn on_settings(inout self, flags: Int, id: Int, payload: Bytes) {
+    if id != 0 { return self.fail(H2_PROTOCOL_ERROR, message: "SETTINGS of a stream") }
+    if flags.bit_and(H2_ACK) != 0 {
+      if not payload.is_empty() {
+        return self.fail(H2_FRAME_SIZE_ERROR, message: "a SETTINGS acknowledgement with data")
+      }
+      return self.cost()
+    }
+    if payload.len() % 6 != 0 {
+      return self.fail(H2_FRAME_SIZE_ERROR, message: "SETTINGS of the wrong size")
+    }
+    var at = 0
+    while at < payload.len() {
+      let key = payload[at] * 256 + payload[at + 1]
+      let value = h2_u32(payload, at: at + 2)
+      at += 6
+      if key == 2 {
+        if value > 1 or not self.server and value != 0 {
+          return self.fail(H2_PROTOCOL_ERROR, message: "a bad ENABLE_PUSH")
+        }
+      } else if key == 3 {
+        self.peer_streams = value
+      } else if key == 4 {
+        if value > H2_MAX_WINDOW {
+          return self.fail(H2_FLOW_CONTROL_ERROR, message: "a window that is too large")
+        }
+        let more = value - self.peer_initial
+        self.peer_initial = value
+        for sid in self.streams.keys() {
+          var st = match self.streams.remove(sid) {
+            Some(s) => s
+            None => continue
+          }
+          st.send_window += more
+          let over = st.send_window > H2_MAX_WINDOW
+          self.streams.insert(sid, st)
+          if over { return self.fail(H2_FLOW_CONTROL_ERROR, message: "a window that is too large") }
+        }
+      } else if key == 5 {
+        if value < H2_MIN_FRAME or value > 16777215 {
+          return self.fail(H2_PROTOCOL_ERROR, message: "a bad MAX_FRAME_SIZE")
+        }
+        // Larger frames are allowed to us, not asked of us.
+        self.peer_frame = value.min(65536)
+      }
+    }
+    h2_put_head(inout self.out, length: 0, kind: H2_SETTINGS, flags: H2_ACK, stream: 0)
+    if self.got_settings { self.cost() }
+    self.got_settings = true
+    self.open_waiting()
+  }
+
+  fn on_window(inout self, id: Int, payload: Bytes) {
+    if payload.len() != 4 {
+      return self.fail(H2_FRAME_SIZE_ERROR, message: "WINDOW_UPDATE of the wrong size")
+    }
+    let n = h2_u32(payload, at: 0).bit_and(H2_MAX_WINDOW)
+    if id == 0 {
+      if n == 0 { return self.fail(H2_PROTOCOL_ERROR, message: "a window update of 0") }
+      self.send_window += n
+      if self.send_window > H2_MAX_WINDOW {
+        return self.fail(H2_FLOW_CONTROL_ERROR, message: "a window that is too large")
+      }
+    } else {
+      if self.idle_stream(id) {
+        return self.fail(H2_PROTOCOL_ERROR, message: "WINDOW_UPDATE of a stream that is not open")
+      }
+      var st = match self.streams.remove(id) {
+        Some(s) => s
+        None => return self.cost()
+      }
+      st.send_window += n
+      let over = st.send_window > H2_MAX_WINDOW
+      self.streams.insert(id, st)
+      if n == 0 { return self.stream_error(id, code: H2_PROTOCOL_ERROR) }
+      if over { return self.stream_error(id, code: H2_FLOW_CONTROL_ERROR) }
+    }
+    // Windows opened a few bytes at a time would have us send frames that are all header.
+    if n < 1024 { self.cost() }
+  }
+
+  fn on_reset(inout self, id: Int, payload: Bytes) {
+    if id == 0 { return self.fail(H2_PROTOCOL_ERROR, message: "RST_STREAM of stream 0") }
+    if payload.len() != 4 {
+      return self.fail(H2_FRAME_SIZE_ERROR, message: "RST_STREAM of the wrong size")
+    }
+    if self.idle_stream(id) {
+      return self.fail(H2_PROTOCOL_ERROR, message: "RST_STREAM of a stream that is not open")
+    }
+    let code = h2_u32(payload, at: 0)
+    let st = match self.streams.get(id) {
+      Some(s) => s
+      None => return self.cost()
+    }
+    if st.error != None { return self.cost() }
+    if self.server {
+      self.reset_debt += 1
+      if self.reset_debt > self.limits.max_resets {
+        return self.fail(H2_ENHANCE_YOUR_CALM, message: "too many streams reset")
+      }
+    }
+    // A server that resets with NO_ERROR has sent its whole response and wants no more of ours.
+    if not self.server and code == H2_NO_ERROR and st.recv_done {
+      var done = st
+      done.pending = Bytes.empty()
+      done.at = 0
+      done.send_done = true
+      match done.write_waiter {
+        Some(w) => h2_say(w, what: H2Ack)
+        None => ()
+      }
+      done.write_waiter = None
+      self.streams.insert(id, done)
+      return self.settle(id)
+    }
+    let error = if code == H2_REFUSED_STREAM {
+      H2Refused(message: "the peer refused the stream")
+    } else {
+      H2Reset(code: code)
+    }
+    self.abort(id, error: error)
+  }
+
+  fn on_ping(inout self, flags: Int, id: Int, payload: Bytes) {
+    if id != 0 { return self.fail(H2_PROTOCOL_ERROR, message: "PING of a stream") }
+    if payload.len() != 8 {
+      return self.fail(H2_FRAME_SIZE_ERROR, message: "PING of the wrong size")
+    }
+    if flags.bit_and(H2_ACK) != 0 {
+      if self.pings.is_empty() { return self.cost() }
+      h2_say(self.pings[0], what: H2Ack)
+      self.pings = self.pings.skip(1)
+    } else {
+      h2_put_frame(inout self.out, kind: H2_PING, flags: H2_ACK, stream: 0, payload: payload)
+      self.cost()
+    }
+  }
+
+  fn on_goaway(inout self, id: Int, payload: Bytes) {
+    if id != 0 { return self.fail(H2_PROTOCOL_ERROR, message: "GOAWAY of a stream") }
+    if payload.len() < 8 {
+      return self.fail(H2_FRAME_SIZE_ERROR, message: "GOAWAY of the wrong size")
+    }
+    let last = h2_u32(payload, at: 0).bit_and(H2_MAX_WINDOW)
+    let code = h2_u32(payload, at: 4)
+    self.peer_goaway = true
+    if not self.server {
+      for sid in self.streams.keys() {
+        if sid > last { self.abort(sid, error: H2Refused(message: "the server is going away")) }
+      }
+      for w in self.waiting {
+        h2_say(w.3, what: H2Fail(error: H2Refused(message: "the server is going away")))
+      }
+      self.waiting = []
+    }
+    if code != H2_NO_ERROR {
+      self.broke(H2Protocol(code: code, message: "the peer closed the connection"))
+    }
+  }
+
+  // ----- commands -----
+
+  fn live_streams(self) -> Int {
+    var n = 0
+    for st in self.streams.values() {
+      if not (st.send_done and st.recv_done) { n += 1 }
+    }
+    n
+  }
+
+  fn open_waiting(inout self) {
+    while not self.waiting.is_empty() and self.live_streams() < self.peer_streams {
+      let w = self.waiting[0]
+      self.waiting = self.waiting.skip(1)
+      self.open(w.0, end: w.1, head_request: w.2, reply: w.3)
+    }
+  }
+
+  fn open(
+    inout self,
+    fields: List[(String, String)],
+    end: Bool,
+    head_request: Bool,
+    reply: Sender[H2Reply],
+  ) {
+    let id = self.next_id
+    if id > H2_MAX_WINDOW {
+      return h2_say(reply, what: H2Fail(error: H2Refused(message: "out of stream numbers")))
+    }
+    self.next_id += 2
+    var st = h2_stream(self.peer_initial, recv_window: self.limits.stream_window, now: self.now)
+    st.end = end
+    st.send_done = end
+    st.sent_head = true
+    st.head_request = head_request
+    self.streams.insert(id, st)
+    self.put_headers(id, fields: fields, end: end)
+    h2_say(reply, what: H2Opened(id: id))
+  }
+
+  pub fn command(inout self, cmd: H2Cmd) -> Unit {
+    match cmd {
+      H2Open(fields: fields, end: end, head_request: head_request, reply: reply) => {
+        match self.dead {
+          Some(e) => h2_say(reply, what: H2Fail(error: e))
+          None => if self.peer_goaway or self.stopping {
+            h2_say(reply, what: H2Fail(error: H2Refused(message: "the connection is closing")))
+          } else if not self.waiting.is_empty() or self.live_streams() >= self.peer_streams {
+            self.waiting.push((fields, end, head_request, reply))
+          } else {
+            self.open(fields, end: end, head_request: head_request, reply: reply)
+          }
+        }
+      }
+      H2Send(id: id, head: head, data: data, end: end, trailers: trailers, reply: reply) => {
+        self.on_send(id, head: head, data: data, end: end, trailers: trailers, reply: reply)
+      }
+      H2WaitHead(id: id, reply: reply) => {
+        var st = match self.streams.remove(id) {
+          Some(s) => s
+          None => return h2_say(reply, what: H2Fail(error: self.dead.or(h2_gone())))
+        }
+        match st.error {
+          // Told now: forgotten.
+          Some(e) => return h2_say(reply, what: H2Fail(error: e))
+          None => ()
+        }
+        match st.head {
+          Some(h) => h2_say(reply, what: H2HeadIs(head: h))
+          None => { st.head_waiter = Some(reply) }
+        }
+        self.streams.insert(id, st)
+      }
+      H2Read(id: id, reply: reply) => self.on_read(id, reply: reply)
+      H2Cancel(id: id, code: code) => {
+        let st = match self.streams.get(id) {
+          Some(s) => s
+          None => return
+        }
+        if st.error == None and not (st.send_done and st.recv_done) {
+          self.put_reset(id, code: code)
+        }
+        self.abort(id, error: H2Closed(message: "the stream was cancelled"))
+        if not self.server { let _gone = self.streams.remove(id) }
+      }
+      H2Ended(id: id, failed: failed) => self.on_ended(id, failed: failed)
+      H2Ping(reply: reply) => {
+        match self.dead {
+          Some(e) => h2_say(reply, what: H2Fail(error: e))
+          None => {
+            self.pings.push(reply)
+            h2_put_frame(
+              inout self.out,
+              kind: H2_PING,
+              flags: 0,
+              stream: 0,
+              payload: Bytes.zeros(8),
+            )
+          }
+        }
+      }
+      H2Close => {
+        if self.dead == None and not self.stopping {
+          self.stopping = true
+          self.put_goaway(H2_NO_ERROR, message: "")
+          for id in self.streams.keys() {
+            if not self.server { self.command(H2Cancel(id: id, code: H2_CANCEL)) }
+          }
+        }
+      }
+    }
+  }
+
+  fn on_send(
+    inout self,
+    id: Int,
+    head: List[(String, String)],
+    data: Bytes,
+    end: Bool,
+    trailers: List[(String, String)],
+    reply: Sender[H2Reply],
+  ) {
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return h2_say(reply, what: H2Fail(error: self.dead.or(h2_gone())))
+    }
+    match st.error {
+      Some(e) => {
+        self.streams.insert(id, st)
+        return h2_say(reply, what: H2Fail(error: e))
+      }
+      None => ()
+    }
+    if st.end {
+      self.streams.insert(id, st)
+      return h2_say(reply, what: H2Fail(error: H2Invalid(message: "the stream was finished")))
+    }
+    var bytes = data
+    if not head.is_empty() and not st.sent_head {
+      // No body follows the status of a HEAD request.
+      if st.head_request { bytes = Bytes.empty() }
+      let now_done = end and bytes.is_empty() and trailers.is_empty()
+      self.put_headers(id, fields: head, end: now_done)
+      st.sent_head = true
+      st.send_done = now_done
+    } else if st.head_request {
+      bytes = Bytes.empty()
+    }
+    if not st.sent_head {
+      self.streams.insert(id, st)
+      return h2_say(reply, what: H2Fail(error: H2Invalid(message: "no response was begun")))
+    }
+    if st.pending.len() == st.at { st.moved = self.now }
+    if not bytes.is_empty() {
+      if st.pending.is_empty() { st.pending = bytes } else { st.pending.append(bytes) }
+    }
+    st.end = end
+    st.end_trailers = trailers
+    let queued = not st.send_done and (end or not bytes.is_empty())
+    if st.pending.len() - st.at <= H2_OUT_TARGET {
+      h2_say(reply, what: H2Ack)
+    } else {
+      st.write_waiter = Some(reply)
+    }
+    self.streams.insert(id, st)
+    if queued and not self.sending.contains(id) { self.sending.push(id) }
+    self.settle(id)
+  }
+
+  fn on_read(inout self, id: Int, reply: Sender[H2Reply]) {
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return h2_say(reply, what: H2Fail(error: self.dead.or(h2_gone())))
+    }
+    match st.error {
+      Some(e) => {
+        if self.server { self.streams.insert(id, st) }
+        return h2_say(reply, what: H2Fail(error: e))
+      }
+      None => ()
+    }
+    if not st.inbox.is_empty() {
+      let data = st.inbox[0]
+      st.inbox = st.inbox.skip(1)
+      self.credit(id, st: inout st, n: data.len())
+      h2_say(reply, what: H2Chunk(data: data))
+    } else if st.recv_done {
+      st.told = true
+      h2_say(reply, what: H2End(trailers: HttpHeaders(items: st.trailers)))
+    } else if st.read_waiter.is_some() {
+      h2_say(reply, what: H2Fail(error: H2Invalid(message: "another task reads the stream")))
+    } else {
+      st.read_waiter = Some(reply)
+    }
+    self.streams.insert(id, st)
+    self.settle(id)
+  }
+
+  fn on_ended(inout self, id: Int, failed: Bool) {
+    var st = match self.streams.remove(id) {
+      Some(s) => s
+      None => return
+    }
+    st.running = false
+    st.kill = None
+    st.read_waiter = None
+    st.write_waiter = None
+    if st.error != None {
+      if self.streams.is_empty() { self.idle_since = self.now }
+      return
+    }
+    let begun = st.sent_head
+    if not begun {
+      self.put_headers(id, fields: [(":status", "500"), ("content-length", "0")], end: true)
+      st.sent_head = true
+      st.end = true
+      st.send_done = true
+    }
+    self.streams.insert(id, st)
+    // A response cut short must look cut short.
+    if begun and (failed or not st.end) {
+      self.put_reset(id, code: H2_INTERNAL_ERROR)
+      self.abort(id, error: H2Reset(code: H2_INTERNAL_ERROR))
+      return
+    }
+    self.settle(id)
+  }
+
+  // ----- time -----
+
+  // What the passing of time does: the timeouts, and debts that fade.
+  pub fn tick(inout self) -> Unit {
+    if self.dead != None { return }
+    let now = self.now
+    let seconds = (now - self.decayed) / 1000
+    if seconds > 0 {
+      self.decayed += seconds * 1000
+      self.control_debt = (self.control_debt - 20 * seconds.min(1000)).max(0)
+      self.reset_debt = (self.reset_debt - 2 * seconds.min(1000)).max(0)
+    }
+    if self.reset_debt > self.limits.max_resets {
+      return self.fail(H2_ENHANCE_YOUR_CALM, message: "too many streams reset")
+    }
+    if self.out.len() > H2_OUT_LIMIT { return self.broke(H2Net(message: "the peer does not read")) }
+    let header_limit = self.limits.header_timeout.to_millis()
+    if not self.got_settings and now - self.started > header_limit {
+      return self.fail(H2_PROTOCOL_ERROR, message: "no SETTINGS in time")
+    }
+    if self.block_stream != 0 and now - self.block_since > header_limit {
+      return self.fail(H2_ENHANCE_YOUR_CALM, message: "a header block that takes too long")
+    }
+    let io_limit = self.limits.io_timeout.to_millis()
+    if not self.sending.is_empty() and self.send_window <= 0 and now - self.window_moved > io_limit {
+      return self.fail(H2_ENHANCE_YOUR_CALM, message: "the connection's window stays closed")
+    }
+    for id in self.streams.keys() {
+      let st = match self.streams.get(id) {
+        Some(s) => s
+        None => continue
+      }
+      if st.error != None { continue }
+      let stalled = st.pending.len() > st.at and st.send_window <= 0 and now - st.moved > io_limit
+      var slow = false
+      match self.limits.body_timeout {
+        Some(limit) => {
+          slow = self.server and not st.recv_done and now - st.since > limit.to_millis()
+        }
+        None => ()
+      }
+      if stalled or slow { self.stream_error(id, code: H2_CANCEL) }
+    }
+    if self.server and self.streams.is_empty() and self.block_stream == 0 and now - self.idle_since > self.limits.idle_timeout.to_millis() {
+      self.fail(H2_NO_ERROR, message: "the connection was idle")
+    }
+  }
+
+  // Refuse new streams and let those that are open end.
+  pub fn drain(inout self) -> Unit {
+    if self.dead == None and not self.stopping {
+      self.stopping = true
+      self.put_goaway(H2_NO_ERROR, message: "")
+    }
+  }
+
+  // Whether there is nothing left to do.
+  pub fn done(self) -> Bool {
+    if self.dead != None { return true }
+    (self.stopping or self.peer_goaway) and self.streams.is_empty() and self.waiting.is_empty()
+  }
+
+  // Run what waits after anything has happened.
+  pub fn advance(inout self) -> Unit {
+    if self.dead != None { return }
+    self.pump()
+    if not self.server { self.open_waiting() }
+    if self.reset_debt > self.limits.max_resets {
+      self.fail(H2_ENHANCE_YOUR_CALM, message: "too many streams reset")
+    }
+  }
+}
+
+impl H2Stream {
+  fn unread_bytes(self) -> Int {
+    var n = 0
+    for chunk in self.inbox {
+      n += chunk.len()
+    }
+    n
+  }
+}

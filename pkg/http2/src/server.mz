@@ -1,0 +1,496 @@
+// The server side: a handler's view of a stream, and the loop that accepts connections.
+module server
+
+import std.http.{Request, Response, HttpHeaders}
+import std.net.{TcpListener, TcpStream, NetError}
+import std.tls.{TlsListener}
+import types.{Http2Error, Http2Limits, H2Io, H2Reply, H2Cmd, H2Ready}
+import headers.{H2Head, h2_outgoing, h2_to_request}
+import run.{H2Handle, H2Side, h2_handle, h2_drive}
+
+// A request whose body may still be on its way, and the way to answer it. `request.body` is
+// empty: take the body with `read` or `body`.
+//
+// The handler runs in a task of its own. When the client resets the stream, or the connection
+// ends, the task is cancelled: the operation it waits in, or the next one that waits, fails.
+pub record Http2Exchange {
+  pub request: Request
+  pub id: Int
+  pub scheme: String
+  // The address of the other end.
+  pub peer: String
+  // The trailers of the request, once `read` has returned `None`.
+  pub trailers: HttpHeaders
+  handle: H2Handle
+  // The Content-Length of the request, or -1.
+  length: Int
+  max_body: Int
+  read_all: Bool
+  begun: Bool
+}
+
+fn sv_done(reply: H2Reply) -> Result[Unit, Http2Error] = match reply {
+  H2Fail(error: e) => Err(e)
+  _ => Ok(())
+}
+
+impl Http2Exchange {
+  // The next piece of the request body; `None` at its end.
+  pub fn read(inout self) -> Result[Option[Bytes], Http2Error] {
+    if self.read_all { return Ok(None) }
+    let id = self.id
+    match self.handle.request(fn(reply) => H2Read(id: id, reply: reply)) {
+      H2Chunk(data: d) => Ok(Some(d))
+      H2End(trailers: t) => {
+        self.trailers = t
+        self.read_all = true
+        Ok(None)
+      }
+      H2Fail(error: e) => Err(e)
+      _ => Err(H2Closed(message: "an unexpected answer"))
+    }
+  }
+
+  // The whole request body, at most `max_body` bytes of it.
+  pub fn body(inout self) -> Result[Bytes, Http2Error] {
+    let too_large = H2TooLarge(message: "the request body is larger than ${self.max_body} bytes")
+    if self.length > self.max_body { return Err(too_large) }
+    var out = Bytes.empty()
+    loop {
+      match self.read()? {
+        Some(chunk) => {
+          if out.len() + chunk.len() > self.max_body { return Err(too_large) }
+          if out.is_empty() { out = chunk } else { out.append(chunk) }
+        }
+        None => break
+      }
+    }
+    Ok(out)
+  }
+
+  fn send(
+    inout self,
+    head: List[(String, String)],
+    data: Bytes,
+    end: Bool,
+    trailers: List[(String, String)],
+  ) -> Result[Unit, Http2Error] {
+    let id = self.id
+    sv_done(
+      self.handle.request(
+        fn(reply) => H2Send(
+          id: id,
+          head: head,
+          data: data,
+          end: end,
+          trailers: trailers,
+          reply: reply,
+        ),
+      ),
+    )
+  }
+
+  fn head(self, status: Int, headers: HttpHeaders) -> Result[List[(String, String)], Http2Error] {
+    if status < 200 or status > 599 { return Err(H2Invalid(message: "a status of ${status}")) }
+    var fields = [(":status", "${status}")]
+    match h2_outgoing(headers) {
+      Ok(more) => fields.append(more)
+      Err(m) => return Err(H2Invalid(message: m))
+    }
+    Ok(fields)
+  }
+
+  // Send a whole response. Headers that HTTP/2 does not have (`connection` and such) are left
+  // out.
+  pub fn respond(inout self, response: Response) -> Result[Unit, Http2Error] {
+    if self.begun { return Err(H2Invalid(message: "the response was already begun")) }
+    let status = response.status
+    var fields = self.head(status, headers: response.headers.without("content-length"))?
+    if status == 204 or status == 304 {
+      self.begun = true
+      return self.send(fields, data: Bytes.empty(), end: true, trailers: [])
+    }
+    let length = if self.request.method == "HEAD" and response.body.is_empty() {
+      response.headers.get("content-length").or("0")
+    } else {
+      "${response.body.len()}"
+    }
+    fields.push(("content-length", length))
+    self.begun = true
+    self.send(fields, data: response.body, end: true, trailers: [])
+  }
+
+  // Send the status and headers of a response whose body follows with `write` and `finish`.
+  pub fn start(inout self, status: Int, headers: HttpHeaders) -> Result[Unit, Http2Error] {
+    if self.begun { return Err(H2Invalid(message: "the response was already begun")) }
+    let fields = self.head(status, headers: headers)?
+    self.begun = true
+    self.send(fields, data: Bytes.empty(), end: false, trailers: [])
+  }
+
+  // Send more of the body. It returns when the client can be given more, so a fast handler does
+  // not run ahead of a slow client.
+  pub fn write(inout self, data: Bytes) -> Result[Unit, Http2Error] {
+    if not self.begun { return Err(H2Invalid(message: "no response was begun")) }
+    self.send([], data: data, end: false, trailers: [])
+  }
+
+  // End the response, with trailers if there are any.
+  pub fn finish(inout self, trailers: HttpHeaders) -> Result[Unit, Http2Error] {
+    if not self.begun { return Err(H2Invalid(message: "no response was begun")) }
+    match h2_outgoing(trailers) {
+      Ok(fields) => self.send([], data: Bytes.empty(), end: true, trailers: fields)
+      Err(m) => Err(H2Invalid(message: m))
+    }
+  }
+}
+
+// A handler that reads the request and writes the response itself.
+pub trait Http2Handler {
+  fn handle(self, inout exchange: Http2Exchange)
+}
+
+// The plain handler: the whole body in, a whole response out.
+record SvWhole {
+  f: fn(Request) -> Response
+}
+
+impl Http2Handler for SvWhole {
+  fn handle(self, inout exchange: Http2Exchange) {
+    match exchange.body() {
+      Ok(body) => {
+        let f = self.f
+        var request = exchange.request
+        request.body = body
+        let _sent = exchange.respond(f(request))
+      }
+      Err(H2TooLarge(message: _)) => {
+        let _sent = exchange.respond(Response.text(413, body: "the body is too large\n"))
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+// Run one handler, and stop it when its stream is given up.
+fn sv_handle[H: Http2Handler](handler: H, exchange: Http2Exchange, kill: Receiver[Bool]) {
+  let id = exchange.id
+  let handle = exchange.handle
+  let failed = scope(deadline: none) { t =>
+    let (ended_in, ended) = channel[Bool](capacity: 1)
+    let work = t.spawn_isolated(fn() => sv_call(handler, exchange: exchange))
+    let _wait = t.spawn(fn() => ended_in.send(work.join().is_ok()))
+    select {
+      ok from ended => not ok
+      _ from kill => {
+        t.cancel()
+        false
+      }
+      closed => false
+    }
+  }
+  let _told = handle.submit(H2Ended(id: id, failed: failed))
+}
+
+fn sv_call[H: Http2Handler](handler: H, exchange: Http2Exchange) {
+  var x = exchange
+  handler.handle(inout x)
+}
+
+// How a server behaves.
+pub record Http2Server {
+  pub limits: Http2Limits
+  // Connections served at once.
+  pub max_connections: Int
+  // See `with_stop`.
+  stop: Option[Receiver[Bool]]
+  grace: Duration
+}
+
+pub fn http2_server() -> Http2Server = Http2Server(
+  limits: Http2Limits(),
+  max_connections: 100,
+  stop: None,
+  grace: 10.seconds,
+)
+
+// Whether the server has been told to stop.
+actor SvStop {
+  var stopped: Bool = false
+
+  on sv_stop() {
+    stopped = true
+  }
+
+  on sv_stopped() -> Bool {
+    stopped
+  }
+}
+
+// Tells the accept loop that a connection's task is over, however it ends.
+resource record SvGuard {
+  gone: Sender[Bool]
+  drop {
+    let _told = gone.try_send(true)
+  }
+}
+
+enum SvListener {
+  SvPlain(l: TcpListener)
+  SvSecure(l: TlsListener)
+}
+
+impl SvListener {
+  fn accept(self) -> Result[TcpStream, NetError] = match self {
+    SvPlain(l: l) => l.accept()
+    SvSecure(l: l) => l.accept_tcp()
+  }
+
+  fn set_timeout(self, d: Duration) -> Unit {
+    match self {
+      SvPlain(l: l) => l.set_timeout(d)
+      SvSecure(l: l) => l.set_timeout(d)
+    }
+  }
+
+  // The connection ready for HTTP/2; `None` when the TLS handshake fails or the client did not
+  // ask for `h2`.
+  fn open(self, c: TcpStream, limit: Duration) -> Option[H2Io] = match self {
+    SvPlain(l: _) => Some(H2Tcp(c: c))
+    SvSecure(l: l) => {
+      c.set_deadline(limit)
+      match l.upgrade(c) {
+        Ok(t) => if t.alpn() == Some("h2") {
+          Some(H2Secure(t: t))
+        } else {
+          t.close()
+          None
+        }
+        Err(_) => None
+      }
+    }
+  }
+}
+
+impl Http2Server {
+  // The server with other bounds on each connection.
+  pub fn with_limits(self, limits: Http2Limits) -> Http2Server = self with { limits: limits }
+
+  pub fn with_max_connections(self, n: Int) -> Http2Server
+    requires n >= 1 and n <= 10000
+  = self with { max_connections: n }
+
+  // Stop when `signal` receives a value or closes: accept no more connections, send GOAWAY on
+  // those that are open, and give the streams in progress up to `grace` to end.
+  pub fn with_stop(self, signal: Receiver[Bool], grace: Duration) -> Http2Server = self with {
+    stop: Some(signal),
+    grace: grace,
+  }
+
+  // HTTP/2 in clear text on a listener, for clients that know it is spoken there (prior
+  // knowledge; `curl --http2-prior-knowledge`).
+  pub fn serve(self, l: TcpListener, clock: Clock, handler: fn(Request) -> Response) -> Result[Unit, Http2Error] = sv_run(
+    self,
+    l: SvPlain(l: l),
+    clock: clock,
+    handler: SvWhole(f: handler),
+  )
+
+  // HTTP/2 over TLS. The listener's configuration must offer `h2` by ALPN
+  // (`TlsServerConfig.with_alpn(["h2"])`); clients that do not choose it are turned away.
+  pub fn serve_tls(self, l: TlsListener, clock: Clock, handler: fn(Request) -> Response) -> Result[Unit, Http2Error] = sv_run(
+    self,
+    l: SvSecure(l: l),
+    clock: clock,
+    handler: SvWhole(f: handler),
+  )
+
+  // Like `serve`, with a handler that streams.
+  pub fn serve_stream[H: Http2Handler](self, l: TcpListener, clock: Clock, handler: H) -> Result[Unit, Http2Error] = sv_run(
+    self,
+    l: SvPlain(l: l),
+    clock: clock,
+    handler: handler,
+  )
+
+  // Like `serve_stream`, over TLS.
+  pub fn serve_stream_tls[H: Http2Handler](self, l: TlsListener, clock: Clock, handler: H) -> Result[Unit, Http2Error] = sv_run(
+    self,
+    l: SvSecure(l: l),
+    clock: clock,
+    handler: handler,
+  )
+
+  // Serve one connection that is already open, until it ends.
+  pub fn serve_connection[H: Http2Handler](self, io: H2Io, clock: Clock, handler: H) -> Unit {
+    sv_connection(self.limits, io: io, clock: clock, handler: handler, stopping: fn() => false)
+  }
+}
+
+fn sv_connection[H: Http2Handler](
+  limits: Http2Limits,
+  io: H2Io,
+  clock: Clock,
+  handler: H,
+  stopping: fn() -> Bool,
+) {
+  let peer = io.peer_addr()
+  let scheme = match io {
+    H2Tcp(c: _) => "http"
+    H2Secure(t: _) => "https"
+  }
+  scope(deadline: none) { s =>
+    let (cmds_in, cmds) = channel[H2Cmd](capacity: 1024)
+    let handle = h2_handle(s, cmds: cmds_in, clock: clock)
+    let max_body = limits.max_body
+    let side = H2Side(
+      server: true,
+      stopping: stopping,
+      start: fn(t, ready) => sv_start(
+        t,
+        ready: ready,
+        handle: handle,
+        handler: handler,
+        peer: peer,
+        max_body: max_body,
+      ),
+    )
+    h2_drive(io, limits: limits, clock: clock, cmds: cmds, handle: handle, side: side)
+  }
+}
+
+fn sv_start[H: Http2Handler](
+  t: Scope,
+  ready: H2Ready,
+  handle: H2Handle,
+  handler: H,
+  peer: String,
+  max_body: Int,
+) {
+  let request = match h2_to_request(ready.head) {
+    Ok(r) => r
+    Err(_) => {
+      sv_refuse(handle, id: ready.id)
+      return
+    }
+  }
+  let exchange = Http2Exchange(
+    request: request,
+    id: ready.id,
+    scheme: ready.head.scheme,
+    peer: peer,
+    trailers: HttpHeaders.empty(),
+    handle: handle,
+    length: ready.head.length,
+    max_body: max_body,
+    read_all: false,
+    begun: false,
+  )
+  let kill = ready.kill
+  let _task = t.spawn_isolated(fn() => sv_handle(handler, exchange: exchange, kill: kill))
+}
+
+// A path that does not decode. The command is put in from a task of its own: this runs in the
+// connection's task, which is the one that takes commands.
+fn sv_refuse(handle: H2Handle, id: Int) {
+  let (reply, _got) = channel[H2Reply](capacity: 1)
+  let _sent = handle.submit(
+    H2Send(
+      id: id,
+      head: [(":status", "400"), ("content-length", "0")],
+      data: Bytes.empty(),
+      end: true,
+      trailers: [],
+      reply: reply,
+    ),
+  )
+  let _ended = handle.submit(H2Ended(id: id, failed: false))
+}
+
+fn sv_run[H: Http2Handler](server: Http2Server, l: SvListener, clock: Clock, handler: H) -> Result[Unit, Http2Error] {
+  l.set_timeout(20.millis)
+  let limits = server.limits
+  let failure = scope(deadline: none) { s =>
+    let flag = s.start(SvStop())
+    let stopping = fn() => flag.ask(sv_stopped()).or(true)
+    let (gone_in, gone) = channel[Bool](capacity: server.max_connections)
+    var failed: Option[NetError] = None
+    var open = 0
+    var running = true
+    while running {
+      match server.stop {
+        Some(signal) => select {
+          _ from signal => { running = false }
+          closed => { running = false }
+          after 0.millis => {}
+        }
+        None => ()
+      }
+      if not running { break }
+      if open < server.max_connections {
+        match l.accept() {
+          Ok(tcp) => {
+            open += 1
+            let guard = SvGuard(gone: gone_in)
+            let _task = s.spawn_isolated(
+              fn() => sv_accepted(
+                guard,
+                limits: limits,
+                l: l,
+                tcp: tcp,
+                clock: clock,
+                handler: handler,
+                stopping: stopping,
+              ),
+            )
+          }
+          Err(e) => if e.code() != "net.timeout" {
+            failed = Some(e)
+            running = false
+          }
+        }
+      } else {
+        select {
+          _ from gone => { open -= 1 }
+          after 20.millis => {}
+        }
+      }
+      var more = true
+      while more {
+        select {
+          _ from gone => { open -= 1 }
+          after 0.millis => { more = false }
+        }
+      }
+    }
+    flag.send(sv_stop())
+    var waited = 0.millis
+    while open > 0 and waited < server.grace {
+      select {
+        _ from gone => { open -= 1 }
+        after 20.millis => { waited = waited.add(20.millis) }
+      }
+    }
+    s.cancel()
+    failed
+  }
+  match failure {
+    Some(e) => Err(H2Net(message: e.message()))
+    None => Ok(())
+  }
+}
+
+fn sv_accepted[H: Http2Handler](
+  guard: SvGuard,
+  limits: Http2Limits,
+  l: SvListener,
+  tcp: TcpStream,
+  clock: Clock,
+  handler: H,
+  stopping: fn() -> Bool,
+) {
+  match l.open(tcp, limit: limits.header_timeout) {
+    Some(io) => sv_connection(limits, io: io, clock: clock, handler: handler, stopping: stopping)
+    None => ()
+  }
+}

@@ -1,0 +1,6 @@
+[package]
+name = "http2_example"
+version = "0.1.0"
+
+[dependencies]
+http2 = { path = "..", allow = ["Net", "Clock"] }

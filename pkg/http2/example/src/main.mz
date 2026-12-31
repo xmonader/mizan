@@ -1,0 +1,94 @@
+// A server and a client of pkg/http2 in one program: three requests at once on one connection,
+// then one whose body is sent and answered piece by piece.
+//
+//   mizan pkg lock pkg/http2/example && mizan run pkg/http2/example
+module main
+
+import std.http.{Request, Response, HttpCall, HttpHeaders}
+import http2.server.{Http2Exchange, Http2Handler, http2_server}
+import http2.client.{Http2Client, Http2Connection, http2_client}
+
+record Api {}
+
+impl Http2Handler for Api {
+  fn handle(self, inout exchange: Http2Exchange) {
+    let path = exchange.request.path
+    if path == "/upper" {
+      // Answer each piece as it arrives.
+      if exchange.start(200, headers: HttpHeaders.empty()).is_err() { return }
+      loop {
+        match exchange.read() {
+          Ok(Some(chunk)) => {
+            let text = chunk.to_text().or("?").to_upper()
+            if exchange.write(Bytes.from_text(text)).is_err() { return }
+          }
+          Ok(None) => break
+          Err(_) => return
+        }
+      }
+      let trailers = HttpHeaders(items: [("x-done", "yes")])
+      let _end = exchange.finish(trailers)
+    } else {
+      let _sent = exchange.respond(Response.text(200, body: "hello from ${path}"))
+    }
+  }
+}
+
+fn line(got: Result[Response, String]) -> String = match got {
+  Ok(r) => "${r.status} ${r.body.to_text().or("?")}"
+  Err(m) => "error: ${m}"
+}
+
+fn get(conn: Http2Connection, path: String) -> String = line(
+  conn.get(path).map_err(fn(e) => e.message()),
+)
+
+fn stream_upper(conn: Http2Connection) -> Result[String, String] {
+  var stream = conn.open("POST", path: "/upper", headers: HttpHeaders.empty()).map_err(
+    fn(e) => e.message(),
+  )?
+  var out = ""
+  for word in ["one ", "two ", "three"] {
+    stream.write(Bytes.from_text(word)).map_err(fn(e) => e.message())?
+    match stream.read().map_err(fn(e) => e.message())? {
+      Some(chunk) => { out = out + chunk.to_text().or("?") }
+      None => break
+    }
+  }
+  stream.finish(HttpHeaders.empty()).map_err(fn(e) => e.message())?
+  while stream.read().map_err(fn(e) => e.message())? != None {}
+  Ok("${out} (x-done: ${stream.trailers.get("x-done").or("-")})")
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let net = sys.net.only("127.0.0.1")
+  let clock = sys.clock
+  let listener = net.listen("127.0.0.1:0").map_err(fn(e) => e.message())?
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  scope(deadline: 30.seconds) { s =>
+    let server = http2_server().with_stop(stopped, grace: 2.seconds)
+    let serving = s.spawn(
+      fn() => server.serve_stream(listener, clock: clock, handler: Api()).is_ok(),
+    )
+    let url = "http://127.0.0.1:${listener.port()}"
+    match http2_client().connect(s, net: net, url: url, clock: clock) {
+      Ok(conn) => {
+        let a = s.spawn(fn() => get(conn, path: "/a"))
+        let b = s.spawn(fn() => get(conn, path: "/b"))
+        let c = s.spawn(fn() => get(conn, path: "/c"))
+        sys.out.print_line(a.join())
+        sys.out.print_line(b.join())
+        sys.out.print_line(c.join())
+        match stream_upper(conn) {
+          Ok(text) => sys.out.print_line(text)
+          Err(m) => sys.out.print_line("error: ${m}")
+        }
+        conn.close()
+      }
+      Err(e) => sys.out.print_line(e.message())
+    }
+    stop.send(true)
+    sys.out.print_line("server ended: ${serving.join()}")
+  }
+  Ok(())
+}

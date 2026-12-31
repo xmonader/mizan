@@ -1,0 +1,278 @@
+// The three tasks of a connection, and the handle that its users send commands through.
+module run
+
+import types.{Http2Error, Http2Limits, H2Io, H2Event, H2Reply, H2Cmd, H2Ready}
+import frame.{H2_PREFACE, H2_FRAME_SIZE_ERROR, H2_PROTOCOL_ERROR, H2_MIN_FRAME, H2_MAX_WINDOW, h2_u32}
+import conn.{H2Core, h2_core}
+
+// Lets commands in while the connection runs, so that nobody sends into one that has ended and
+// waits for ever.
+actor H2Gate {
+  var open: Bool = true
+
+  // 0 when the command was taken, 1 when there is no room just now, 2 when the connection ended.
+  on h2_put(cmds: Sender[H2Cmd], cmd: H2Cmd) -> Int {
+    if not open { 2 } else if cmds.try_send(cmd).is_ok() { 0 } else { 1 }
+  }
+
+  on h2_shut() {
+    open = false
+  }
+}
+
+pub record H2Handle {
+  put: fn(H2Cmd) -> Int
+  shut: fn() -> Unit
+  clock: Clock
+}
+
+pub fn h2_handle(tasks: Scope, cmds: Sender[H2Cmd], clock: Clock) -> H2Handle {
+  let gate = tasks.start(H2Gate())
+  H2Handle(
+    put: fn(cmd) => gate.ask(h2_put(cmds, cmd: cmd)).or(2),
+    shut: fn() => gate.send(h2_shut()),
+    clock: clock,
+  )
+}
+
+impl H2Handle {
+  pub fn submit(self, cmd: H2Cmd) -> Bool {
+    let put = self.put
+    loop {
+      let got = put(cmd)
+      if got == 0 { return true }
+      if got == 2 { return false }
+      self.clock.yield_now()
+    }
+    false
+  }
+
+  // Send the command `make` builds around a reply channel and wait for the answer.
+  pub fn request(self, make: fn(Sender[H2Reply]) -> H2Cmd) -> H2Reply {
+    let (reply, got) = channel[H2Reply](capacity: 1)
+    let gone = H2Fail(error: H2Closed(message: "the connection is closed"))
+    if not self.submit(make(reply)) { return gone }
+    got.recv().or(gone)
+  }
+}
+
+// `n` bytes, however long they take: what arrived stays in the stream when a wait ends early.
+fn h2_take(io: H2Io, n: Int) -> Result[Bytes, String] {
+  loop {
+    match io.read_exact(n) {
+      Ok(b) => return Ok(b)
+      Err(e) => if e.code() != "net.timeout" { return Err(e.message()) }
+    }
+  }
+  Ok(Bytes.empty())
+}
+
+fn h2_reading(io: H2Io, server: Bool, events: Sender[H2Event]) {
+  if server {
+    match h2_take(io, n: 24) {
+      Ok(got) => {
+        let ok = got == Bytes.from_text(H2_PREFACE)
+        events.send(H2Preface(ok: ok))
+        if not ok { return }
+      }
+      Err(e) => {
+        events.send(H2Broke(message: e))
+        return
+      }
+    }
+  }
+  loop {
+    let head = match h2_take(io, n: 9) {
+      Ok(b) => b
+      Err(e) => {
+        events.send(H2Broke(message: e))
+        return
+      }
+    }
+    let n = head[0] * 65536 + head[1] * 256 + head[2]
+    // We never allow more than the size every peer must take.
+    if n > H2_MIN_FRAME {
+      events.send(H2Oversized(length: n))
+      // Read on, so that closing does not reset the connection under what we answer.
+      while io.read_exact(1).is_ok() {}
+      return
+    }
+    var body = Bytes.empty()
+    if n > 0 {
+      match h2_take(io, n: n) {
+        Ok(b) => { body = b }
+        Err(e) => {
+          events.send(H2Broke(message: e))
+          return
+        }
+      }
+    }
+    events.send(
+      H2Got(
+        kind: head[3],
+        flags: head[4],
+        stream: h2_u32(head, at: 5).bit_and(H2_MAX_WINDOW),
+        payload: body,
+      ),
+    )
+  }
+}
+
+fn h2_writing(io: H2Io, chunks: Receiver[Bytes], events: Sender[H2Event]) {
+  loop {
+    match chunks.recv() {
+      Some(chunk) => match io.write(chunk) {
+        Ok(_) => events.send(H2Wrote(failed: None))
+        Err(e) => {
+          events.send(H2Wrote(failed: Some(e.message())))
+          return
+        }
+      }
+      None => return
+    }
+  }
+}
+
+// What a side does with a connection, besides running the protocol.
+pub record H2Side {
+  pub server: Bool
+  // Whether no new streams are wanted any more.
+  pub stopping: fn() -> Bool
+  // Start the handler of a request.
+  pub start: fn(Scope, H2Ready) -> Unit
+}
+
+fn h2_take_event(
+  inout core: H2Core,
+  event: H2Event,
+  inout writing: Bool,
+  inout broken: Bool,
+  inout read_over: Bool,
+) {
+  match event {
+    H2Got(kind: kind, flags: flags, stream: stream, payload: payload) => core.receive(
+      kind,
+      flags: flags,
+      stream: stream,
+      payload: payload,
+    )
+    H2Preface(ok: ok) => if not ok {
+      core.fail(H2_PROTOCOL_ERROR, message: "not an HTTP/2 preface")
+    }
+    H2Oversized(length: n) => core.fail(H2_FRAME_SIZE_ERROR, message: "a frame of ${n} bytes")
+    H2Broke(message: m) => {
+      read_over = true
+      core.broke(H2Net(message: m))
+    }
+    H2Wrote(failed: failed) => {
+      writing = false
+      match failed {
+        Some(m) => {
+          broken = true
+          core.broke(H2Net(message: m))
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+// Run a connection until it ends. `io` is closed then.
+pub fn h2_drive(
+  io: H2Io,
+  limits: Http2Limits,
+  clock: Clock,
+  cmds: Receiver[H2Cmd],
+  handle: H2Handle,
+  side: H2Side,
+) -> Unit {
+  io.ready(limits.io_timeout)
+  scope(deadline: none) { t =>
+    let (events_in, events) = channel[H2Event](capacity: 16)
+    let (chunks, chunks_out) = channel[Bytes](capacity: 1)
+    let server = side.server
+    let _read = t.spawn_isolated(fn() => h2_reading(io, server: server, events: events_in))
+    let _write = t.spawn_isolated(fn() => h2_writing(io, chunks: chunks_out, events: events_in))
+    let stopping = side.stopping
+    let start = side.start
+    var core = h2_core(server, limits: limits, now: clock.now().unix_millis)
+    var writing = false
+    var broken = false
+    var read_over = false
+    while not broken {
+      if not writing and not core.out.is_empty() {
+        chunks.send(core.out)
+        core.out = Bytes.empty()
+        writing = true
+        core.advance()
+        continue
+      }
+      if core.done() and not writing { break }
+      select {
+        event from events => h2_take_event(
+          inout core,
+          event: event,
+          writing: inout writing,
+          broken: inout broken,
+          read_over: inout read_over,
+        )
+        cmd from cmds => core.command(cmd)
+        after 100.millis => {}
+      }
+      // What else is there already, so that one write carries it all.
+      var more = 32
+      while more > 0 and core.out.len() < 65536 {
+        select {
+          event from events => h2_take_event(
+            inout core,
+            event: event,
+            writing: inout writing,
+            broken: inout broken,
+            read_over: inout read_over,
+          )
+          cmd from cmds => core.command(cmd)
+          after 0.millis => { more = 0 }
+        }
+        more -= 1
+      }
+      core.now = clock.now().unix_millis
+      if stopping() { core.drain() }
+      core.tick()
+      core.advance()
+      while not core.ready.is_empty() {
+        let ready = core.ready[0]
+        core.ready = core.ready.skip(1)
+        start(t, ready)
+      }
+    }
+    core.broke(H2Closed(message: "the connection is closed"))
+    let shut = handle.shut
+    shut()
+    // Answer what was on its way.
+    var queued = true
+    while queued {
+      select {
+        cmd from cmds => core.command(cmd)
+        after 0.millis => { queued = false }
+      }
+    }
+    // Say that nothing more comes, and take what the peer still sends for a moment: closing on
+    // unread bytes would reset the connection before it has read our GOAWAY.
+    if not broken and not read_over {
+      io.done_writing()
+      var left = 20
+      while left > 0 and not read_over {
+        select {
+          event from events => match event {
+            H2Broke(message: _) => { read_over = true }
+            H2Oversized(length: _) => { read_over = true }
+            _ => ()
+          }
+          after 50.millis => { left -= 1 }
+        }
+      }
+    }
+    t.cancel()
+  }
+  io.close()
+}
