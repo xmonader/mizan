@@ -78,7 +78,7 @@ fn gdb_shows_mizan_lines_names_and_values() {
         backends.push("llvm");
     }
     for backend in backends {
-        let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "p.mz", "--backend", backend, "-o", backend]).current_dir(&dir).output().unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "p.mz", "-g", "--backend", backend, "-o", backend]).current_dir(&dir).output().unwrap();
         assert!(o.status.success(), "{backend}: {}", String::from_utf8_lossy(&o.stderr));
         let mut gdb = Command::new("gdb");
         gdb.args(["-batch", "-nx", "-iex", "set debuginfod enabled off", "-ex"]).arg(format!("source {}", printer.display()));

@@ -15,6 +15,17 @@ use std::sync::Mutex;
 /// fixed, not taken from the machine, so that the output does not depend on it.
 const MAX_UNITS: usize = 16;
 const MIN_UNIT_BYTES: usize = 128 << 10;
+/// The runtime is cut into units too, so that the first build takes each core's share.
+const RUNTIME_UNITS: usize = 4;
+/// The functions of the runtime that programs spend their time in (memory, lists, maps, order,
+/// records, calls), as beginnings of their names. Only these are optimized in a development build:
+/// optimizing all of the runtime would make the first build take several seconds longer.
+const HOT: [&str; 22] = [
+    "mz_map_", "mz_cmp", "mz_msort", "mz_eq", "mz_drop", "mz_free", "mz_alloc", "mz_vec_", "mz_agg_", "mz_box", "mz_call",
+    "mz_hash", "mz_concat", "mz_str_", "mz_append", "mz_b_map", "mz_b_filter", "mz_b_fold", "mz_b_get", "mz_b_push", "mz_set_index", "mz_index",
+];
+/// The most generated text a development build still optimizes: more would be noticed.
+const OPTIMIZE_BELOW: usize = 384 << 10;
 
 const COMMON: [&str; 2] = ["-std=c11", "-ffp-contract=off"];
 /// The environment variables that change what a C compiler makes of the same source.
@@ -47,9 +58,9 @@ impl Drop for BuildDir {
     }
 }
 
-/// The runtime as a unit of its own, and as the header that other units include.
+/// The runtime as units of their own, and as the header that they and the program include.
 struct Runtime {
-    unit: String,
+    units: Vec<String>,
     header: String,
 }
 
@@ -65,36 +76,66 @@ fn runtime(preamble: &str) -> Runtime {
             start.push_str(&format!("#define {name} mz_rt_{name}\n"));
         }
     }
-    let (mut unit, mut header) = (start.clone(), start);
+    let mut header = start;
     for it in &items {
         match it.kind {
-            Kind::Function | Kind::Variable => {
-                unit.push_str(&split::external(it.text));
-                header.push_str(&split::declaration(it));
-            }
+            Kind::Function | Kind::Variable => header.push_str(&split::declaration(it)),
             Kind::Directive | Kind::Shared => {
-                let text = split::external(it.text);
-                unit.push_str(&text);
-                header.push_str(&text);
+                header.push_str(&split::external(it.text));
                 header.push('\n');
             }
         }
     }
-    Runtime { unit, header }
+    // Every unit keeps the directives, so that code under `#ifdef` stays under it. The first one
+    // is the runtime without its functions, which defines the variables: it does not include the
+    // header, whose `extern` declaration of a variable of an unnamed type would not match. After
+    // it come the units of the hot functions, then those of the others.
+    let hot = |it: &split::Item| split::defined_name(it).is_some_and(|n| HOT.iter().any(|h| n.starts_with(h)));
+    let size = |want: bool| items.iter().filter(|it| it.kind == Kind::Function && hot(it) == want).map(|it| it.text.len()).sum::<usize>() / RUNTIME_UNITS + 1;
+    let sizes = [size(false), size(true)];
+    let mut units = vec![String::new()];
+    units.resize(2 * RUNTIME_UNITS + 1, "#include \"runtime.h\"\n".to_string());
+    let mut used = [0, 0];
+    for it in &items {
+        match it.kind {
+            Kind::Directive => {
+                for u in &mut units {
+                    u.push_str(&split::external(it.text));
+                    u.push('\n');
+                }
+            }
+            Kind::Variable => units[0].push_str(&split::external(it.text)),
+            Kind::Shared => {
+                units[0].push_str(&split::external(it.text));
+                units[0].push('\n');
+            }
+            Kind::Function => {
+                let h = usize::from(hot(it));
+                let first = if h == 1 { 1 } else { RUNTIME_UNITS + 1 };
+                let at = first + (used[h] / sizes[h]).min(RUNTIME_UNITS - 1);
+                units[at].push_str(&split::external(it.text));
+                units[at].push('\n');
+                units[0].push_str(&split::declaration(it));
+                used[h] += it.text.len();
+            }
+        }
+    }
+    Runtime { units, header }
 }
 
-/// Cut the code of a program (what follows the runtime) into a header and units.
-fn program(tail: &str) -> (String, Vec<String>) {
-    let mut header = String::new();
+/// Cut `items` into a header, which starts with `start`, and at most `max + 1` units: one with
+/// the variables, then the functions, at least `least` bytes of them in a unit.
+fn cut(start: String, items: &[split::Item], max: usize, least: usize) -> (String, Vec<String>) {
+    let mut header = start;
     let (mut vars, mut fns) = (String::new(), Vec::new());
-    for it in split::items(tail) {
+    for it in items {
         match it.kind {
             Kind::Function => {
-                header.push_str(&split::declaration(&it));
+                header.push_str(&split::declaration(it));
                 fns.push(split::external(it.text));
             }
             Kind::Variable => {
-                header.push_str(&split::declaration(&it));
+                header.push_str(&split::declaration(it));
                 vars.push_str(&split::external(it.text));
             }
             Kind::Directive | Kind::Shared => {
@@ -103,11 +144,11 @@ fn program(tail: &str) -> (String, Vec<String>) {
             }
         }
     }
-    let size = (fns.iter().map(String::len).sum::<usize>() / MAX_UNITS + 1).max(MIN_UNIT_BYTES);
+    let size = (fns.iter().map(String::len).sum::<usize>() / max + 1).max(least);
     let mut units = vec![vars];
-    let mut used = 0;
+    let mut used = size;
     for f in fns {
-        if used >= size && units.len() < MAX_UNITS {
+        if used >= size && units.len() <= max {
             units.push(String::new());
             used = 0;
         }
@@ -117,6 +158,11 @@ fn program(tail: &str) -> (String, Vec<String>) {
         unit.push('\n');
     }
     (header, units)
+}
+
+/// The code of a program (what follows the runtime) as a header and units.
+fn program(tail: &str) -> (String, Vec<String>) {
+    cut(String::new(), &split::items(tail), MAX_UNITS, MIN_UNIT_BYTES)
 }
 
 /// Where the program `name` is, as a shell would find it.
@@ -254,21 +300,26 @@ fn in_parallel(n: usize, work: impl Fn(usize) -> Result<(), String> + Sync) -> R
     }
 }
 
-/// A development build of the executable `out`. `c` is a unit as the backends write it, which
+/// A development build of the executable `out`. With `debuggable`, the program is compiled
+/// without optimization, so that a debugger shows every variable; without it, a small program is
+/// optimized a little (it then runs many times faster), with lines and backtraces kept. `c` is a unit as the backends write it, which
 /// holds the runtime; `ll` is the program as LLVM IR when the LLVM backend made it (`cc` is then
 /// clang).
-pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String]) -> Result<(), String> {
+pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String], debuggable: bool) -> Result<(), String> {
     let at = c.find(RUNTIME).ok_or("internal error: the unit has no runtime")?;
     let (preamble, tail) = (&c[..at], &c[at + RUNTIME.len()..]);
     let cc = Compiler::find(cc)?;
     let dir = BuildDir::new()?;
     let rt = runtime(preamble);
     let (header, units) = program(tail);
-    let header = format!("#ifndef MZ_HEADER\n#define MZ_HEADER\n{}{header}#endif\n", rt.header);
+    let runtime_header = format!("#ifndef MZ_RUNTIME\n#define MZ_RUNTIME\n{}#endif\n", rt.header);
+    let header = format!("#ifndef MZ_HEADER\n#define MZ_HEADER\n#include \"runtime.h\"\n{header}#endif\n");
+    dir.write("runtime.h", runtime_header.as_bytes())?;
     dir.write("mizan.h", header.as_bytes())?;
-    dir.write("rt.c", rt.unit.as_bytes())?;
-    let units: Vec<(String, String)> = units.iter().enumerate().map(|(i, u)| (format!("u{i}.c"), format!("#include \"mizan.h\"\n{u}"))).collect();
-    for (name, text) in &units {
+    let unit = |stem: &str, include: &str, i: usize, text: &str| (format!("{stem}{i}.c"), format!("#include \"{include}\"\n{text}"), format!("{stem}{i}.o"));
+    let runtime_units: Vec<_> = rt.units.into_iter().enumerate().map(|(i, u)| (format!("rt{i}.c"), u, format!("rt{i}.o"))).collect();
+    let program_units: Vec<_> = units.iter().enumerate().map(|(i, u)| unit("u", "mizan.h", i, u)).collect();
+    for (name, text, _) in runtime_units.iter().chain(&program_units) {
         dir.write(name, text.as_bytes())?;
     }
     if let Some(ll) = ll {
@@ -276,24 +327,28 @@ pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String
     }
     let env = COMPILER_ENV.iter().map(|v| format!("{v}={}", std::env::var(v).unwrap_or_default())).collect::<Vec<_>>().join("\n");
     let objects = Objects { cc: &cc, dir: &dir, cache: Cache::open(), env };
-    let flags = |args: &[&str]| -> Vec<String> { args.iter().copied().map(String::from).collect() };
+    let small = units.iter().map(String::len).sum::<usize>() + ll.map_or(0, str::len) <= OPTIMIZE_BELOW;
+    // Every call stays a frame of its own, for backtraces.
+    let level: &[&str] = if debuggable || !small { &["-O0"] } else { &["-O1", "-fno-optimize-sibling-calls", "-fno-omit-frame-pointer"] };
+    let flags = |args: &[&str]| -> Vec<String> { level.iter().chain(args).copied().map(String::from).collect() };
     // Line numbers and every type, for a debugger and its printer of Mizan values. The runtime
     // has none, so stepping does not go into it.
-    let c_flags = flags(&[COMMON[0], COMMON[1], "-O0", "-g", "-fno-eliminate-unused-debug-types"]);
-    let ll_flags = flags(&["-O0", "-g", "-w"]);
+    let c_flags = flags(&[COMMON[0], COMMON[1], "-g", "-fno-eliminate-unused-debug-types"]);
+    let ll_flags = flags(&["-g", "-w"]);
+    // The units repeat directives of the header, which a compiler may remark on.
+    let rt_flags = |level: &str| -> Vec<String> { [COMMON[0], COMMON[1], level, "-w"].map(String::from).to_vec() };
     // As the compiler sees it: the temporary folder may be behind a link (macOS).
     let real_dir = dir.path().canonicalize().unwrap_or_else(|_| dir.path().to_path_buf());
     let prefix = [format!("-fdebug-prefix-map={}=.", real_dir.display())];
-    let n_c = units.len();
-    in_parallel(1 + n_c + usize::from(ll.is_some()), |i| {
-        if i == 0 {
-            // Not optimized either: optimizing it takes several seconds the first time, and
-            // gains a program that is not optimized little.
-            return objects.compile("rt.c", "rt.o", &[&rt.unit], &flags(&[COMMON[0], COMMON[1], "-O0"]), &[]);
-        }
-        if i <= n_c {
-            let (name, text) = &units[i - 1];
-            objects.compile(name, &format!("u{}.o", i - 1), &[&header, text], &c_flags, &prefix)
+    let (n_rt, n_c) = (runtime_units.len(), program_units.len());
+    in_parallel(n_rt + n_c + usize::from(ll.is_some()), |i| {
+        if i < n_rt {
+            let (name, text, object) = &runtime_units[i];
+            let level = if (1..=RUNTIME_UNITS).contains(&i) { "-O1" } else { "-O0" };
+            objects.compile(name, object, &[&runtime_header, text], &rt_flags(level), &[])
+        } else if i < n_rt + n_c {
+            let (name, text, object) = &program_units[i - n_rt];
+            objects.compile(name, object, &[&runtime_header, &header, text], &c_flags, &prefix)
         } else {
             objects.compile("prog.ll", "prog.o", &[ll.unwrap_or_default()], &ll_flags, &prefix)
         }
@@ -302,11 +357,10 @@ pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String
     let out = std::env::current_dir().map_err(|e| format!("cannot find the current folder: {e}"))?.join(out);
     link.push("-o".into());
     link.push(out.to_string_lossy().into_owned());
-    link.extend((0..n_c).map(|i| format!("u{i}.o")));
+    link.extend(program_units.into_iter().chain(runtime_units).map(|u| u.2));
     if ll.is_some() {
         link.push("prog.o".into());
     }
-    link.push("rt.o".into());
     if uses_tls(c) {
         link.extend(tls_link_args(dir.path())?);
     }

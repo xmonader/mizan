@@ -25,13 +25,18 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 Without `--release` or `-O1` to `-O3` (and with `-O0`), `mizan build` makes a development build, on both
 backends:
 
-- The program is compiled without optimization, the C in up to 16 units at the same time.
-- The runtime is compiled apart, without optimization too. With `-O2` the first build would take several
-  seconds longer, and unoptimized programs gain little from it (at most about 2.5 times in the
-  benchmarks, mostly not measurably).
+- A program whose generated code is under 384 KiB (about a few thousand lines of Mizan) is compiled with
+  `-O1`, keeping every call a frame of its own; a larger one, or any with `-g` or `-O0`, without
+  optimization. The C is compiled in up to 16 units at the same time.
+- The runtime is compiled apart and cached: the functions that programs spend their time in (memory,
+  lists, maps, ordering, records, calls) with `-O1`, the rest without optimization, so that the first
+  build does not wait for them.
 - Every object is cached, so a build of an unchanged program only links. A change to one function
   recompiles the program; the runtime stays cached.
-- A program runs slower than its `--release` build. Ship and measure `--release`.
+- The benchmarks in `bench/` run within about 1.5 times their `--release` time (`fib`, 30 times faster
+  than the same program without optimization). An optimized program shows fewer variables in a
+  debugger: `mizan debug`, or `mizan build -g`, shows all of them.
+- On a terminal, `mizan build` says that it made a development build.
 
 Both builds behave the same: the differential tests run every program as both. Tasks get 256 MiB of
 address space for their stack instead of 64 MiB, because unoptimized frames are larger.

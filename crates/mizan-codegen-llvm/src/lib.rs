@@ -178,14 +178,14 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 /// development build of the C backend (`mizan_codegen_c::build_dev`); above it the runtime is lowered to IR, linked
 /// with the program by `llvm-link` and optimised as one module by `opt`, so the bridge
 /// wrappers inline into the program.
-pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Result<(), String> {
+pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String], debuggable: bool) -> Result<(), String> {
     if !ABI_SUPPORTED {
         return Err(ABI_REFUSAL.into());
     }
     let (clang, optt, link) = (tool("MIZAN_CLANG", "clang"), tool("MIZAN_OPT", "opt"), tool("MIZAN_LLVM_LINK", "llvm-link"));
     let module = format!("{}{}", target_header(&clang)?, p.ll);
     if opt == 0 {
-        return mizan_codegen_c::build_dev(&p.c, Some(&module), out, &clang, libs);
+        return mizan_codegen_c::build_dev(&p.c, Some(&module), out, &clang, libs, debuggable);
     }
     let dir = mizan_codegen_c::BuildDir::new()?;
     let ll = out.with_extension("mz.ll");

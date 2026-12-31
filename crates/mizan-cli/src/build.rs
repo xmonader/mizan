@@ -5,10 +5,22 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [-g] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks] [--schedule parallel|deterministic]";
 
+const DEVELOPMENT: &str = "development build: quick to make, slow to run; `--release` makes a fast program";
+
 /// Prepended to the C runtime by `--schedule deterministic` (see `MZ_SCHED_DEFAULT` in conc.c).
 const DETERMINISTIC: &str = "#define MZ_SCHED_DEFAULT 0\n";
 
 pub fn build(args: &[String]) -> u8 {
+    run(args, std::io::IsTerminal::is_terminal(&std::io::stderr()))
+}
+
+/// `build` for another command, which says itself what it built.
+pub fn build_quietly(args: &[String]) -> u8 {
+    run(args, false)
+}
+
+/// `tell`: say on stderr that a development build was made.
+fn run(args: &[String], tell: bool) -> u8 {
     let trust = args.iter().any(|a| a == "--trust-proofs");
     let elide = args.iter().any(|a| a == crate::ELIDE_FLAG);
     let kept: Vec<String> = args.iter().filter(|a| *a != "--trust-proofs" && *a != crate::ELIDE_FLAG).cloned().collect();
@@ -119,6 +131,9 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("error: `{}` is not supported with `--lib` (exported functions are called from C, which proves nothing)", crate::ELIDE_FLAG);
         return 1;
     }
+    // `-g` or `-O0` asks for every variable in a debugger; without them a small program is
+    // optimized a little even in a development build.
+    let debuggable = debug || opt == Some(0);
     // Without `--release` or `-O1` to `-O3`, an executable is a development build.
     let level = opt.unwrap_or(if release { 2 } else { 0 });
     if lib {
@@ -152,7 +167,11 @@ pub fn build(args: &[String]) -> u8 {
     }
     let mods = erased;
     if backend == "llvm" {
-        return build_llvm(&mods, &info, &sm, path, is_project, out, level, emit_llvm, deterministic, debug || (level == 0 && !emit_llvm));
+        let code = build_llvm(&mods, &info, &sm, path, is_project, out, level, emit_llvm, deterministic, debug || (level == 0 && !emit_llvm), debuggable);
+        if code == 0 && tell && level == 0 && !emit_llvm {
+            eprintln!("{DEVELOPMENT}");
+        }
+        return code;
     }
     // A development build can always be debugged; an optimized one with `-g`.
     let debug = debug || (level == 0 && !emit_c && !wasm);
@@ -205,12 +224,17 @@ pub fn build(args: &[String]) -> u8 {
     }
     let libs = mizan_codegen_c::foreign_libs(&mods);
     let built = if level == 0 {
-        mizan_codegen_c::build_dev(&c, None, &out, cc.as_deref().unwrap_or_else(|| mizan_codegen_c::dev_compiler()), &libs)
+        mizan_codegen_c::build_dev(&c, None, &out, cc.as_deref().unwrap_or_else(|| mizan_codegen_c::dev_compiler()), &libs, debuggable)
     } else {
         mizan_codegen_c::build_optimized(&c, &out, cc.as_deref().unwrap_or("cc"), level, debug, &libs)
     };
     match built {
-        Ok(()) => 0,
+        Ok(()) => {
+            if tell && level == 0 {
+                eprintln!("{DEVELOPMENT}");
+            }
+            0
+        }
         Err(e) => {
             eprintln!("error: {e}");
             1
@@ -220,7 +244,7 @@ pub fn build(args: &[String]) -> u8 {
 
 /// `mizan build --backend llvm`: LLVM IR from `mizan-codegen-llvm`, linked with the C runtime.
 #[allow(clippy::too_many_arguments)]
-fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, opt: u8, emit_llvm: bool, deterministic: bool, debug: bool) -> u8 {
+fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, opt: u8, emit_llvm: bool, deterministic: bool, debug: bool, debuggable: bool) -> u8 {
     let compiled = if debug { mizan_codegen_llvm::compile_debug(mods, info, sm) } else { mizan_codegen_llvm::compile(mods, info, sm) };
     let mut p = match compiled {
         Ok(p) => p,
@@ -248,7 +272,7 @@ fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, 
     if !check_constants(mods, "cc") {
         return 1;
     }
-    match mizan_codegen_llvm::build_executable(&p, &out, opt, &mizan_codegen_c::foreign_libs(mods)) {
+    match mizan_codegen_llvm::build_executable(&p, &out, opt, &mizan_codegen_c::foreign_libs(mods), debuggable) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");

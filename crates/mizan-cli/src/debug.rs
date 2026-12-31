@@ -67,8 +67,8 @@ fn run(p: &Parsed) -> Result<u8, String> {
     let printer = dir.join(format!("mizan_{}.py", debugger.name()));
     write(&printer, if debugger == Debugger::Gdb { GDB_PRINTER } else { LLDB_PRINTER })?;
     let program_text = program.to_string_lossy().into_owned();
-    let args = [input.as_str(), "-o", &program_text, "--backend", backend].map(String::from);
-    let code = crate::build::build(&args);
+    let args = [input.as_str(), "-g", "-o", &program_text, "--backend", backend].map(String::from);
+    let code = crate::build::build_quietly(&args);
     if code != 0 {
         return Ok(code);
     }
@@ -141,7 +141,7 @@ fn vscode(name: &str, input: &str, debugger: Debugger, args: &[String]) -> [(&'s
         json(&format!("mizan: {name}"))
     );
     let tasks = format!(
-        "{{\n  \"version\": \"2.0.0\",\n  \"tasks\": [\n    {{\n      \"label\": {task},\n      \"type\": \"process\",\n      \"command\": \"mizan\",\n      \"args\": [\"build\", {}, \"-o\", {}],\n      \"options\": {{ \"cwd\": \"${{workspaceFolder}}\" }}\n    }}\n  ]\n}}\n",
+        "{{\n  \"version\": \"2.0.0\",\n  \"tasks\": [\n    {{\n      \"label\": {task},\n      \"type\": \"process\",\n      \"command\": \"mizan\",\n      \"args\": [\"build\", {}, \"-g\", \"-o\", {}],\n      \"options\": {{ \"cwd\": \"${{workspaceFolder}}\" }}\n    }}\n  ]\n}}\n",
         json(input),
         json(&built)
     );

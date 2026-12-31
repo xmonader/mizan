@@ -1,8 +1,9 @@
 # Debugging compiled programs
 
-A development build (`mizan debug`, and `mizan build` without `--release`, on both backends) carries line numbers and
-variables that point at the `.mz` source. `-g` adds them to an optimized build too: lines and
-backtraces stay right, variables are often gone.
+A development build (`mizan debug`, and `mizan build` without `--release`, on both backends) carries line
+numbers and variables that point at the `.mz` source. To see every variable, use `mizan debug` or
+`mizan build -g`: without `-g` a small program is optimized a little, so a debugger shows some variables
+as `<optimized out>`. With `--release`, `-g` keeps lines and backtraces right; variables are often gone.
 
 ## Backtraces of panics
 
