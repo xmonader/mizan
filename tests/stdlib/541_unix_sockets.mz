@@ -1,0 +1,102 @@
+// Unix domain sockets: on the real system under a directory, narrowed like paths of `Fs`, and on
+// `Net.fake()`.
+// expect-output: real app.sock 0
+// expect-output: client "" -> "app.sock", server "app.sock" -> ""
+// expect-output: echo: hello
+// expect-output: NetDenied(target: "../app.sock (this Net allows sockets under ROOT)")
+// expect-output: NetDenied(target: "/tmp/x.sock (this Net allows sockets under ROOT)")
+// expect-output: NetDenied(target: "127.0.0.1:80 (this Net allows sockets under ROOT)")
+// expect-output: NetDenied(target: "app.sock (this Net allows host localhost)")
+// expect-output: NetBadAddress(addr: "")
+// expect-output: second listen fails: true
+// expect-output: nothing there fails: true
+// expect-output: removed on close: true
+// expect-output: fake "db/s.sock" 0
+// expect-output: echo: fake
+// expect-output: NetRefused(target: "/nobody")
+// expect-output: NetOther(message: "/db/s.sock: address already in use")
+// expect-output: <Net: sockets under db>
+import std.net.{Net, NetError, TcpListener}
+import std.file.{TempDir}
+
+fn echo(listener: TcpListener) -> Result[Unit, NetError] {
+  let c = listener.accept()?
+  match c.read_line()? {
+    Some(line) => c.write_text("echo: ${line}\n")?
+    None => {}
+  }
+  Ok(())
+}
+
+fn talk(sys: System, net: Net, listener: TcpListener, path: String, message: String) -> Result[Unit, NetError] {
+  scope(deadline: 10.seconds) { s =>
+    let server = s.spawn(fn() { echo(listener) })
+    let c = net.connect_unix(Path.from(path))?
+    c.write_text("${message}\n")?
+    sys.out.print_line(c.read_line()?.or(""))
+    server.join()
+  }
+}
+
+fn show[T](sys: System, root: String, r: Result[T, NetError]) -> Unit {
+  match r {
+    Ok(_) => sys.out.print_line("allowed")
+    Err(e) => sys.out.print_line("${e}".replace(root, "ROOT"))
+  }
+}
+
+fn real(sys: System, dir: String) -> Result[Unit, NetError] {
+  let net = sys.net.under(Path.from(dir))
+  let root = "${net}".replace("<Net: sockets under ", "").replace(">", "")
+  let listener = net.listen_unix(Path.from("app.sock"))?
+  sys.out.print_line("real ${listener.local_addr()} ${listener.port()}")
+  (scope(deadline: 10.seconds) { s =>
+    let server = s.spawn(fn() { listener.accept() })
+    let c = net.connect_unix(Path.from("app.sock"))?
+    let peer = server.join()?
+    sys.out.print_line(
+      "client \"${c.local_addr()}\" -> \"${c.peer_addr()}\", server \"${peer.local_addr()}\" -> \"${peer.peer_addr()}\"",
+    )
+    Ok(())
+  })?
+  talk(sys, net: net, listener: listener, path: "app.sock", message: "hello")?
+  show(sys, root: root, r: net.connect_unix(Path.from("../app.sock")))
+  show(sys, root: root, r: net.listen_unix(Path.from("/tmp/x.sock")))
+  show(sys, root: root, r: net.connect("127.0.0.1:80"))
+  show(sys, root: root, r: sys.net.only("localhost").connect_unix(Path.from("app.sock")))
+  show(sys, root: root, r: net.connect_unix(Path.from("")))
+  sys.out.print_line("second listen fails: ${net.listen_unix(Path.from("app.sock")).is_err()}")
+  sys.out.print_line("nothing there fails: ${net.connect_unix(Path.from("none.sock")).is_err()}")
+  listener.close()
+  sys.out.print_line(
+    "removed on close: ${not sys.fs.under(Path.from(dir)).exists(Path.from("app.sock"))}",
+  )
+  Ok(())
+}
+
+fn fake(sys: System) -> Result[Unit, NetError] {
+  let net = Net.fake()
+  let listener = net.listen_unix(Path.from("/db/s.sock"))?
+  sys.out.print_line("fake \"db/s.sock\" ${listener.port()}")
+  talk(sys, net: net.under(Path.from("/db")), listener: listener, path: "s.sock", message: "fake")?
+  show(sys, root: "-", r: net.connect_unix(Path.from("/nobody")))
+  show(sys, root: "-", r: net.listen_unix(Path.from("/db/s.sock")))
+  sys.out.print_line("${net.under(Path.from("db"))}")
+  Ok(())
+}
+
+fn main(sys: System) -> Unit {
+  match TempDir.new(sys.fs, dir: Path.from("."), random: sys.random) {
+    Ok(dir) => {
+      match real(sys, dir: dir.path().value) {
+        Ok(_) => {}
+        Err(e) => sys.out.print_line("${e}")
+      }
+    }
+    Err(e) => sys.out.print_line("${e}")
+  }
+  match fake(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("${e}")
+  }
+}

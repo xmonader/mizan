@@ -62,6 +62,7 @@ static void mz_net_show(MzSB *b, V v) { (void)v; sb_puts(b, "<net>"); }
 #include <sched.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #define MZ_NET 1
 #ifndef MSG_NOSIGNAL
@@ -69,6 +70,7 @@ static void mz_net_show(MzSB *b, V v) { (void)v; sb_puts(b, "<net>"); }
 #endif
 #endif
 
+enum { MZ_FAKE_TCP, MZ_FAKE_UDP, MZ_FAKE_UNIX };
 enum { NK_CAP, NK_LISTEN, NK_STREAM, NK_UDP, NK_TLSLISTEN, NK_TLS };
 /* `Net.fake()`: the network is its listeners and UDP sockets, and a connection is a connected
  * pair of sockets, so that everything done with a stream works as on the real network. A
@@ -83,7 +85,7 @@ typedef struct MzFakeL {
     char *host;
     int port, wake, room;
     int64_t pending; /* atomic */
-    int udp;
+    int udp; /* or FAKE_UNIX: `host` is the path */
     MzDgram *first, *last; /* a UDP socket's queue, under the lock */
 } MzFakeL;
 /* never freed; under the lock */
@@ -107,7 +109,10 @@ typedef struct MzNet {
     char using;         /* a system call is running on `fd`, so it must not be closed */
     MzFake *fake;       /* a `Net` of `Net.fake()` */
     MzFakeL *fl;        /* a listener or UDP socket of one */
-    char *faddr[2];     /* the local and peer address of a stream of one */
+    char *faddr[2];     /* the local and peer address of such a stream, or of a Unix socket */
+    char unix_sock;     /* a Unix domain socket, or a fake one: port 0 */
+    char *file;         /* what a listening one removes when it closes */
+    char *root;         /* a `Net` of `under` */
 } MzNet;
 #define NET(v) ((MzNet *)(v).u.o)
 /* Another task may close the socket while one uses it. */
@@ -160,6 +165,7 @@ static void mz_net_close(MzNet *n) {
             free(l->host); free(l);
             n->fl = NULL;
         }
+        if (n->file) { unlink(n->file); free(n->file); n->file = NULL; }
         mz_unlock();
         close(fd);
     }
@@ -170,10 +176,11 @@ static void mz_net_close(MzNet *n) {
 static void mz_net_free(V v) {
     MzNet *n = NET(v);
     mz_net_close(n);
-    free(n->phost); free(n->buf); free(n->faddr[0]); free(n->faddr[1]); free(n);
+    free(n->phost); free(n->buf); free(n->faddr[0]); free(n->faddr[1]); free(n->root); free(n);
 }
 static void mz_net_describe(MzSB *b, MzNet *n) {
-    if (n->pnothing) sb_puts(b, "nothing");
+    if (n->pnothing || (n->root && (n->phost || n->pport >= 0))) sb_puts(b, "nothing");
+    else if (n->root) { sb_puts(b, "sockets under "); sb_puts(b, n->root); }
     else if (!n->phost && n->pport < 0) sb_puts(b, "any host");
     else if (n->phost && n->pport < 0) { sb_puts(b, "host "); sb_puts(b, n->phost); }
     else if (!n->phost) { sb_puts(b, "port "); sb_i64(b, n->pport); }
@@ -195,7 +202,7 @@ static void mz_net_show(MzSB *b, V v) {
 static V mz_net_sys(void) { return mz_obj(T_NET, mz_net_new(NK_CAP, -1)); }
 
 static int mz_net_allows(MzNet *p, const char *host, int port) {
-    return !p->pnothing && (!p->phost || !strcasecmp(p->phost, host)) && (p->pport < 0 || p->pport == port);
+    return !p->pnothing && !p->root && (!p->phost || !strcasecmp(p->phost, host)) && (p->pport < 0 || p->pport == port);
 }
 /* `host:port` or `[v6]:port` (Rust's `rsplit_once(':')` and `u16::from_str`). */
 static int mz_split_addr(const char *a, char **host, int *port) {
@@ -365,7 +372,15 @@ static struct addrinfo *mz_resolve(const char *addr, int socktype, char **err, i
 /* ----- connect on a helper thread ----- */
 /* `wake` is the write end of a pipe the thread closes once `state` is set; the task waits for the
  * read end, `rfd`, which it closes. */
-typedef struct { char *addr; int64_t limit_ms; int fd, eno, rfd, wake; char *err; int state; /* 0 running, 1 done, 2 abandoned */ } MzConn;
+typedef struct { char *addr; int64_t limit_ms; int fd, eno, rfd, wake; char *err; int state; /* 0 running, 1 done, 2 abandoned */ char unix_sock; } MzConn;
+/* The address of the Unix socket `path`; 0 when it does not fit. */
+static int mz_unix_addr(const char *path, struct sockaddr_un *sa) {
+    memset(sa, 0, sizeof *sa);
+    sa->sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof sa->sun_path) return 0;
+    memcpy(sa->sun_path, path, strlen(path));
+    return 1;
+}
 static int mz_connect_one(const struct addrinfo *ai, int64_t limit_ms, int *eno) {
     int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0) { *eno = errno; return -1; }
@@ -391,8 +406,15 @@ static int mz_connect_one(const struct addrinfo *ai, int64_t limit_ms, int *eno)
 static void *mz_conn_thread(void *p) {
     MzConn *c = p;
     char *err; int eno;
-    struct addrinfo *res = mz_resolve(c->addr, SOCK_STREAM, &err, &eno);
+    struct addrinfo *res = NULL;
     int fd = -1;
+    if (c->unix_sock) {
+        struct sockaddr_un sa;
+        err = NULL; eno = 0;
+        if (!mz_unix_addr(c->addr, &sa)) err = mz_dupstr("path must be shorter than SUN_LEN");
+        else if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) eno = errno;
+        else if (connect(fd, (struct sockaddr *)&sa, sizeof sa)) { eno = errno; close(fd); fd = -1; }
+    } else res = mz_resolve(c->addr, SOCK_STREAM, &err, &eno);
     if (res) {
         err = mz_dupstr("the name resolved to no address");
         for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
@@ -427,7 +449,7 @@ static int mz_fake_serves(const char *bound, const char *host) {
 }
 static MzFakeL *mz_fake_find(MzFake *f, const char *host, int port, int any, int udp) {
     for (int i = 0; i < f->n; i++)
-        if (f->ls[i]->udp == udp && f->ls[i]->port == port && (any || mz_fake_serves(f->ls[i]->host, host))) return f->ls[i];
+        if (f->ls[i]->udp == udp && f->ls[i]->port == port && (udp == MZ_FAKE_UNIX ? !strcmp(f->ls[i]->host, host) : any || mz_fake_serves(f->ls[i]->host, host))) return f->ls[i];
     return NULL;
 }
 static int mz_fake_pair(int *p) {
@@ -441,13 +463,13 @@ static V mz_fake_listen(MzNet *net, const char *addr, const char *host, int port
     MzFake *f = net->fake;
     int p[2];
     mz_lock();
-    if (port && mz_fake_find(f, host, port, mz_fake_wild(host), udp)) {
+    if ((port || udp == MZ_FAKE_UNIX) && mz_fake_find(f, host, port, mz_fake_wild(host), udp)) {
         mz_unlock();
         char *m = mz_fmt("%s: address already in use", addr);
         V v = mz_net_errs(NE_OTHER, m); free(m);
         return v;
     }
-    while (!port) {
+    while (!port && udp != MZ_FAKE_UNIX) {
         int next = 49152 + f->ports++ % 16000;
         if (!mz_fake_find(f, host, next, mz_fake_wild(host), udp)) port = next;
     }
@@ -455,12 +477,14 @@ static V mz_fake_listen(MzNet *net, const char *addr, const char *host, int port
     MzFakeL *l = mz_galloc(sizeof *l);
     memset(l, 0, sizeof *l);
     l->net = f; l->host = mz_dupstr(host); l->port = port; l->wake = p[1]; l->udp = udp; l->room = backlog < 128 ? (int)backlog : 128;
+    if (udp == MZ_FAKE_UNIX) l->room = 128;
     if (f->n == f->cap) { f->cap = f->cap ? f->cap * 2 : 8; f->ls = mz_grealloc(f->ls, (size_t)f->cap * sizeof *f->ls); }
     f->ls[f->n++] = l;
     mz_unlock();
-    MzNet *n = mz_net_new(udp ? NK_UDP : NK_LISTEN, p[0]);
+    MzNet *n = mz_net_new(udp == MZ_FAKE_UDP ? NK_UDP : NK_LISTEN, p[0]);
     n->fl = l;
-    if (udp) { n->phost = net->phost ? mz_dupstr(net->phost) : NULL; n->pport = net->pport; n->pnothing = net->pnothing; }
+    n->unix_sock = udp == MZ_FAKE_UNIX;
+    if (udp == MZ_FAKE_UDP) { n->phost = net->phost ? mz_dupstr(net->phost) : NULL; n->pport = net->pport; n->pnothing = net->pnothing; }
     return mz_ok(mz_obj(T_NET, n));
 }
 /* The address a peer sees for `host`: there is one machine, so a wildcard and `localhost` are
@@ -469,23 +493,32 @@ static char *mz_fake_addr(const char *host, int port) {
     if (!strcasecmp(host, "localhost") || mz_fake_wild(host)) host = "127.0.0.1";
     return mz_fmt(strchr(host, ':') ? "[%s]:%d" : "%s:%d", host, port);
 }
+/* Queue a connection at `l`, whose accepting end gets the addresses `local` and `peer` (taken
+ * over): the other end, or -1. Under the lock. */
+static int mz_fake_queue(MzFakeL *l, char *local, char *peer) {
+    int p[2];
+    if (l && __atomic_load_n(&l->pending, __ATOMIC_ACQUIRE) < l->room && mz_fake_pair(p)) {
+        MzFakeConn c = {p[1], local, peer};
+        if (write(l->wake, &c, sizeof c) == (ssize_t)sizeof c) {
+            __atomic_fetch_add(&l->pending, 1, __ATOMIC_ACQ_REL);
+            return p[0];
+        }
+        close(p[0]); close(p[1]);
+    }
+    free(local); free(peer);
+    return -1;
+}
 /* The client's end of a new connection with its addresses in `addrs`, or -1 with the Result.Err
  * in `*out`. */
 static int mz_fake_connect(MzFake *f, const char *addr, const char *host, int port, V *out, char **addrs) {
-    int p[2], fd = -1;
     mz_lock();
-    MzFakeL *l = mz_fake_find(f, host, port, 0, 0);
-    if (l && __atomic_load_n(&l->pending, __ATOMIC_ACQUIRE) < l->room && mz_fake_pair(p)) {
-        int from = 32768 + f->clients++ % 16000;
-        MzFakeConn c = {p[1], mz_fake_addr(host, port), mz_fake_addr(host, from)};
-        if (write(l->wake, &c, sizeof c) == (ssize_t)sizeof c) {
-            __atomic_fetch_add(&l->pending, 1, __ATOMIC_ACQ_REL);
-            fd = p[0];
-            addrs[0] = mz_fake_addr(host, from);
-            addrs[1] = mz_fake_addr(host, port);
-        } else {
-            close(p[0]); close(p[1]); free(c.local); free(c.peer);
-        }
+    int from = 32768 + f->clients % 16000;
+    MzFakeL *l = mz_fake_find(f, host, port, 0, MZ_FAKE_TCP);
+    int fd = l ? mz_fake_queue(l, mz_fake_addr(host, port), mz_fake_addr(host, from)) : -1;
+    if (fd >= 0) {
+        f->clients++;
+        addrs[0] = mz_fake_addr(host, from);
+        addrs[1] = mz_fake_addr(host, port);
     }
     mz_unlock();
     if (fd < 0) *out = mz_net_errs(NE_REFUSED, addr);
@@ -512,7 +545,7 @@ static V mz_fake_send(MzNet *n, const char *addr, const char *host, int port, co
     }
     mz_lock();
     if (mz_fd(n) < 0) { mz_unlock(); return mz_net_closed(); }
-    MzFakeL *l = mz_fake_find(n->fl->net, host, port, 0, 1);
+    MzFakeL *l = mz_fake_find(n->fl->net, host, port, 0, MZ_FAKE_UDP);
     if (l && l->pending < 128 && write(l->wake, "", 1) == 1) {
         MzDgram *d = mz_galloc(sizeof *d + (size_t)len);
         d->next = NULL; d->len = len;
@@ -538,22 +571,12 @@ static MzDgram *mz_fake_recv(MzNet *n, int fd) {
     if (!d) errno = EAGAIN;
     return d;
 }
-/* Check the policy, resolve and connect: the socket, or -1 with the Result.Err in `*out`. A
- * cancellation comes back in `*fail` when given. */
-static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const char *site, V *out, const char **fail, char **addrs) {
-    char *host; int port;
-    if (!mz_split_addr(addr, &host, &port)) { *out = mz_net_errs(NE_BADADDR, addr); return -1; }
-    int ok = mz_net_allows(p, host, port);
-    if (ok && p->fake) {
-        int fd = mz_fake_connect(p->fake, addr, host, port, out, addrs);
-        free(host);
-        return fd;
-    }
-    free(host);
-    if (!ok) { *out = mz_net_denied(addr, p); return -1; }
+/* Connect to `addr` (a path when `unix_sock`) on a thread of its own and wait for it: the
+ * socket, or -1 with the Result.Err in `*out`. */
+static int mz_connect_thread(const char *addr, int unix_sock, int64_t limit_ms, const char *site, V *out, const char **fail) {
     MzConn *c = mz_galloc(sizeof *c);
     memset(c, 0, sizeof *c);
-    c->addr = mz_dupstr(addr); c->limit_ms = limit_ms; c->fd = -1;
+    c->addr = mz_dupstr(addr); c->limit_ms = limit_ms; c->fd = -1; c->unix_sock = (char)unix_sock;
     int done[2];
     if (pipe(done)) {
         int e = errno;
@@ -605,8 +628,23 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
     int fd = c->fd;
     if (fd < 0) *out = mz_net_io_err(addr, c->eno, c->err);
     free(c->err); free(c->addr); free(c);
-    if (fd >= 0) mz_fd_setup(fd, 1);
+    if (fd >= 0) mz_fd_setup(fd, !unix_sock);
     return fd;
+}
+/* Check the policy, resolve and connect: the socket, or -1 with the Result.Err in `*out`. A
+ * cancellation comes back in `*fail` when given. */
+static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const char *site, V *out, const char **fail, char **addrs) {
+    char *host; int port;
+    if (!mz_split_addr(addr, &host, &port)) { *out = mz_net_errs(NE_BADADDR, addr); return -1; }
+    int ok = mz_net_allows(p, host, port);
+    if (ok && p->fake) {
+        int fd = mz_fake_connect(p->fake, addr, host, port, out, addrs);
+        free(host);
+        return fd;
+    }
+    free(host);
+    if (!ok) { *out = mz_net_denied(addr, p); return -1; }
+    return mz_connect_thread(addr, 0, limit_ms, site, out, fail);
 }
 /* `TcpListener::bind` / `UdpSocket::bind`: -1 with errno or a custom message in `*err`. */
 static int mz_bind(const char *addr, int socktype, int backlog, char **err, int *eno) {
@@ -633,7 +671,11 @@ static int mz_accept_fd(MzNet *n, const char *site, V *out, const char **fail, c
         if (mz_past(&p)) { *out = mz_net_timeout("accept"); return -1; }
         int lfd, fd;
         MZ_ON_FD(n, lfd, fd, n->fl ? mz_fake_take(n, lfd, addrs) : accept(lfd, NULL, NULL));
-        if (fd >= 0) { mz_fd_setup(fd, 1); return fd; }
+        if (fd >= 0) {
+            mz_fd_setup(fd, !n->unix_sock);
+            if (n->unix_sock && !n->fl && addrs) { addrs[0] = mz_dupstr(n->faddr[0]); addrs[1] = mz_dupstr(""); }
+            return fd;
+        }
         if (lfd < 0) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             int r = mz_io_pause_r("accept a TCP connection", &n->fd, lfd, POLLIN, &p, site, fail);
@@ -743,7 +785,7 @@ static int mz_write_all(MzNet *n, const char *data, int64_t len, const char *sit
 BI(net_only) {
     UNUSED;
     MzNet *p = NET(r), *n = mz_net_new(NK_CAP, -1);
-    n->pport = p->pport; n->pnothing = p->pnothing; n->fake = p->fake;
+    n->pport = p->pport; n->pnothing = p->pnothing; n->fake = p->fake; n->root = p->root ? mz_dupstr(p->root) : NULL;
     const char *h = a0.t == T_STR ? STR(a0)->s : "";
     if (p->phost && strcasecmp(p->phost, h)) { n->pnothing = 1; n->phost = mz_dupstr(p->phost); }
     else {
@@ -757,18 +799,19 @@ BI(net_only_port) {
     int64_t port = a0.u.i;
     if (port < 1 || port > 65535) mz_panicf(site, "port %lld is out of range 1..=65535", (long long)port);
     MzNet *p = NET(r), *n = mz_net_new(NK_CAP, -1);
-    n->phost = p->phost ? mz_dupstr(p->phost) : NULL; n->pport = p->pport; n->pnothing = p->pnothing; n->fake = p->fake;
+    n->phost = p->phost ? mz_dupstr(p->phost) : NULL; n->pport = p->pport; n->pnothing = p->pnothing; n->fake = p->fake; n->root = p->root ? mz_dupstr(p->root) : NULL;
     if (p->pport >= 0 && p->pport != port) n->pnothing = 1;
     else n->pport = (int)port;
     return mz_obj(T_NET, n);
 }
 static V mz_net_stream(int fd) { return mz_obj(T_NET, mz_net_new(NK_STREAM, fd)); }
 /* Give the stream of the `Ok` result `v` the addresses of a fake connection, if it is one. */
-static void mz_net_addrs(V v, char **addrs) {
+static void mz_net_addrs(V v, char **addrs, int unix_sock) {
     if (!addrs[0]) return;
     if (mz_is_var(v, VID_ERR)) { free(addrs[0]); free(addrs[1]); return; }
     MzNet *n = NET(mz_vf(v, 0));
     n->faddr[0] = addrs[0]; n->faddr[1] = addrs[1];
+    n->unix_sock = (char)unix_sock;
 }
 static V mz_net_connect(V r, V a0, int64_t limit_ms, const char *site) {
 #ifdef MZ_NET
@@ -777,7 +820,7 @@ static V mz_net_connect(V r, V a0, int64_t limit_ms, const char *site) {
     int fd = mz_connect_tcp(NET(r), a0.t == T_STR ? STR(a0)->s : "", limit_ms, site, &e, NULL, addrs);
     if (fd < 0) return e;
     V v = mz_ok(mz_net_stream(fd));
-    mz_net_addrs(v, addrs);
+    mz_net_addrs(v, addrs, 0);
     return v;
 #else
     (void)r; (void)a0; (void)limit_ms;
@@ -841,6 +884,7 @@ static V mz_s_net_fake(V a0, V a1, const char *site) {
 BI(sock_local_addr) {
     UNUSED;
 #ifdef MZ_NET
+    if (NET(r)->unix_sock) return mz_cstr(mz_fd(NET(r)) < 0 ? "" : NET(r)->fl ? NET(r)->faddr[0] ? NET(r)->faddr[0] : NET(r)->fl->host : NET(r)->faddr[0]);
     if (NET(r)->fl) {
         const MzFakeL *l = NET(r)->fl;
         char *a = mz_fmt(strchr(l->host, ':') ? "[%s]:%d" : "%s:%d", l->host, l->port);
@@ -858,6 +902,7 @@ BI(sock_local_addr) {
 BI(sock_port) {
     UNUSED;
 #ifdef MZ_NET
+    if (NET(r)->unix_sock) return mz_int(0);
     if (NET(r)->fl) return mz_int(NET(r)->fl->port);
     if (NET(r)->faddr[0]) return mz_int(mz_fd(NET(r)) < 0 ? 0 : atoi(strrchr(NET(r)->faddr[0], ':') + 1));
     return mz_int(mz_fd_port(mz_fd(NET(r))));
@@ -875,7 +920,7 @@ BI(tcpl_accept) {
     int fd = mz_accept_fd(NET(r), site, &e, NULL, addrs);
     if (fd < 0) return e;
     V v = mz_ok(mz_net_stream(fd));
-    mz_net_addrs(v, addrs);
+    mz_net_addrs(v, addrs, NET(r)->unix_sock);
     return v;
 #else
     return mz_net_closed();

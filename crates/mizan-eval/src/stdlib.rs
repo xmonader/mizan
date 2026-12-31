@@ -654,26 +654,7 @@ impl<'a> Interp<'a> {
         let rel = comps.join("/");
         match store {
             Some(s) => Ok(Target::Fake(*s, if root.is_empty() { rel } else if rel.is_empty() { root.clone() } else { format!("{root}/{rel}") })),
-            None => {
-                if p.starts_with('/') || (cfg!(windows) && !comps.iter().all(|c| plain_windows_name(c))) {
-                    return Err(fs_err("FsEscapes", p, None));
-                }
-                let full = if rel.is_empty() { PathBuf::from(root) } else { FsPath::new(root).join(&rel) };
-                // The deepest existing ancestor, symlinks resolved, must stay under the root.
-                let mut probe = full.clone();
-                loop {
-                    if std::fs::symlink_metadata(&probe).is_ok() {
-                        match std::fs::canonicalize(&probe) {
-                            Ok(cp) if cp.starts_with(root) => break,
-                            _ => return Err(fs_err("FsEscapes", p, None)),
-                        }
-                    }
-                    if !probe.pop() {
-                        break;
-                    }
-                }
-                Ok(Target::Real(full))
-            }
+            None => confined(root, p).map(Target::Real).ok_or_else(|| fs_err("FsEscapes", p, None)),
         }
     }
 
@@ -1094,6 +1075,30 @@ fn real_env() -> Vec<(String, String)> {
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .filter(|(k, _)| !k.starts_with('='))
         .collect()
+}
+
+/// The real file `p` names under the directory `root` (`under`); `None` when that leaves it: an
+/// absolute path, a `..`, or a link that points outside.
+pub(super) fn confined(root: &str, p: &str) -> Option<PathBuf> {
+    let comps: Vec<&str> = p.split('/').filter(|x| !matches!(*x, "" | ".")).collect();
+    if p.starts_with('/') || comps.contains(&"..") || (cfg!(windows) && !comps.iter().all(|c| plain_windows_name(c))) {
+        return None;
+    }
+    let full = if comps.is_empty() { PathBuf::from(root) } else { FsPath::new(root).join(comps.join("/")) };
+    // The deepest existing ancestor, symlinks resolved, must stay under the root.
+    let mut probe = full.clone();
+    loop {
+        if std::fs::symlink_metadata(&probe).is_ok() {
+            match std::fs::canonicalize(&probe) {
+                Ok(cp) if cp.starts_with(root) => break,
+                _ => return None,
+            }
+        }
+        if !probe.pop() {
+            break;
+        }
+    }
+    Some(full)
 }
 
 /// Whether Windows reads `name`, one `/`-separated part of a confined path, as the name of one

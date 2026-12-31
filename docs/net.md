@@ -31,6 +31,7 @@ fn fetch_banner(net: Net) -> Result[Option[String], NetError] {
 | `net.connect_timeout("host:port", d)` | same with timeout `d` |
 | `net.listen("addr:port")` | `Result[TcpListener, NetError]` (port 0 picks a free port) |
 | `net.udp("addr:port")` | `Result[UdpSocket, NetError]` |
+| `net.connect_unix(path)`, `net.listen_unix(path)`, `net.under(dir)` | see [Unix domain sockets](#unix-domain-sockets) |
 | `net.monotonic()` | a `Duration` since an arbitrary fixed point, for measuring time |
 | `net.tls_connect("host:port")`, `net.tls_connect_with(addr, config)` | `Result[TlsStream, TlsError]` ([tls.md](tls.md)) |
 | `net.tls_upgrade(stream, server_name, config)` | `Result[TlsStream, TlsError]`: TLS on an open stream ([tls.md](tls.md)) |
@@ -159,6 +160,30 @@ let net = Net.fake()
 let listener = net.listen("127.0.0.1:80")?
 let client = net.connect("localhost:80")?
 ```
+
+## Unix domain sockets
+
+Most databases and local services listen on one. `net.connect_unix(path)` gives a `TcpStream` and
+`net.listen_unix(path)` a `TcpListener`, so reading, writing, timeouts, `tls_upgrade` and `accept`
+are those above. The paths are `Path`s.
+
+```mizan fragment
+let db = sys.net.under(Path.from("/var/run/postgresql"))
+let conn = db.connect_unix(Path.from(".s.PGSQL.5432"))?
+```
+
+`net.under(dir)` is a `Net` that reaches the sockets below `dir` and nothing else: no host. Its
+paths are confined as those of [`fs.under`](stdlib.md#file-systems): relative to the directory,
+without `..`, and no link may lead out of it (`NetDenied`). A `Net` narrowed with `only` or
+`only_port` reaches no Unix socket.
+
+A listener removes its socket file when it closes. A program that was killed leaves the file
+behind, and `listen_unix` then says the address is in use: remove it with `Fs.remove_file`. The
+system limits the whole path of a socket to about 100 bytes. A socket's `port()` is 0; the client's
+`peer_addr` and the listener's `local_addr` are the path as it was written.
+
+On `Net.fake()` they are in memory, and no file is made. Windows and wasm have no Unix domain
+sockets in Mizan: a program that uses them is refused when it is built (`M1004`, `M1205`).
 
 ## `std.http`
 

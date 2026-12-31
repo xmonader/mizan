@@ -8,7 +8,7 @@
 //! the task waits for in the same way.
 use super::*;
 use crate::iowait::{self, Fd};
-use crate::net::{split_addr, Addrs, FakeListener, FakeUdp, NetObj, Obj, Policy};
+use crate::net::{split_addr, Addrs, FakeListener, FakeUdp, NetObj, Obj, Policy, UnixSock};
 use crate::sched::Wait;
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
@@ -110,6 +110,27 @@ pub(super) fn stream<'a>(s: TcpStream) -> Value<'a> {
     wrap(Obj::Stream(RefCell::new(Some(s)), RefCell::new(Vec::new())))
 }
 
+#[cfg(not(unix))]
+const NO_UNIX: &str = "Unix domain sockets need a Unix system";
+
+/// What a path given to `p` names: the key in a fake network, else the file. `None` when `p`
+/// does not reach it.
+fn unix_target(p: &Policy, path: &str) -> Option<String> {
+    if !p.allows_unix() {
+        return None;
+    }
+    if p.fake.is_some() {
+        // As on a fake file system: there are no links, and a leading `/` means the root.
+        let comps: Vec<&str> = path.split('/').filter(|x| !matches!(*x, "" | ".")).collect();
+        let under = p.root.as_deref().unwrap_or("");
+        return (!comps.contains(&"..")).then(|| [under].into_iter().chain(comps).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("/"));
+    }
+    match &p.root {
+        Some(root) => stdlib::confined(root, path).map(|f| f.display().to_string()),
+        None => Some(path.to_string()),
+    }
+}
+
 fn fake_stream<'a>(s: TcpStream, addrs: Option<Addrs>) -> Value<'a> {
     let v = stream(s);
     if let (Value::Net(n), Some(a)) = (&v, addrs) {
@@ -179,6 +200,10 @@ impl<'a> Interp<'a> {
             Obj::Stream(s, _) => s.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::Udp(u, _) => u.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::FakeListener(l) => l.try_borrow().ok().and_then(|x| x.as_ref().map(|x| x.signal.fd())),
+            #[cfg(unix)]
+            Obj::UnixListener(l) => l.try_borrow().ok().and_then(|x| x.as_ref().map(|x| iowait::fd(&x.listener))),
+            #[cfg(not(unix))]
+            Obj::UnixListener(_) => None,
             Obj::FakeUdp(u, _) => u.try_borrow().ok().and_then(|x| x.as_ref().map(|x| x.signal.fd())),
             Obj::Tls(..) | Obj::Cap(_) => None,
         };
@@ -206,6 +231,29 @@ impl<'a> Interp<'a> {
                 wrap(Obj::Cap(p.only_port(n as u16)))
             }
             (Obj::Cap(p), "net_connect") => self.connect(p, &str_of(a0), Duration::from_secs(30), span)?,
+            (Obj::Cap(p), "net_under") => {
+                let path = str_of(a0);
+                let root = match unix_target(p, &path) {
+                    Some(t) if p.fake.is_some() => t,
+                    Some(t) => {
+                        let abs = std::fs::canonicalize(&t).unwrap_or_else(|_| std::env::current_dir().map(|d| d.join(&t)).unwrap_or_else(|_| t.clone().into()));
+                        abs.display().to_string()
+                    }
+                    None => return self.panic(span, format!("`under({path})` escapes the root")),
+                };
+                let mut q = p.clone();
+                q.root = Some(root);
+                wrap(Obj::Cap(q))
+            }
+            (Obj::Cap(p), "net_connect_unix") => self.connect_unix(p, &str_of(a0), span)?,
+            (Obj::Cap(p), "net_listen_unix") => self.listen_unix(p, &str_of(a0))?,
+            (Obj::UnixListener(l), "sock_close") => {
+                self.forget_socket(o);
+                l.borrow_mut().take();
+                Value::Unit
+            }
+            (Obj::UnixListener(l), "sock_local_addr") => string(l.borrow().as_ref().map(|x| x.path.clone()).unwrap_or_default()),
+            (Obj::UnixListener(_), "sock_port") => Value::Int(0),
             (Obj::Cap(p), "net_connect_timeout") => {
                 let d = Duration::from_millis(dur_ms(a1).max(1));
                 self.connect(p, &str_of(a0), d, span)?
@@ -312,11 +360,11 @@ impl<'a> Interp<'a> {
                     Obj::Tls(c, _) => c.try_borrow().map_or(true, |c| c.is_some()),
                     _ => false,
                 };
-                let (local, peer) = o.addrs.get().filter(|_| open).map(|(l, p)| (l.as_str(), p.as_str())).unwrap_or_default();
+                let a = o.addrs.get().filter(|_| open).cloned().unwrap_or_default();
                 match m {
-                    "sock_port" => Value::Int(split_addr(local).map_or(0, |(_, p)| i64::from(p))),
-                    "tcp_peer_addr" => string(peer),
-                    _ => string(local),
+                    "sock_port" => Value::Int(i64::from(a.port)),
+                    "tcp_peer_addr" => string(a.peer),
+                    _ => string(a.local),
                 }
             }
             (_, "sock_local_addr" | "sock_port") => {
@@ -326,7 +374,7 @@ impl<'a> Interp<'a> {
                     Obj::Udp(u, _) => u.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::TlsListener(l, _) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::Tls(c, _) => c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.local_addr().ok())),
-                    Obj::Cap(_) | Obj::FakeListener(_) | Obj::FakeUdp(..) => None,
+                    Obj::Cap(_) | Obj::FakeListener(_) | Obj::FakeUdp(..) | Obj::UnixListener(_) => None,
                 };
                 if m == "sock_port" {
                     Value::Int(a.map_or(0, |x| i64::from(x.port())))
@@ -341,7 +389,7 @@ impl<'a> Interp<'a> {
                 }
                 Value::Unit
             }
-            (Obj::Listener(_) | Obj::FakeListener(_), "tcpl_accept") => match self.accept(o, span)? {
+            (Obj::Listener(_) | Obj::UnixListener(_) | Obj::FakeListener(_), "tcpl_accept") => match self.accept(o, span)? {
                 Ok(v) => ok(v),
                 Err(e) => e,
             },
@@ -436,31 +484,36 @@ impl<'a> Interp<'a> {
                 Err(e) => Err(io_err(addr, &e)),
             });
         }
+        let a = addr.to_string();
+        let tcp = move || {
+            let mut last = std::io::Error::new(ErrorKind::NotFound, "the name resolved to no address");
+            for sa in a.to_socket_addrs()? {
+                match TcpStream::connect_timeout(&sa, limit) {
+                    Ok(s) => return Ok(s),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        };
+        Ok(self.connect_thread(addr, limit, tcp, span)?.map(|s| (s, None)))
+    }
+
+    /// Run the blocking `connect` on a thread of its own and wait for it, for `limit` at most.
+    fn connect_thread(&mut self, addr: &str, limit: Duration, connect: impl FnOnce() -> std::io::Result<TcpStream> + Send + 'static, span: Span) -> Step<'a, TcpStream> {
         let (tx, rx) = std::sync::mpsc::channel();
         let (done, signal) = match iowait::signal() {
             Ok(x) => x,
             Err(e) => return Ok(Err(io_err(addr, &e))),
         };
-        let a = addr.to_string();
         std::thread::spawn(move || {
-            let r = (|| {
-                let mut last = std::io::Error::new(ErrorKind::NotFound, "the name resolved to no address");
-                for sa in a.to_socket_addrs()? {
-                    match TcpStream::connect_timeout(&sa, limit) {
-                        Ok(s) => return Ok(s),
-                        Err(e) => last = e,
-                    }
-                }
-                Err(last)
-            })();
-            let _ = tx.send(r);
+            let _ = tx.send(connect());
             done.raise();
         });
         // The limit bounds the whole of it, name resolution included.
         let mut poll = Poll { deadline: Instant::now().checked_add(limit), hard: None };
         loop {
             match rx.try_recv() {
-                Ok(Ok(s)) => return Ok(Ok((s, None))),
+                Ok(Ok(s)) => return Ok(Ok(s)),
                 Ok(Err(e)) => return Ok(Err(io_err(addr, &e))),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     if !self.io_pause(&format!("connect to {addr}"), signal.fd(), false, &mut poll, span)? {
@@ -468,6 +521,101 @@ impl<'a> Interp<'a> {
                     }
                 }
                 Err(_) => return Ok(Err(other(format!("{addr}: the connecting thread failed")))),
+            }
+        }
+    }
+
+    /// `net.connect_unix(path)`: a `Result[TcpStream, NetError]`.
+    fn connect_unix(&mut self, p: &Policy, path: &str, span: Span) -> R<'a, Value<'a>> {
+        if path.is_empty() || path.contains('\0') {
+            return Ok(bad_addr(path));
+        }
+        let Some(target) = unix_target(p, path) else { return Ok(denied(path, p)) };
+        let addrs = Addrs { peer: path.to_string(), ..Addrs::default() };
+        if let Some(fake) = &p.fake {
+            let made = fake.lock().unwrap_or_else(|e| e.into_inner()).connect_unix(&target);
+            return Ok(match made {
+                Ok(Some((s, a))) => ok(fake_stream(s, Some(Addrs { peer: path.to_string(), ..a }))),
+                Ok(None) => net_err("NetRefused", "target", string(path)),
+                Err(e) => io_err(path, &e),
+            });
+        }
+        #[cfg(unix)]
+        {
+            let connect = move || std::os::unix::net::UnixStream::connect(target).map(|s| TcpStream::from(std::os::fd::OwnedFd::from(s)));
+            Ok(match self.connect_thread(path, Duration::from_secs(30), connect, span)? {
+                Ok(s) => ok(fake_stream(s, Some(addrs))),
+                Err(e) => e,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (target, addrs, span);
+            Ok(other(NO_UNIX))
+        }
+    }
+
+    /// `net.listen_unix(path)`: a `Result[TcpListener, NetError]`.
+    fn listen_unix(&mut self, p: &Policy, path: &str) -> R<'a, Value<'a>> {
+        if path.is_empty() || path.contains('\0') {
+            return Ok(bad_addr(path));
+        }
+        let Some(target) = unix_target(p, path) else { return Ok(denied(path, p)) };
+        if let Some(fake) = &p.fake {
+            let made = fake.lock().unwrap_or_else(|e| e.into_inner()).listen_unix(&target);
+            return Ok(match made {
+                Ok(Some(l)) => ok(wrap(Obj::FakeListener(RefCell::new(Some(l))))),
+                Ok(None) => other(format!("{path}: address already in use")),
+                Err(e) => io_err(path, &e),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            extern "C" {
+                fn listen(fd: i32, backlog: i32) -> i32;
+            }
+            Ok(match std::os::unix::net::UnixListener::bind(&target) {
+                // SAFETY: `l` owns a listening socket; the call takes no memory.
+                Ok(l) if unsafe { listen(l.as_raw_fd(), BACKLOG as i32) } == 0 => {
+                    let _ = l.set_nonblocking(true);
+                    let file = std::env::current_dir().map(|d| d.join(&target)).unwrap_or_else(|_| target.clone().into());
+                    ok(wrap(Obj::UnixListener(RefCell::new(Some(UnixSock { listener: l, path: path.to_string(), file })))))
+                }
+                Ok(_) => io_err(path, &std::io::Error::last_os_error()),
+                Err(e) => io_err(path, &e),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = target;
+            Ok(other(NO_UNIX))
+        }
+    }
+
+    #[cfg(unix)]
+    fn accept_unix(&mut self, l: &RefCell<Option<UnixSock>>, o: &NetObj, span: Span) -> Step<'a, Value<'a>> {
+        let mut p = Poll::new(o);
+        loop {
+            if p.expired() {
+                return Ok(Err(timed_out("accept")));
+            }
+            let (r, fd) = match l.borrow().as_ref() {
+                None => return Ok(Err(closed())),
+                Some(x) => (x.listener.accept().map(|(s, _)| (s, x.path.clone())), iowait::fd(&x.listener)),
+            };
+            match r {
+                Ok((s, local)) => {
+                    let s = TcpStream::from(std::os::fd::OwnedFd::from(s));
+                    return Ok(Ok(fake_stream(s, Some(Addrs { local, ..Addrs::default() }))));
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if !self.io_pause("accept a TCP connection", fd, false, &mut p, span)? {
+                        return Ok(Err(timed_out("accept")));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Ok(Err(io_err("accept", &e))),
             }
         }
     }
@@ -493,6 +641,10 @@ impl<'a> Interp<'a> {
     fn accept(&mut self, o: &NetObj, span: Span) -> Step<'a, Value<'a>> {
         if let Obj::FakeListener(l) = &o.obj {
             return self.accept_fake(l, o, span);
+        }
+        #[cfg(unix)]
+        if let Obj::UnixListener(l) = &o.obj {
+            return self.accept_unix(l, o, span);
         }
         let Obj::Listener(l) = &o.obj else { return Ok(Err(closed())) };
         Ok(self.accept_tcp(l, o, span)?.map(stream))

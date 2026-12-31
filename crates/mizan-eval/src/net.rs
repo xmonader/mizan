@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 pub struct Policy {
     pub host: Option<String>,
     pub port: Option<u16>,
+    /// `under(dir)`: only Unix sockets below this directory, named relative to it.
+    pub root: Option<String>,
     /// Narrowed to two different hosts or ports: nothing is allowed.
     pub nothing: bool,
     /// `Net.fake()`: the in-memory network that this capability reaches instead of the real one.
@@ -31,8 +33,14 @@ pub struct Fake {
     clients: u16,
 }
 
-/// The local and the peer address of one end of a fake connection.
-pub type Addrs = (String, String);
+/// The addresses of one end of a fake connection or of a Unix socket, which the socket itself
+/// does not have. A Unix socket has port 0.
+#[derive(Clone, Default)]
+pub struct Addrs {
+    pub local: String,
+    pub peer: String,
+    pub port: u16,
+}
 
 impl std::fmt::Debug for Fake {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -45,6 +53,8 @@ impl std::fmt::Debug for Fake {
 const FAKE_BACKLOG: i64 = 128;
 
 pub struct FakeListener {
+    /// The path of a Unix socket.
+    pub unix: bool,
     pub host: String,
     pub port: u16,
     room: usize,
@@ -107,7 +117,7 @@ fn free_port(port: u16, next: &mut u16, taken: impl Fn(u16) -> bool) -> Option<u
 
 impl Fake {
     fn find(&self, port: u16, takes: impl Fn(&FakeListener) -> bool) -> Option<Arc<FakeListener>> {
-        self.listeners.iter().filter_map(Weak::upgrade).find(|l| l.port == port && takes(l))
+        self.listeners.iter().filter_map(Weak::upgrade).find(|l| !l.unix && l.port == port && takes(l))
     }
 
     /// `None` when another listener has the address.
@@ -117,11 +127,27 @@ impl Fake {
         let free = free_port(port, &mut next, |p| self.find(p, |l| wild(host) || serves(&l.host, host)).is_some());
         self.ports = next;
         let Some(port) = free else { return Ok(None) };
+        self.add(false, host, port, backlog.min(FAKE_BACKLOG) as usize).map(Some)
+    }
+
+    fn add(&mut self, unix: bool, host: &str, port: u16, room: usize) -> std::io::Result<Arc<FakeListener>> {
         let (raise, signal) = iowait::signal()?;
-        let room = backlog.min(FAKE_BACKLOG) as usize;
-        let l = Arc::new(FakeListener { host: host.to_string(), port, room, queue: Mutex::default(), raise, signal });
+        let l = Arc::new(FakeListener { unix, host: host.to_string(), port, room, queue: Mutex::default(), raise, signal });
         self.listeners.push(Arc::downgrade(&l));
-        Ok(Some(l))
+        Ok(l)
+    }
+
+    fn find_unix(&self, path: &str) -> Option<Arc<FakeListener>> {
+        self.listeners.iter().filter_map(Weak::upgrade).find(|l| l.unix && l.host == path)
+    }
+
+    /// A Unix socket of the fake network; `None` when another listener has the path.
+    pub fn listen_unix(&mut self, path: &str) -> std::io::Result<Option<Arc<FakeListener>>> {
+        self.listeners.retain(|l| l.strong_count() > 0);
+        if self.find_unix(path).is_some() {
+            return Ok(None);
+        }
+        self.add(true, path, 0, FAKE_BACKLOG as usize).map(Some)
     }
 
     fn find_udp(&self, port: u16, takes: impl Fn(&FakeUdp) -> bool) -> Option<Arc<FakeUdp>> {
@@ -156,21 +182,37 @@ impl Fake {
     /// full.
     pub fn connect(&mut self, host: &str, port: u16) -> std::io::Result<Option<(TcpStream, Addrs)>> {
         let Some(l) = self.find(port, |l| serves(&l.host, host)) else { return Ok(None) };
-        let mut q = l.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if q.len() >= l.room {
-            return Ok(None);
+        let from = 32768 + self.clients % 16000;
+        let (mine, theirs) = (seen(host, from), seen(host, port));
+        let client = l.queue(Addrs { local: theirs.clone(), peer: mine.clone(), port })?;
+        if client.is_some() {
+            self.clients = self.clients.wrapping_add(1);
         }
-        let (client, server) = stream_pair()?;
-        server.set_nonblocking(true)?;
-        let from = seen(host, 32768 + self.clients % 16000);
-        self.clients = self.clients.wrapping_add(1);
-        q.push_back((server, (seen(host, port), from.clone())));
-        l.raise.raise();
-        Ok(Some((client, (from, seen(host, port)))))
+        Ok(client.map(|c| (c, Addrs { local: mine, peer: theirs, port: from })))
+    }
+
+    pub fn connect_unix(&self, path: &str) -> std::io::Result<Option<(TcpStream, Addrs)>> {
+        let Some(l) = self.find_unix(path) else { return Ok(None) };
+        let client = l.queue(Addrs { local: path.to_string(), ..Addrs::default() })?;
+        Ok(client.map(|c| (c, Addrs { peer: path.to_string(), ..Addrs::default() })))
     }
 }
 
 impl FakeListener {
+    /// Queue a new connection, whose accepting end has the addresses `server`, and give the other
+    /// end; `None` when the queue is full.
+    fn queue(&self, server: Addrs) -> std::io::Result<Option<TcpStream>> {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= self.room {
+            return Ok(None);
+        }
+        let (client, end) = stream_pair()?;
+        end.set_nonblocking(true)?;
+        q.push_back((end, server));
+        self.raise.raise();
+        Ok(Some(client))
+    }
+
     pub fn take(&self) -> Option<(TcpStream, Addrs)> {
         let s = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
         if s.is_some() {
@@ -180,7 +222,25 @@ impl FakeListener {
     }
 
     pub fn addr(&self) -> String {
-        show_addr(&self.host, self.port)
+        match self.unix {
+            true => self.host.clone(),
+            false => show_addr(&self.host, self.port),
+        }
+    }
+}
+
+/// A listening Unix socket. Dropping it removes its file.
+pub struct UnixSock {
+    #[cfg(unix)]
+    pub listener: std::os::unix::net::UnixListener,
+    /// The path as the program gave it.
+    pub path: String,
+    pub file: std::path::PathBuf,
+}
+
+impl Drop for UnixSock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
     }
 }
 
@@ -236,12 +296,21 @@ impl Policy {
     }
 
     pub fn allows(&self, host: &str, port: u16) -> bool {
-        !self.nothing && self.host.as_ref().is_none_or(|h| h.eq_ignore_ascii_case(host)) && self.port.is_none_or(|p| p == port)
+        !self.nothing && self.root.is_none() && self.host.as_ref().is_none_or(|h| h.eq_ignore_ascii_case(host)) && self.port.is_none_or(|p| p == port)
+    }
+
+    /// Whether Unix sockets are reachable at all: a `Net` narrowed to a host or a port reaches
+    /// none, as one narrowed to a directory reaches no host.
+    pub fn allows_unix(&self) -> bool {
+        !self.nothing && self.host.is_none() && self.port.is_none()
     }
 
     pub fn describe(&self) -> String {
-        if self.nothing {
+        if self.nothing || self.root.is_some() && (self.host.is_some() || self.port.is_some()) {
             return "nothing".into();
+        }
+        if let Some(r) = &self.root {
+            return format!("sockets under {r}");
         }
         match (&self.host, self.port) {
             (None, None) => "any host".into(),
@@ -294,6 +363,7 @@ impl Drop for TlsConn {
 pub enum Obj {
     Cap(Policy),
     Listener(RefCell<Option<TcpListener>>),
+    UnixListener(RefCell<Option<UnixSock>>),
     FakeListener(RefCell<Option<Arc<FakeListener>>>),
     /// The stream and the bytes read but not yet consumed (`read_line` reads ahead).
     Stream(RefCell<Option<TcpStream>>, RefCell<Vec<u8>>),
@@ -326,7 +396,7 @@ impl NetObj {
     pub fn show(&self) -> String {
         match &self.obj {
             Obj::Cap(p) => format!("<Net: {}>", p.describe()),
-            Obj::Listener(_) | Obj::FakeListener(_) => format!("<tcp listener #{}>", self.id),
+            Obj::Listener(_) | Obj::UnixListener(_) | Obj::FakeListener(_) => format!("<tcp listener #{}>", self.id),
             Obj::Stream(..) => format!("<tcp stream #{}>", self.id),
             Obj::Udp(..) | Obj::FakeUdp(..) => format!("<udp socket #{}>", self.id),
             Obj::TlsListener(..) => format!("<tls listener #{}>", self.id),

@@ -544,9 +544,7 @@ static int mz_path_within(const char *p, size_t n, const MzS *root) {
         if (!mz_comp(p, n, &i, &a, &an) || an != bn || memcmp(a, b, an)) return 0;
     return 1;
 }
-static int mz_fs_target(V c, const MzS *p, MzS *out) {
-    if (c.t != T_OS) { *out = mz_s_of(p->p, p->n); return 1; }
-    MzOs *o = OSO(c);
+static int mz_confine(const MzS *root, int fake, const MzS *p, MzS *out) {
     MzSB rel; sb_init(&rel);
     for (size_t i = 0; i <= p->n;) {
         size_t a = i;
@@ -558,24 +556,24 @@ static int mz_fs_target(V c, const MzS *p, MzS *out) {
         if (rel.n) sb_ch(&rel, '/');
         sb_put(&rel, p->p + a, len);
     }
-    if (!o->store && p->n && p->p[0] == '/') { free(rel.p); return 0; }
+    if (!fake && p->n && p->p[0] == '/') { free(rel.p); return 0; }
     MzSB full; sb_init(&full);
-    sb_put(&full, o->root.p, o->root.n);
+    sb_put(&full, root->p, root->n);
     if (rel.n) {
-        if (o->root.n && !(o->store == NULL && o->root.p[o->root.n - 1] == '/')) sb_ch(&full, '/');
+        if (root->n && !(!fake && root->p[root->n - 1] == '/')) sb_ch(&full, '/');
         sb_put(&full, rel.p, rel.n);
     }
     free(rel.p);
     *out = mz_s_of(full.p, full.n);
     free(full.p);
-    if (o->store) return 1;
+    if (fake) return 1;
     /* The deepest existing ancestor, symlinks resolved, must stay under the root. */
     MzS probe = mz_s_of(out->p, out->n);
     int inside = 1;
     for (;;) {
         if (mz_lstat_ok(probe.p, probe.n)) {
             char *cp = realpath(probe.p, NULL);
-            inside = cp && mz_path_within(cp, strlen(cp), &o->root);
+            inside = cp && mz_path_within(cp, strlen(cp), root);
             free(cp);
             break;
         }
@@ -585,6 +583,126 @@ static int mz_fs_target(V c, const MzS *p, MzS *out) {
     if (!inside) { free(out->p); out->p = NULL; }
     return inside;
 }
+
+static int mz_fs_target(V c, const MzS *p, MzS *out) {
+    if (c.t != T_OS) { *out = mz_s_of(p->p, p->n); return 1; }
+    MzOs *o = OSO(c);
+    return mz_confine(&o->root, o->store != NULL, p, out);
+}
+
+#ifdef MZ_NET
+/* ----- Unix domain sockets (net.c), confined like the paths of `Fs` ----- */
+/* What `path` names for the `Net` `p`: the key in a fake network, else the file. 0 when `p` does
+ * not reach it. */
+static int mz_unix_target(MzNet *p, const MzS *path, MzS *out) {
+    if (p->pnothing || p->phost || p->pport >= 0) return 0;
+    if (p->fake) {
+        /* as on a fake file system: a leading `/` means the root */
+        MzSB key; sb_init(&key);
+        if (p->root) sb_puts(&key, p->root);
+        const char *c; size_t cn, i = 0;
+        while (mz_comp(path->p, path->n, &i, &c, &cn)) {
+            if (cn == 2 && c[0] == '.' && c[1] == '.') { free(key.p); return 0; }
+            if (key.n) sb_ch(&key, '/');
+            sb_put(&key, c, cn);
+        }
+        *out = mz_s_of(key.p, key.n);
+        free(key.p);
+        return 1;
+    }
+    if (!p->root) { *out = mz_s_of(path->p, path->n); return 1; }
+    MzS root = mz_s_of(p->root, strlen(p->root));
+    int in = mz_confine(&root, 0, path, out);
+    free(root.p);
+    return in;
+}
+BI(net_under) {
+    UNUSED;
+    MzNet *p = NET(r);
+    MzS path = mz_s_val(a0), t = {NULL, 0};
+    if (!mz_unix_target(p, &path, &t)) {
+        MzSB b; sb_init(&b);
+        sb_puts(&b, "`under("); sb_put(&b, path.p, path.n); sb_puts(&b, ")` escapes the root");
+        free(path.p);
+        mz_panic(site, sb_cstr(&b));
+    }
+    free(path.p);
+    MzNet *n = mz_net_new(NK_CAP, -1);
+    n->fake = p->fake;
+    char *real = p->fake ? NULL : realpath(t.p, NULL);
+    if (real) n->root = mz_dupstr(real);
+    else if (!p->fake && t.p[0] != '/') {
+        char cwd[4096];
+        n->root = getcwd(cwd, sizeof cwd) ? mz_fmt("%s/%s", cwd, t.p) : mz_dupstr(t.p);
+    } else n->root = mz_dupstr(t.p);
+    free(real);
+    free(t.p);
+    return mz_obj(T_NET, n);
+}
+/* The checks of `connect_unix` and `listen_unix`: 1 with `*target` to use, else 0 with the
+ * Result.Err in `*out`. */
+static int mz_unix_check(MzNet *p, V a0, MzS *target, V *out) {
+    MzS path = mz_s_val(a0);
+    int ok = 0;
+    if (!path.n || mz_has_nul(path.p, path.n)) *out = mz_net_errs(NE_BADADDR, path.p);
+    else if (!mz_unix_target(p, &path, target)) *out = mz_net_denied(path.p, p);
+    else ok = 1;
+    free(path.p);
+    return ok;
+}
+BI(net_connect_unix) {
+    UNUSED;
+    MzNet *p = NET(r);
+    MzS target = {NULL, 0};
+    V e;
+    if (!mz_unix_check(p, a0, &target, &e)) return e;
+    const char *a = STR(a0)->s;
+    int fd = -1;
+    if (p->fake) {
+        mz_lock();
+        MzFakeL *l = mz_fake_find(p->fake, target.p, 0, 0, MZ_FAKE_UNIX);
+        if (l) fd = mz_fake_queue(l, mz_dupstr(target.p), mz_dupstr(""));
+        mz_unlock();
+        if (fd < 0) e = mz_net_errs(NE_REFUSED, a);
+    } else {
+        fd = mz_connect_thread(target.p, 1, 30000, site, &e, NULL);
+    }
+    free(target.p);
+    if (fd < 0) return e;
+    V v = mz_ok(mz_net_stream(fd));
+    char *addrs[2] = {mz_dupstr(""), mz_dupstr(a)};
+    mz_net_addrs(v, addrs, 1);
+    return v;
+}
+BI(net_listen_unix) {
+    UNUSED;
+    MzNet *p = NET(r);
+    MzS target = {NULL, 0};
+    V e;
+    if (!mz_unix_check(p, a0, &target, &e)) return e;
+    const char *a = STR(a0)->s;
+    if (p->fake) {
+        V v = mz_fake_listen(p, a, target.p, 0, 128, MZ_FAKE_UNIX);
+        free(target.p);
+        return v;
+    }
+    struct sockaddr_un sa;
+    int fd = -1, eno = 0;
+    char *custom = NULL;
+    if (!mz_unix_addr(target.p, &sa)) custom = "path must be shorter than SUN_LEN";
+    else if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) eno = errno;
+    else if (bind(fd, (struct sockaddr *)&sa, sizeof sa) || listen(fd, MZ_BACKLOG)) { eno = errno; close(fd); fd = -1; }
+    if (fd < 0) { free(target.p); return mz_net_io_err(a, eno, custom); }
+    mz_fd_setup(fd, 0);
+    MzNet *n = mz_net_new(NK_LISTEN, fd);
+    n->unix_sock = 1;
+    n->faddr[0] = mz_dupstr(a);
+    char cwd[4096];
+    n->file = target.p[0] != '/' && getcwd(cwd, sizeof cwd) ? mz_fmt("%s/%s", cwd, target.p) : mz_dupstr(target.p);
+    free(target.p);
+    return mz_ok(mz_obj(T_NET, n));
+}
+#endif
 
 /* ----- the real file system ----- */
 static int mz_open(const char *p, int flags) {

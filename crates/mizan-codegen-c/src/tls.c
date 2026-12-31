@@ -207,7 +207,7 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
         return mz_tls_net(err);
     }
     V v = mz_tls_client(client, fd, sn ? STR(*sn)->s : host, sn ? (size_t)STR(*sn)->len : strlen(host), end, site);
-    mz_net_addrs(v, addrs);
+    mz_net_addrs(v, addrs, 0);
     free(host);
     return v;
 }
@@ -229,6 +229,7 @@ static void mz_tls_keep_limits(V v, const MzNet *c) {
     if (c->faddr[0]) {
         NET(mz_vf(v, 0))->faddr[0] = mz_dupstr(c->faddr[0]);
         NET(mz_vf(v, 0))->faddr[1] = mz_dupstr(c->faddr[1]);
+        NET(mz_vf(v, 0))->unix_sock = c->unix_sock;
     }
     NET(mz_vf(v, 0))->timeout_ms = c->timeout_ms;
     NET(mz_vf(v, 0))->until_ns = c->until_ns;
