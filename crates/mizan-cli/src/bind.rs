@@ -6,7 +6,7 @@ use mizan_lsp::json::Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const USAGE: &str = "usage: mizan bind <header.h> [--lib name] [--only pattern]... [-o file]";
@@ -35,6 +35,7 @@ pub fn main(args: &[String]) -> u8 {
             if let Some(w) = warning {
                 eprintln!("warning: {w}");
             }
+            trust_note(out.as_deref());
             match out {
             Some(path) => match std::fs::write(&path, text) {
                 Ok(()) => 0,
@@ -57,6 +58,20 @@ pub fn main(args: &[String]) -> u8 {
 struct Draft {
     text: String,
     warning: Option<String>,
+}
+
+/// Say what the draft needs from its package, when the package that it goes into (that of the
+/// output file, else of the current directory) does not have it.
+fn trust_note(out: Option<&str>) {
+    let from = out.map(|o| Path::new(o).to_path_buf()).unwrap_or_else(|| PathBuf::from("x"));
+    let Ok(from) = std::path::absolute(from) else { return };
+    let manifest = from.ancestors().skip(1).map(|d| d.join("mizan.toml")).find(|p| p.is_file());
+    let trusted = |p: &PathBuf| std::fs::read_to_string(p).is_ok_and(|t| t.lines().any(|l| l.split('#').next().is_some_and(|l| l.split_whitespace().collect::<String>() == "trusted=true")));
+    match manifest {
+        Some(p) if trusted(&p) => {}
+        Some(p) => eprintln!("note: the draft is a `@trusted` module: add `trusted = true` under `[package]` in `{}`", p.display()),
+        None => eprintln!("note: the draft is a `@trusted` module: it needs a package (`mizan new`) with `trusted = true` under `[package]` in its mizan.toml"),
+    }
 }
 
 /// The headers that the named one includes: which include which, and which of them are taken
@@ -133,6 +148,34 @@ impl Includes {
         }
         out
     }
+}
+
+/// A function in the draft that a safe wrapper is easy to write for, as that wrapper.
+fn wrapper(functions: &str) -> Option<String> {
+    let safe = |t: &str| match t {
+        "CInt" | "CUInt" | "CLong" | "CSize" | "CChar" => Some("Int"),
+        "CFloat" | "CDouble" => Some("Float64"),
+        "CStr" => Some("String"),
+        "Int8" | "Int16" | "Int32" | "Int64" => Some("Int64").filter(|_| t == "Int64"),
+        _ => None,
+    };
+    functions.lines().find_map(|l| {
+        let (name, rest) = l.strip_prefix("  fn ")?.split_once('(').filter(|(n, _)| !n.starts_with('_'))?;
+        let (params, ret) = rest.split_once(')')?;
+        let ret = match ret.strip_prefix(" -> ") {
+            Some("CStr") => return None,
+            Some(t) => safe(t)?,
+            None if ret.is_empty() => "Unit",
+            None => return None,
+        };
+        let (mut takes, mut gives) = (vec!["ffi: Foreign".to_string()], Vec::new());
+        for p in params.split(", ").filter(|p| !p.is_empty()) {
+            let (n, t) = p.split_once(": ")?;
+            takes.push(format!("{n}: {}", safe(t)?));
+            gives.push(if gives.is_empty() { n.to_string() } else { format!("{n}: {n}") });
+        }
+        Some(format!("pub fn call_{name}({}) -> {ret} = {name}({})", takes.join(", "), gives.join(", ")))
+    })
 }
 
 fn clang() -> String {
@@ -899,6 +942,11 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<Draft, Strin
         text.push_str(s);
     }
     text.push_str("}\n");
+    let example = wrapper(&b.functions).unwrap_or_else(|| "pub fn open(ffi: Foreign, name: String) -> Int = some_function(name)".into());
+    let _ = write!(
+        text,
+        "\n// The functions above are private to this module, as all of a `foreign` block are. A `pub`\n// function makes one usable outside: it takes `Foreign` and has no C types in its signature.\n//\n//   {example}\n"
+    );
     let warning = (!b.functions.lines().any(|l| l.starts_with("  fn "))).then(|| {
         let others = if left_out.is_empty() { String::new() } else { format!("; headers that it includes declare some, such as `{}`", left_out[0].0) };
         format!("the draft of `{header}` has no functions{others}")

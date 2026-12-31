@@ -300,7 +300,9 @@ with the constants, structs, callbacks and functions, with a comment at whatever
 translate (unions, bit-fields, arrays of pointers, macros that are not integers) and wherever it
 guessed. It takes what the named header declares, what is in the `bits/` headers and, outside
 folders such as `/usr/include`, in the headers of the same folder that it includes; a comment
-names the other headers it left functions of, and a draft without any function is warned about. `--only` takes part of a name or a pattern with `*`; the structs that the chosen
+names the other headers it left functions of, and a draft without any function is warned about.
+The end of the draft shows a `pub` wrapper: the functions of a `foreign` block are private, and
+the package needs `trusted = true`. `--only` takes part of a name or a pattern with `*`; the structs that the chosen
 declarations need come along. The result checks and is formatted. It is a **draft**: a header
 does not say which pointer is an array, which one C writes, what C keeps, or who frees. Read
 every line against the library's documentation.

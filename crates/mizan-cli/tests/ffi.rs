@@ -324,16 +324,23 @@ fn bind_follows_the_headers_of_one_library() {
     }
     let (c, draft, err) = mizan(&["bind", ffi("bindinc/top.h").to_str().unwrap()]);
     assert_eq!(c, 0, "{err}");
-    for part in ["fn inner(x: CInt) -> CInt", "fn more(x: CDouble, times: CInt) -> CDouble", "fn twice(t: Ptr[twice_]) -> CInt", "struct twice_ = \"struct twice\" {", "stdlib.h ("] {
+    for part in ["fn inner(x: CInt) -> CInt", "fn more(x: CDouble, times: CInt) -> CDouble", "fn twice(t: Ptr[twice_]) -> CInt", "struct twice_ = \"struct twice\" {", "stdlib.h (", "//   pub fn call_inner(ffi: Foreign, x: Int) -> Int = inner(x)"] {
         assert!(draft.contains(part), "no `{part}` in:\n{draft}");
     }
     assert!(!draft.contains("fn __hidden") && !draft.contains("fn atoi"), "{draft}");
-    assert!(!err.contains("warning"), "{err}");
+    assert!(err.contains("trusted = true") && !err.contains("warning"), "{err}");
+    // The wrapper that the draft shows is one that works.
     let d = tmp("bindinc");
-    // A draft without functions is named.
-    let (c, _, err) = mizan(&["bind", ffi("bindinc/none.h").to_str().unwrap(), "-o", d.join("none.mz").to_str().unwrap()]);
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(d.join("mizan.toml"), "[package]\nname = \"bound\"\nversion = \"0.1.0\"\ntrusted = true\n\n[capabilities]\nuses = [\"Foreign\"]\n").unwrap();
+    let program = draft.replace("module top\n", "module main\n").replace("//   pub fn", "pub fn") + "\nfn main(sys: System) {\n  sys.out.print_line(\"ok\")\n}\n";
+    std::fs::write(d.join("src/main.mz"), program).unwrap();
+    let (c, _, err) = mizan(&["check", d.to_str().unwrap()]);
     assert_eq!(c, 0, "{err}");
-    assert!(err.contains("has no functions"), "{err}");
+    // In a package that is trusted there is nothing to add; a draft without functions is named.
+    let (c, _, err) = mizan(&["bind", ffi("bindinc/none.h").to_str().unwrap(), "-o", d.join("src/none.mz").to_str().unwrap()]);
+    assert_eq!(c, 0, "{err}");
+    assert!(err.contains("has no functions") && !err.contains("trusted"), "{err}");
 }
 
 /// `mizan bind` drafts a block that checks, is formatted, and (the header being checked by the
