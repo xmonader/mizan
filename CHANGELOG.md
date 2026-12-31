@@ -40,6 +40,12 @@ the README.
 - `fs.real_path(path)` gives the resolved absolute path of a file.
 - `mizan fmt` formats `@trusted` modules, `foreign` blocks and `@export`; `mizan build --lib` prints
   link arguments that work.
+- Traits can have type parameters (`trait Convert[T]`), so that a type can implement a trait once for
+  each argument, with bounds (`T: Convert[U]`), `dyn Convert[Int]`, contracts and laws; `dyn` also takes
+  traits with associated types (`dyn Source[Item = Int]`) ([docs/traits.md](docs/traits.md)). `From` is
+  now an ordinary trait, also for generic impls. **Breaking:** an impl gives the parameters of a method
+  the names that the trait gives them, unless there is only one (`M0701`): a call that named an argument
+  got the wrong one before. An impl for `List[Int]` no longer applies to a `List[String]`.
 - A method may be named like a keyword (`fn or(self, other: Self)`). `mizan fmt` keeps comments inside
   method chains and import lists in their places. The prover accepts a call that changes two fields of
   one list or map element, and checks its invariant when both are written.

@@ -87,10 +87,30 @@ pub enum ItemKind {
 #[derive(Debug, Clone)]
 pub struct Generic {
     pub name: String,
-    pub bounds: Vec<(String, Span)>,
-    /// Associated-type equalities in bounds: `T: Iter[Item = Int]` gives `("Iter", "Item", Int)`.
-    pub assoc_eq: Vec<(String, String, TypeExpr)>,
+    pub bounds: Vec<TraitRef>,
     pub span: Span,
+}
+
+/// A trait as a bound or after `dyn`: `Show`, `Convert[Int]`, `Iter[Item = Int]`.
+#[derive(Debug, Clone)]
+pub struct TraitRef {
+    pub name: String,
+    /// The span of the name.
+    pub span: Span,
+    /// The trait's type arguments.
+    pub args: Vec<TypeExpr>,
+    /// What its associated types are.
+    pub assoc: Vec<(String, TypeExpr)>,
+}
+
+impl TraitRef {
+    pub fn types(&self) -> impl Iterator<Item = &TypeExpr> {
+        self.args.iter().chain(self.assoc.iter().map(|a| &a.1))
+    }
+
+    pub fn types_mut(&mut self) -> impl Iterator<Item = &mut TypeExpr> {
+        self.args.iter_mut().chain(self.assoc.iter_mut().map(|a| &mut a.1))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -345,6 +365,8 @@ pub struct Law {
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub name: String,
+    /// `trait Convert[T]`.
+    pub generics: Vec<Generic>,
     /// Associated types declared with `type Item`.
     pub assoc: Vec<(String, Span)>,
     pub methods: Vec<FnDecl>,
@@ -405,7 +427,7 @@ pub enum TypeKind {
     Tuple(Vec<TypeExpr>),
     Fn(Vec<TypeExpr>, Box<TypeExpr>),
     /// `dyn Trait`: an owned value of any type that implements the trait (docs/dyn.md).
-    Dyn(String),
+    Dyn(TraitRef),
     /// A macro use `name!(...)` in type position (a macro returning `Type`), replaced by its
     /// expansion before checking.
     Macro(Box<MacroUse>),
@@ -829,9 +851,7 @@ fn fn_types_mut(f: &mut FnDecl, g: &mut dyn FnMut(&mut TypeExpr)) {
 
 fn generics_types_mut(gs: &mut [Generic], g: &mut dyn FnMut(&mut TypeExpr)) {
     for gen in gs {
-        for (_, _, t) in &mut gen.assoc_eq {
-            g(t);
-        }
+        gen.bounds.iter_mut().flat_map(TraitRef::types_mut).for_each(&mut *g);
     }
 }
 
@@ -854,7 +874,10 @@ pub fn item_types_mut(it: &mut Item, g: &mut dyn FnMut(&mut TypeExpr)) {
                 AliasKind::Plain(t) | AliasKind::Distinct(t) | AliasKind::Refined { base: t, .. } => g(t),
             }
         }
-        ItemKind::Trait(t) => t.methods.iter_mut().for_each(|m| fn_types_mut(m, g)),
+        ItemKind::Trait(t) => {
+            generics_types_mut(&mut t.generics, g);
+            t.methods.iter_mut().for_each(|m| fn_types_mut(m, g));
+        }
         ItemKind::Impl(im) => {
             generics_types_mut(&mut im.generics, g);
             im.trait_args.iter_mut().for_each(&mut *g);
@@ -875,7 +898,7 @@ fn type_has_macro(t: &TypeExpr) -> bool {
         TypeKind::Macro(_) => true,
         TypeKind::Named(_, a) | TypeKind::Tuple(a) => a.iter().any(type_has_macro),
         TypeKind::Fn(ps, r) => ps.iter().any(type_has_macro) || type_has_macro(r),
-        TypeKind::Dyn(_) => false,
+        TypeKind::Dyn(tr) => tr.types().any(type_has_macro),
     }
 }
 

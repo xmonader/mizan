@@ -60,6 +60,7 @@ struct TypeDecl<'a> {
 
 struct Ax<'a> {
     ann: &'a crate::Annotations,
+    traits: &'a crate::Traits,
     resources: HashSet<&'a str>,
     types: HashMap<&'a str, TypeDecl<'a>>,
     aliases: HashMap<&'a str, (Vec<String>, &'a TypeExpr)>,
@@ -103,6 +104,7 @@ pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Dia
     }
     let mut ax = Ax {
         ann: &out.ann,
+        traits: &out.traits,
         resources: HashSet::new(),
         types: HashMap::new(),
         aliases: HashMap::new(),
@@ -143,7 +145,7 @@ pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Dia
                 }
                 ItemKind::Impl(im) => {
                     if let TypeKind::Named(tn, _) = &im.target.kind {
-                        let tr = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        let tr = crate::impl_trait_key(im);
                         for f in &im.methods {
                             ax.methods.insert((tn.clone(), tr.clone(), f.name.clone()), (f, &im.target));
                         }
@@ -357,9 +359,17 @@ impl<'a> Ax<'a> {
         r
     }
 
-    fn method_decl(&self, self_ty: &Ty, trait_name: &Option<String>, name: &str) -> Option<(&'a FnDecl, Option<&'a TypeExpr>)> {
+    /// The types given for a trait's parameters are values that generic code copies.
+    fn trait_types(&mut self, args: &[Ty], span: Span) {
+        if let Some(t) = args.iter().find(|t| self.affine(t)).cloned() {
+            self.err("M0486", span, format!("the type argument of a trait cannot be the resource type `{t}`"));
+        }
+    }
+
+    fn method_decl(&self, self_ty: &Ty, trait_name: &Option<String>, trait_args: &[Ty], name: &str) -> Option<(&'a FnDecl, Option<&'a TypeExpr>)> {
         let Ty::Named(tn, _) = self_ty else { return None };
-        let k = (tn.clone(), trait_name.clone().unwrap_or_default(), name.to_string());
+        let tr = trait_name.as_ref().map(|t| self.traits.key(t, trait_args, self_ty)).unwrap_or_default();
+        let k = (tn.clone(), tr, name.to_string());
         self.methods.get(&k).map(|(f, t)| (*f, Some(*t)))
     }
 
@@ -377,6 +387,12 @@ impl<'a> Ax<'a> {
         match &it.kind {
             ItemKind::Fn(f) => self.func(f, None),
             ItemKind::Impl(im) => {
+                let env = im.generics.iter().map(|g| (g.name.as_str(), false)).collect();
+                for t in im.trait_args.iter().chain(im.assoc.iter().map(|a| &a.1)) {
+                    if self.te_affine(t, &env) {
+                        self.err("M0486", t.span, format!("`{}` is a resource type, which cannot stand for a trait's type parameter or associated type: generic code copies such values", crate::type_expr_text(t)));
+                    }
+                }
                 for f in &im.methods {
                     self.func(f, Some(&im.target));
                 }
@@ -851,9 +867,10 @@ impl<'a> Ax<'a> {
                 self.check_targs(d, &name, &targs, e.span);
                 self.args(None, args, false);
             }
-            Some(Res::Method { self_ty, trait_name, name, targs }) => {
+            Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
-                let d = self.method_decl(self_ty, trait_name, &name);
+                let d = self.method_decl(self_ty, trait_name, trait_args, &name);
+                self.trait_types(trait_args, e.span);
                 self.check_targs(d, &name, &targs, e.span);
                 self.args(None, args, false);
             }
@@ -893,9 +910,10 @@ impl<'a> Ax<'a> {
     fn method_on(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg]) {
         self.result(e, args);
         match self.ann.res.get(&e.id) {
-            Some(Res::Method { self_ty, trait_name, name, targs }) => {
+            Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
-                let d = self.method_decl(self_ty, trait_name, &name);
+                let d = self.method_decl(self_ty, trait_name, trait_args, &name);
+                self.trait_types(trait_args, e.span);
                 self.check_targs(d, &name, &targs, e.span);
                 let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.lookup(n).is_none());
                 if is_static {

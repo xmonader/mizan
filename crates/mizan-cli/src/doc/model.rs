@@ -406,18 +406,20 @@ impl Builder<'_> {
             }
             ItemKind::Trait(t) => {
                 let mut d = Decl::new(Kind::Trait, &name, name.clone(), String::new());
-                d.code = header(&[]);
+                let g = names(&t.generics);
+                let gs: Vec<&str> = g.iter().map(String::as_str).collect();
+                d.code = header(&g);
                 for (a, _) in &t.assoc {
                     d.members.push(Member { name: a.clone(), anchor: format!("{name}.{a}"), code: vec![Part { text: format!("type {a}"), link: None }], doc: String::new() });
                 }
                 for m in &t.methods {
-                    let mut md = self.function(Kind::Method, m, m.span.start as usize, format!("{name}.{}", m.name), None, &[]);
+                    let mut md = self.function(Kind::Method, m, m.span.start as usize, format!("{name}.{}", m.name), None, &gs);
                     md.counts = item.is_pub;
                     d.methods.push(md);
                 }
                 for l in &t.laws {
                     let start = l.span.start as usize;
-                    d.members.push(Member { name: l.name.clone(), anchor: format!("{name}.law.{}", l.name), code: self.link(self.snippet(l.span), &[]), doc: self.comments.above(start) });
+                    d.members.push(Member { name: l.name.clone(), anchor: format!("{name}.law.{}", l.name), code: self.link(self.snippet(l.span), &gs), doc: self.comments.above(start) });
                 }
                 d
             }
@@ -440,6 +442,17 @@ impl Builder<'_> {
         Some(d)
     }
 
+    /// The trait of an `impl` block with its type arguments: as text, and as a part of an anchor.
+    fn trait_of(&self, im: &ImplDecl) -> Option<(String, String)> {
+        let (name, _) = im.trait_name.as_ref()?;
+        let args: Vec<&str> = im.trait_args.iter().map(|a| self.snippet(a.span)).collect();
+        if args.is_empty() {
+            return Some((name.clone(), name.clone()));
+        }
+        let anchor: Vec<String> = args.iter().map(|a| a.replace(|c: char| !c.is_alphanumeric(), "-")).collect();
+        Some((format!("{name}[{}]", args.join(", ")), format!("{name}-{}", anchor.join("-"))))
+    }
+
     /// The documented methods of an `impl` block.
     fn methods(&self, im: &ImplDecl, ty: &str) -> Vec<Decl> {
         let outer: Vec<&str> = im.generics.iter().map(|g| g.name.as_str()).collect();
@@ -451,8 +464,8 @@ impl Builder<'_> {
             // `Internal:` leaves a helper off the pages.
             .filter(|f| public(f) && (self.private || !self.comments.above(f.span.start as usize).starts_with("Internal:")))
             .map(|f| {
-                let anchor = match &im.trait_name {
-                    Some((t, _)) => format!("{ty}.{t}.{}", f.name),
+                let anchor = match self.trait_of(im) {
+                    Some((_, t)) => format!("{ty}.{t}.{}", f.name),
                     None => format!("{ty}.{}", f.name),
                 };
                 let mut d = self.function(Kind::Method, f, f.span.start as usize, anchor, Some(&im.target), &outer);
@@ -566,10 +579,10 @@ pub fn build(mut sources: Vec<Source>, private: bool) -> Docs {
             let methods = b.methods(im, &ty);
             let text = &s.text[(item.span.start as usize).min(s.text.len())..];
             let header = b.link(&text[..signature_end(text)], &im.generics.iter().map(|g| g.name.as_str()).collect::<Vec<_>>());
-            if let Some((tr, _)) = &im.trait_name {
+            if let (Some((name, _)), Some((tr, id))) = (&im.trait_name, b.trait_of(im)) {
                 let title = format!("impl {tr} for {ty}");
-                let anchor = format!("impl.{tr}.{ty}");
-                for n in [tr.as_str(), ty.as_str()] {
+                let anchor = format!("impl.{id}.{ty}");
+                for n in [name.as_str(), ty.as_str()] {
                     if let Some(t) = scope.get(n) {
                         implemented.entry(t.clone()).or_default().insert((title.clone(), s.name.clone(), anchor.clone()));
                     }

@@ -127,7 +127,7 @@ fn run_by_drops(mods: &[Module], info: &CheckOutput, p: &Prog) -> Option<HashSet
     while let Some(e) = todo.pop() {
         visit(e, &mut |x| match info.ann.res.get(&x.id) {
             Some(Res::Closure) => known = false,
-            Some(r @ (Res::Fn { .. } | Res::Method { .. })) => match Prog::callee_key(r).and_then(|k| p.fns.get(&k)) {
+            Some(r @ (Res::Fn { .. } | Res::Method { .. })) => match p.callee_key(r).and_then(|k| p.fns.get(&k)) {
                 Some(f) => {
                     if seen.insert(f.key.clone()) {
                         let d = f.decl;
@@ -254,12 +254,12 @@ pub fn plan(mods: &[Module], info: &CheckOutput, sm: &SourceMap, cache_dir: Path
         match (&e.kind, info.ann.res.get(&e.id)) {
             (ExprKind::Call { .. } | ExprKind::MethodCall { .. }, Some(Res::Record(r))) => constructs.entry(r.clone()).or_default().push(e.id),
             (ExprKind::Call { .. } | ExprKind::MethodCall { .. }, Some(r)) => {
-                if let Some(k) = Prog::callee_key(r) {
+                if let Some(k) = p.callee_key(r) {
                     calls.entry(k).or_default().push(e.id);
                 }
             }
             (ExprKind::Ident(_), Some(r @ Res::Fn { .. })) if !callee_pos.contains(&e.id) => {
-                if let Some(k) = Prog::callee_key(r) {
+                if let Some(k) = p.callee_key(r) {
                     value_uses.insert(k);
                 }
             }

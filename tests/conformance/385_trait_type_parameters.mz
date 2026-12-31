@@ -1,0 +1,97 @@
+// A trait with a type parameter: several impls for one type, told apart by the argument.
+// expect-output: Celsius(degrees: 100.0) Kelvin(degrees: 373.15)
+// expect-output: 100.0 7.0
+// expect-output: [Celsius(degrees: 100.0)]
+// expect-output: [Celsius(degrees: 0.0), Celsius(degrees: 100.0)]
+// expect-output: (Kelvin(degrees: 373.15), Celsius(degrees: 100.0))
+// expect-output: [100.0, 5.0, 100.0]
+// expect-output: [Celsius(degrees: 100.0), Celsius(degrees: 100.0)]
+// expect-output: [3] box of <3> Celsius(degrees: 100.0)
+trait Convert[T] {
+  fn convert(self) -> T
+
+  fn twice(self) -> List[T] = {
+    let one: T = self.convert()
+    [one, self.convert()]
+  }
+}
+
+record Celsius {
+  degrees: Float64
+}
+
+record Fahrenheit {
+  degrees: Float64
+}
+
+record Kelvin {
+  degrees: Float64
+}
+
+record Box[T] {
+  value: T
+}
+
+impl Convert[Celsius] for Fahrenheit {
+  fn convert(self) -> Celsius = Celsius(degrees: (self.degrees - 32.0) / 1.8)
+}
+
+impl Convert[Kelvin] for Fahrenheit {
+  fn convert(self) -> Kelvin = Kelvin(degrees: (self.degrees - 32.0) / 1.8 + 273.15)
+}
+
+impl Convert[Celsius] for Kelvin {
+  fn convert(self) -> Celsius = Celsius(degrees: self.degrees - 273.15)
+}
+
+// The type is foreign, the argument is ours.
+impl Convert[Celsius] for Int {
+  fn convert(self) -> Celsius = Celsius(degrees: self.to_float())
+}
+
+impl[T] Convert[List[T]] for Box[T] {
+  fn convert(self) -> List[T] = [self.value]
+}
+
+impl[T: Show] Convert[String] for Box[T] {
+  fn convert(self) -> String = "box of ${self.value.show()}"
+}
+
+trait Show {
+  fn show(self) -> String
+}
+
+impl Show for Int {
+  fn show(self) -> String = "<${self}>"
+}
+
+fn to_celsius[T: Convert[Celsius]](x: T) -> Float64 = x.convert().degrees
+
+fn all[T: Convert[U], U](xs: List[T]) -> List[U] = xs.map(fn(x) => x.convert())
+
+fn both[T: Convert[A] + Convert[B], A, B](x: T) -> (A, B) = {
+  let a: A = x.convert()
+  let b: B = x.convert()
+  (a, b)
+}
+
+fn warm(xs: List[dyn Convert[Celsius]]) -> List[Float64] = xs.map(fn(x) => x.convert().degrees)
+
+fn main(sys: System) -> Unit {
+  let f = Fahrenheit(degrees: 212.0)
+  let c: Celsius = f.convert()
+  let k: Kelvin = f.convert()
+  sys.out.print_line("${c} ${k}")
+  sys.out.print_line("${to_celsius(f)} ${to_celsius(7)}")
+  sys.out.print_line("${all[Kelvin, Celsius]([k])}")
+  let cs: List[Celsius] = all([Fahrenheit(degrees: 32.0), Fahrenheit(degrees: 212.0)])
+  sys.out.print_line("${cs}")
+  let pair: (Kelvin, Celsius) = both(f)
+  sys.out.print_line("${pair}")
+  sys.out.print_line("${warm([f, 5 as dyn Convert[Celsius], k])}")
+  let many: List[Celsius] = f.twice()
+  sys.out.print_line("${many}")
+  let l: List[Int] = Box(value: 3).convert()
+  let s: String = Box(value: 3).convert()
+  sys.out.print_line("${l} ${s} ${k.convert()}")
+}

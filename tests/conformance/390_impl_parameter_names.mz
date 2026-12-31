@@ -1,0 +1,19 @@
+// Calls name arguments without knowing which impl they reach, so an impl keeps the trait's names.
+// expect-error: M0701
+trait Sc {
+  fn scale(self, by: Int, times: Int) -> Int
+}
+
+record A {
+  n: Int
+}
+
+impl Sc for A {
+  fn scale(self, times: Int, by: Int) -> Int = self.n * times - by
+}
+
+fn f[T: Sc](x: T) -> Int = x.scale(2, times: 5)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${f(A(n: 1))} ${A(n: 1).scale(2, by: 5)}")
+}

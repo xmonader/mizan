@@ -817,35 +817,47 @@ impl Parser {
         while !self.at(&Tok::RBracket) {
             let (name, span) = self.ident()?;
             let mut bounds = Vec::new();
-            let mut assoc_eq = Vec::new();
             if self.eat(&Tok::Colon) {
                 loop {
-                    let b = self.ident()?;
-                    if self.eat(&Tok::LBracket) {
-                        while !self.at(&Tok::RBracket) {
-                            let (an, _) = self.ident()?;
-                            self.expect(&Tok::Eq)?;
-                            let t = self.ty()?;
-                            assoc_eq.push((b.0.clone(), an, t));
-                            if !self.eat(&Tok::Comma) {
-                                break;
-                            }
-                        }
-                        self.expect(&Tok::RBracket)?;
-                    }
-                    bounds.push(b);
+                    bounds.push(self.trait_ref()?);
                     if !self.eat(&Tok::Plus) {
                         break;
                     }
                 }
             }
-            gs.push(Generic { name, bounds, assoc_eq, span });
+            gs.push(Generic { name, bounds, span });
             if !self.eat(&Tok::Comma) {
                 break;
             }
         }
         self.expect(&Tok::RBracket)?;
         Ok(gs)
+    }
+
+    /// `Show`, `Convert[Int]`, `Iter[Item = Int]`: a trait's type arguments, then what its
+    /// associated types are.
+    fn trait_ref(&mut self) -> P<TraitRef> {
+        let (name, span) = self.ident()?;
+        let mut tr = TraitRef { name, span, args: Vec::new(), assoc: Vec::new() };
+        if !self.eat(&Tok::LBracket) {
+            return Ok(tr);
+        }
+        while !self.at(&Tok::RBracket) {
+            if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Eq {
+                let (name, _) = self.ident()?;
+                self.bump();
+                tr.assoc.push((name, self.ty()?));
+            } else if tr.assoc.is_empty() {
+                tr.args.push(self.ty()?);
+            } else {
+                return self.error(format!("the type arguments of `{}` stand before its associated types: `{}[Argument, Name = Type]`", tr.name, tr.name));
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tok::RBracket)?;
+        Ok(tr)
     }
 
     /// M0132 for a default value where there can be none.
@@ -1133,6 +1145,7 @@ impl Parser {
     fn trait_decl(&mut self) -> P<TraitDecl> {
         let start = self.expect(&Tok::Trait)?;
         let (name, _) = self.ident()?;
+        let generics = self.generics()?;
         self.expect(&Tok::LBrace)?;
         let mut methods = Vec::new();
         let mut laws = Vec::new();
@@ -1158,7 +1171,7 @@ impl Parser {
                 return self.error(format!("expected `fn` or `law` in trait, found {found}"));
             }
         }
-        Ok(TraitDecl { name, assoc, methods, laws, span: start.to(self.prev_span()) })
+        Ok(TraitDecl { name, generics, assoc, methods, laws, span: start.to(self.prev_span()) })
     }
 
     fn impl_decl(&mut self) -> P<ImplDecl> {
@@ -1320,10 +1333,7 @@ impl Parser {
             }
             Tok::Ident(name) if name == "dyn" && matches!(self.peek_at(1), Tok::Ident(t) if t.starts_with(|c: char| c.is_ascii_uppercase())) => {
                 self.bump();
-                let (tr, _) = self.ident()?;
-                if self.at(&Tok::LBracket) {
-                    return self.error("`dyn` takes a trait without type arguments (traits with associated types cannot be used as `dyn`)");
-                }
+                let tr = self.trait_ref()?;
                 Ok(TypeExpr { kind: TypeKind::Dyn(tr), span: start.to(self.prev_span()) })
             }
             Tok::Ident(name) => {

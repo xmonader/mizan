@@ -6,22 +6,30 @@ use super::*;
 impl<'a> Ck<'a> {
     /// `dyn Trait` written in a type: the trait must exist. Object safety is checked once all
     /// traits are known (`check_dyn_uses`).
-    pub(super) fn resolve_dyn(&mut self, tr: &str, span: Span) -> Ty {
-        if !self.trait_names.contains(tr) {
-            self.err("M0102", span, format!("unknown trait `{tr}` in `dyn {tr}`"));
-            return Ty::Error;
-        }
+    pub(super) fn resolve_dyn(&mut self, tr: &TraitRef, span: Span, gn: &[String], self_ty: Option<&Ty>) -> Ty {
+        let Some((mut t, assoc)) = self.resolve_trait(tr, gn, self_ty) else { return Ty::Error };
+        let tr = &tr.name;
         if order::is_builtin_trait(tr) {
             self.err("M0721", span, format!("trait `{tr}` cannot be used as `dyn {tr}`: it relates two values of one type, and the type behind a `dyn` value is not known"));
             return Ty::Error;
         }
+        // Every associated type is written out, always in the order of the declaration.
+        for an in self.assoc_of_trait(tr) {
+            match assoc.iter().find(|(n, _)| *n == an) {
+                Some((n, a)) => t.args.push(TraitTy::assoc(n, a.clone())),
+                None => {
+                    self.err("M0723", span, format!("`dyn {tr}` must say what the associated type `{an}` is: `dyn {tr}[{an} = Type]`"));
+                    return Ty::Error;
+                }
+            }
+        }
         self.dyn_uses.push((tr.to_string(), span));
-        Ty::Dyn(tr.to_string())
+        Ty::Dyn(t)
     }
 
     /// Object safety of every trait used as `dyn`, reported at each place `dyn Trait` is written:
     /// every method takes `self` (M0722) and has no type parameters (M0720), `Self` appears in no
-    /// other parameter and not in the result (M0721), and the trait has no associated types (M0723).
+    /// other parameter and not in the result (M0721).
     pub(super) fn check_dyn_uses(&mut self) {
         let mut seen = HashSet::new();
         for (tr, span) in std::mem::take(&mut self.dyn_uses) {
@@ -31,9 +39,6 @@ impl<'a> Ck<'a> {
             let Some(info) = self.traits.get(&tr) else { continue };
             let decl = info.decl;
             let mut errs: Vec<(&'static str, String)> = Vec::new();
-            if let Some((a, _)) = decl.assoc.first() {
-                errs.push(("M0723", format!("trait `{tr}` cannot be used as `dyn {tr}`: it has the associated type `{a}`, which a `dyn` value cannot fix")));
-            }
             for f in &decl.methods {
                 let Some(sig) = info.methods.get(&f.name) else { continue };
                 let m = &f.name;
@@ -65,7 +70,7 @@ impl<'a> Ck<'a> {
             }
             None
         });
-        let tr = tr?;
+        let tr = tr?.to_string();
         if found.any(&|t| matches!(t, Ty::Dyn(_))) {
             return None;
         }

@@ -30,9 +30,62 @@ pub enum Ty {
     ActorInit(String),
     Param(String),
     /// `dyn Trait`: an owned value of some type implementing the (object-safe) trait.
-    Dyn(String),
+    Dyn(TraitTy),
     Var(u32),
     Error,
+}
+
+/// A trait with its type arguments: `Show`, `Convert[Int]`. In `dyn Iter[Item = Int]` what the
+/// associated types are comes after the arguments, each as [`TraitTy::assoc`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitTy {
+    pub name: String,
+    pub args: Vec<Ty>,
+}
+
+impl TraitTy {
+    pub fn plain(name: &str) -> TraitTy {
+        TraitTy { name: name.into(), args: Vec::new() }
+    }
+
+    /// `name = t` among the arguments. No type can have such a name.
+    pub fn assoc(name: &str, t: Ty) -> Ty {
+        Ty::Named(format!("{name} ="), vec![t])
+    }
+
+    /// What the associated type `name` is.
+    pub fn assoc_type(&self, name: &str) -> Option<&Ty> {
+        self.args.iter().find_map(|a| match a {
+            Ty::Named(n, t) if n.strip_suffix(" =") == Some(name) => t.first(),
+            _ => None,
+        })
+    }
+
+    /// The type arguments, without the associated types.
+    pub fn params(&self) -> &[Ty] {
+        let n = self.args.iter().take_while(|a| !matches!(a, Ty::Named(n, _) if n.ends_with(" ="))).count();
+        &self.args[..n]
+    }
+
+    pub fn walk(&self, f: &mut dyn FnMut(&Ty) -> Option<Ty>) -> TraitTy {
+        TraitTy { name: self.name.clone(), args: self.args.iter().map(|t| t.walk(f)).collect() }
+    }
+
+    pub fn subst(&self, map: &[(String, Ty)]) -> TraitTy {
+        TraitTy { name: self.name.clone(), args: self.args.iter().map(|t| t.subst(map)).collect() }
+    }
+}
+
+impl fmt::Display for TraitTy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.name)?;
+        if !self.args.is_empty() {
+            write!(f, "[")?;
+            list(f, &self.args)?;
+            write!(f, "]")?;
+        }
+        Ok(())
+    }
 }
 
 /// The fixed-width integer types. `Int` (64-bit signed) is separate and does not mix with them.
@@ -172,8 +225,28 @@ impl Ty {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| t.walk(f)).collect()),
             Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| t.walk(f)).collect(), Box::new(r.walk(f))),
             Ty::Named(n, a) => Ty::Named(n.clone(), a.iter().map(|t| t.walk(f)).collect()),
+            Ty::Dyn(t) => Ty::Dyn(t.walk(f)),
             t => t.clone(),
         }
+    }
+
+    /// The name of the outer type, by which impls are found: `List` for `List[Int]`.
+    pub fn outer(&self) -> Option<String> {
+        Some(match self {
+            Ty::Int => "Int".into(),
+            Ty::Sized(k) => k.name().into(),
+            Ty::Float => "Float64".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Str => "String".into(),
+            Ty::Unit => "Unit".into(),
+            Ty::Duration => "Duration".into(),
+            Ty::List(_) => "List".into(),
+            Ty::Map(..) => "Map".into(),
+            Ty::Option(_) => "Option".into(),
+            Ty::Result(..) => "Result".into(),
+            Ty::Named(n, _) => n.clone(),
+            _ => return None,
+        })
     }
 
     /// Does any node satisfy `p`?
@@ -184,7 +257,7 @@ impl Ty {
         match self {
             Ty::List(t) | Ty::Option(t) | Ty::Task(t) => t.any(p),
             Ty::Map(a, b) | Ty::Result(a, b) => a.any(p) || b.any(p),
-            Ty::Tuple(ts) | Ty::Named(_, ts) => ts.iter().any(|t| t.any(p)),
+            Ty::Tuple(ts) | Ty::Named(_, ts) | Ty::Dyn(TraitTy { args: ts, .. }) => ts.iter().any(|t| t.any(p)),
             Ty::Fn(ps, r) => ps.iter().any(|t| t.any(p)) || r.any(p),
             _ => false,
         }
@@ -237,6 +310,7 @@ impl fmt::Display for Ty {
                 write!(f, ") -> {r}")
             }
             Ty::Named(n, a) if n == INOUT => write!(f, "inout {}", a[0]),
+            Ty::Named(n, a) if n.ends_with(" =") => write!(f, "{n} {}", a[0]),
             Ty::Named(n, a) if a.is_empty() => write!(f, "{n}"),
             Ty::Named(n, a) => {
                 write!(f, "{n}[")?;

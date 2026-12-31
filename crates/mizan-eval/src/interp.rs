@@ -985,8 +985,9 @@ impl<'a> Interp<'a> {
         Ok(ty)
     }
 
+    /// `targs` are the types given for the parameters of the trait.
     fn dyn_method(&self, st: &Ty, trait_name: &str, name: &str, targs: &[Ty], span: Span) -> R<Ref<Inst<'a>>> {
-        match self.program.method(st, trait_name, name, targs) {
+        match self.program.method(st, trait_name, targs, name) {
             Some(i) => Ok(i),
             None => self.panic(span, format!("internal error: no implementation of `{name}` for `{st}`")),
         }
@@ -1209,7 +1210,7 @@ impl<'a> Interp<'a> {
         let program = &self.program;
         let inst = *self.order_fns.entry(ty).or_insert_with(|| {
             let d = program.impls.get(&("Ord".to_string(), ty.to_string()))?.get("order_key")?;
-            Some(program.inst(d, program.generic_env(d, &[], Some(&Ty::named(ty)))))
+            Some(program.inst(d, program.generic_env(d, &[], Some(&Ty::named(ty)), &[])))
         });
         let Some(inst) = inst else { return Ok(None) };
         let base = self.stack.len();
@@ -3409,13 +3410,15 @@ impl<'a> Interp<'a> {
         let mut reports = Vec::new();
         let program = self.program.clone();
         for lc in &program.info.laws {
-            let name = names::shown(&format!("{}.{} for {}", lc.trait_name, lc.law_name, lc.impl_ty));
+            let tr = mizan_check::TraitTy { name: lc.trait_name.clone(), args: lc.trait_args.clone() };
+            let name = names::shown(&format!("{tr}.{} for {}", lc.law_name, lc.impl_ty));
             if !lc.generatable {
                 reports.push(LawReport { name, outcome: LawOutcome::Skipped("cannot generate values of its parameter types yet".into()) });
                 continue;
             }
             let law = program.laws[&(lc.trait_name.clone(), lc.law_name.clone())];
-            let tyenv = vec![("Self".to_string(), lc.impl_ty.clone())];
+            let mut tyenv = vec![("Self".to_string(), lc.impl_ty.clone())];
+            tyenv.extend(program.traits[lc.trait_name.as_str()].generics.iter().map(|g| g.name.clone()).zip(lc.trait_args.iter().cloned()));
             let body = program.hold(lower::Lower::new(&program, &tyenv, lc.params.iter().map(|p| p.0.as_str())).expr(&law.body));
             let mut outcome = LawOutcome::Passed(cases);
             'cases: for _ in 0..cases {

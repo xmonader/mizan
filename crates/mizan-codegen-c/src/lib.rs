@@ -1913,27 +1913,16 @@ impl<'a> Gen<'a> {
         c
     }
 
-    fn generic_env(&self, d: &FnDecl, targs: &[Ty], self_ty: Option<&Ty>) -> Vec<(String, Ty)> {
-        let mut env = Vec::new();
-        if let Some(t) = self_ty {
-            env.push(("Self".to_string(), t.clone()));
-            if let Some(im) = self.impl_of.get(&(d as *const FnDecl as usize)).filter(|im| !im.generics.is_empty()) {
-                let gn: Vec<String> = im.generics.iter().map(|g| g.name.clone()).collect();
-                mizan_check::bind_type_expr(&im.target, t, &gn, &mut env);
-            }
-        }
-        for (g, t) in d.generics.iter().zip(targs) {
-            env.push((g.name.clone(), t.clone()));
-        }
-        env
+    fn generic_env(&self, d: &FnDecl, targs: &[Ty], self_ty: Option<&Ty>, trait_args: &[Ty]) -> Vec<(String, Ty)> {
+        self.info.type_env(self.impl_of.get(&(d as *const FnDecl as usize)).copied(), self_ty, trait_args, d, targs)
     }
 
-    fn find_impl(&self, self_ty: &Ty, trait_name: &Option<String>, name: &str) -> Option<&'a FnDecl> {
-        let tn = trait_name.clone().unwrap_or_default();
+    fn find_impl(&self, self_ty: &Ty, trait_name: &Option<String>, trait_args: &[Ty], name: &str) -> Option<&'a FnDecl> {
+        let tn = trait_name.as_deref().unwrap_or_default();
         let mut t = self_ty.clone();
         for _ in 0..32 {
             let key = type_key(&t)?;
-            if let Some(f) = self.impls.get(&(tn.clone(), key.clone())).and_then(|m| m.get(name)) {
+            if let Some(f) = self.impls.get(&(self.info.traits.key(tn, trait_args, &t), key.clone())).and_then(|m| m.get(name)) {
                 return Some(f);
             }
             t = self.info.refined.get(&key)?.clone();
@@ -2442,13 +2431,14 @@ impl<'a> Gen<'a> {
             ExprKind::Try(inner) => {
                 // `impl From[E1] for E2`: the checker resolved a conversion for the error.
                 let conv = match self.info.ann.res.get(&e.id) {
-                    Some(Res::Method { self_ty, trait_name, name, targs }) => {
+                    Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
                         let st = self.ty_now(self_ty);
-                        let Some(d) = self.find_impl(&st, trait_name, name) else {
+                        let trait_args: Vec<Ty> = trait_args.iter().map(|t| self.ty_now(t)).collect();
+                        let Some(d) = self.find_impl(&st, trait_name, &trait_args, name) else {
                             return self.unsup("M1009", e.span, &format!("the conversion `{name}` for `{st}`"));
                         };
                         let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
-                        let tyenv = self.generic_env(d, &targs, Some(&st));
+                        let tyenv = self.generic_env(d, &targs, Some(&st), &trait_args);
                         let lent = d.params.first().is_some_and(|p| borrows_param(d, p));
                         Some((self.inst(d, tyenv), lent))
                     }
@@ -3027,7 +3017,7 @@ impl<'a> Gen<'a> {
             Some(Res::Fn { name, targs }) => {
                 let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this function") };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
-                let tyenv = self.generic_env(d, &targs, None);
+                let tyenv = self.generic_env(d, &targs, None, &[]);
                 let c = self.inst(d, tyenv);
                 self.fn_value(d, &c)
             }
@@ -3749,7 +3739,7 @@ impl<'a> Gen<'a> {
             Some(Res::Fn { name, targs }) => {
                 let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
-                let tyenv = self.generic_env(d, &targs, None);
+                let tyenv = self.generic_env(d, &targs, None, &[]);
                 if mizan_check::is_literal_const(d) {
                     return self.expr(d.body.as_ref().expect("a constant has a body"));
                 }
@@ -4029,7 +4019,7 @@ impl<'a> Gen<'a> {
         if let Some((name, targs)) = self.info.ann.core_calls.get(&e.id).filter(|_| !missing) {
             let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
             let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
-            let tyenv = self.generic_env(d, &targs, None);
+            let tyenv = self.generic_env(d, &targs, None, &[]);
             let c = self.inst(d, tyenv);
             let recv = (!matches!(res, Res::StaticBuiltin(_))).then_some(recv);
             return self.call_decl(e, d, &c, recv, args);
@@ -4111,16 +4101,17 @@ impl<'a> Gen<'a> {
                 self.rel_keys(&pl);
                 self.result(e, t)
             }
-            Res::Method { self_ty, trait_name, name, targs } => {
+            Res::Method { self_ty, trait_name, trait_args, name, targs } => {
                 let st = self.ty_now(self_ty);
                 if let Ty::Dyn(tr) = &st {
-                    return self.dyn_call(e, tr, name, recv, args, is_static);
+                    return self.dyn_call(e, &tr.name, name, recv, args, is_static);
                 }
-                let Some(d) = self.find_impl(&st, trait_name, name) else {
+                let trait_args: Vec<Ty> = trait_args.iter().map(|t| self.ty_now(t)).collect();
+                let Some(d) = self.find_impl(&st, trait_name, &trait_args, name) else {
                     return self.unsup("M1009", e.span, &format!("the method `{name}` for `{st}`"));
                 };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
-                let tyenv = self.generic_env(d, &targs, Some(&st));
+                let tyenv = self.generic_env(d, &targs, Some(&st), &trait_args);
                 let c = self.inst(d, tyenv);
                 let has_self = d.params.first().is_some_and(|p| p.name == "self" && p.ty.is_none());
                 if is_static || !has_self {
@@ -4296,16 +4287,17 @@ impl<'a> Gen<'a> {
                 self.rel(&v);
                 return self.result(e, t);
             }
-            Some(Res::Method { self_ty, trait_name, name, targs }) => {
+            Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
                 let st = self.ty_now(self_ty);
                 if let Ty::Dyn(tr) = &st {
-                    return self.dyn_fn_value(e, tr, name);
+                    return self.dyn_fn_value(e, &tr.name, name);
                 }
-                let Some(d) = self.find_impl(&st, trait_name, name) else {
+                let trait_args: Vec<Ty> = trait_args.iter().map(|t| self.ty_now(t)).collect();
+                let Some(d) = self.find_impl(&st, trait_name, &trait_args, name) else {
                     return self.unsup("M1009", e.span, &format!("the method `{name}` for `{st}`"));
                 };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
-                let tyenv = self.generic_env(d, &targs, Some(&st));
+                let tyenv = self.generic_env(d, &targs, Some(&st), &trait_args);
                 let c = self.inst(d, tyenv);
                 return self.fn_value(d, &c);
             }

@@ -9,7 +9,7 @@
 //! interprets integers mathematically.
 use crate::prog::{q, FnInfo, Prog};
 use crate::smt::T;
-use mizan_check::{Annotations, ConvMode, IntKind, Res, Ty};
+use mizan_check::{Annotations, ConvMode, IntKind, Res, TraitTy, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
@@ -175,8 +175,9 @@ pub struct Lw<'p, 'a> {
     known: HashMap<String, Closure>,
     /// Reads that take a copy, since the expression around them changes the variable (`held`).
     held: HashSet<NodeId>,
-    /// What `Self` stands for (in a trait contract or law lowered for one impl or call).
-    pub self_sub: Option<Ty>,
+    /// What `Self`, the parameters of the trait and the associated types stand for (in a trait
+    /// contract or law lowered for one impl or call).
+    self_sub: Vec<(String, Ty)>,
     relies: Vec<String>,
     sites: Vec<Site>,
     /// Storing into a part of a record that a later store of the same call completes: its
@@ -359,7 +360,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             loops: 0,
             known: HashMap::new(),
             held: HashSet::new(),
-            self_sub: None,
+            self_sub: Vec::new(),
             relies: Vec::new(),
             sites: Vec::new(),
             half: false,
@@ -383,22 +384,18 @@ impl<'p, 'a> Lw<'p, 'a> {
         Err(())
     }
     fn ty(&self, e: &Expr) -> Ty {
-        let t = self.p.info.ann.types.get(&e.id).cloned().unwrap_or(Ty::Error);
-        match &self.self_sub {
-            Some(st) => t.subst(&[("Self".to_string(), st.clone())]),
-            None => t,
-        }
+        self.subst_self(self.p.info.ann.types.get(&e.id).unwrap_or(&Ty::Error))
     }
 
-    /// The clauses (`ensures` when `result` is given, else `requires`) of trait method `sig`,
+    /// The clauses (`ensures` when `result` is given, else `requires`) of method `sig` of `tr`,
     /// with its parameters (positionally, `self` first) bound to `vals`, `old(...)` of them to
     /// `entry`, and `Self` read as `st`.
-    fn trait_clauses(&mut self, sig: &FnDecl, st: &Ty, vals: &[T], entry: &[T], result: Option<&T>) -> R<Vec<(Span, T)>> {
+    fn trait_clauses(&mut self, tr: &TraitTy, sig: &FnDecl, st: &Ty, vals: &[T], entry: &[T], result: Option<&T>) -> R<Vec<(Span, T)>> {
         let clauses = if result.is_some() { &sig.ensures } else { &sig.requires };
         if clauses.is_empty() {
             return Ok(Vec::new());
         }
-        let prev = self.self_sub.replace(st.clone());
+        let prev = std::mem::replace(&mut self.self_sub, self.p.info.trait_env(tr, st));
         self.push();
         for ((pr, v), old) in sig.params.iter().zip(vals).zip(entry) {
             self.bind(&pr.name, v.clone());
@@ -1041,7 +1038,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     Some(Res::MapEmpty) => self.map_empty(e),
                     Some(Res::Record(_)) | Some(Res::Variant { .. }) => self.construct(e, args, false),
                     Some(r @ (Res::Fn { .. } | Res::Method { trait_name: None, .. })) => {
-                        let key = Prog::callee_key(r).unwrap();
+                        let key = self.p.callee_key(r).unwrap();
                         if self.p.info.ann.piped_method.contains(&e.id) && !args.is_empty() {
                             self.app_pure(&key, Some(&args[0].value), &args[1..], e)
                         } else {
@@ -1056,12 +1053,12 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Some(Res::IntConv { to, mode }) => self.int_conv(*to, *mode, &args[0].value, e, false),
                 Some(Res::Builtin(b)) => self.builtin(b, name, recv, args, e, false),
                 Some(r @ Res::Method { trait_name: None, .. }) => {
-                    let key = Prog::callee_key(r).unwrap();
+                    let key = self.p.callee_key(r).unwrap();
                     self.app_pure(&key, Some(recv), args, e)
                 }
-                Some(Res::Method { self_ty, trait_name: Some(tr), name: m, .. }) => {
+                Some(Res::Method { self_ty, trait_name: Some(tr), trait_args, name: m, .. }) => {
                     let st = self.subst_self(self_ty);
-                    let key = format!("{}.{tr}.{m}", crate::prog::type_name(&st));
+                    let key = self.trait_key(&self.trait_ty(tr, trait_args), &st, m);
                     let has_self = self.p.fns.get(&key).is_some_and(|f| f.decl.params.first().is_some_and(|p| p.name == "self" && p.ty.is_none()));
                     if matches!(st, Ty::Param(_) | Ty::Dyn(_)) || !self.p.fns.contains_key(&key) {
                         return self.unsup(e.span, format!("calling the trait method `{tr}.{m}` on `{st}` in a contract or law is"));
@@ -1193,11 +1190,18 @@ impl<'p, 'a> Lw<'p, 'a> {
         }
     }
 
+    /// The trait of a call, with the types given for its parameters.
+    fn trait_ty(&self, name: &str, args: &[Ty]) -> TraitTy {
+        TraitTy { name: name.into(), args: args.iter().map(|t| self.subst_self(t)).collect() }
+    }
+
+    /// The key of the method `name` of the impl of `tr` for `st`.
+    fn trait_key(&self, tr: &TraitTy, st: &Ty, name: &str) -> String {
+        format!("{}.{}.{name}", crate::prog::type_name(st), self.p.info.traits.key(&tr.name, &tr.args, st))
+    }
+
     fn subst_self(&self, t: &Ty) -> Ty {
-        match &self.self_sub {
-            Some(st) => t.subst(&[("Self".to_string(), st.clone())]),
-            None => t.clone(),
-        }
+        if self.self_sub.is_empty() { t.clone() } else { t.subst(&self.self_sub) }
     }
 
     /// A call of trait method `tr.name` on `Self = self_ty`. With a concrete type it is a call of
@@ -1205,16 +1209,16 @@ impl<'p, 'a> Lw<'p, 'a> {
     /// parameter the trait's `requires` is an obligation; the result is fresh, of its type, and
     /// satisfies the trait's `ensures` when every impl of the method in the program is proved
     /// against it.
-    fn call_trait(&mut self, tr: &str, name: &str, self_ty: &Ty, recv: Option<&Expr>, args: &[Arg], e: &Expr) -> R<T> {
+    fn call_trait(&mut self, tr: &TraitTy, name: &str, self_ty: &Ty, recv: Option<&Expr>, args: &[Arg], e: &Expr) -> R<T> {
         let st = self.subst_self(self_ty);
         if !matches!(st, Ty::Param(_) | Ty::Dyn(_)) {
-            let key = format!("{}.{tr}.{name}", crate::prog::type_name(&st));
+            let key = self.trait_key(tr, &st, name);
             if !self.p.fns.contains_key(&key) {
                 return self.unsup(e.span, format!("calling `{tr}.{name}` on `{st}` (a generic or built-in impl) is"));
             }
             return self.call_user(&key, recv, args, e);
         }
-        let Some(sig) = self.p.traits.get(tr).and_then(|t| t.methods.iter().find(|m| m.name == name)) else {
+        let Some(sig) = self.p.traits.get(&tr.name).and_then(|t| t.methods.iter().find(|m| m.name == name)) else {
             return self.unsup(e.span, format!("calling `{tr}.{name}` is"));
         };
         if sig.params.iter().any(|p| p.inout) {
@@ -1224,7 +1228,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         let off = usize::from(recv.is_some());
         let slots = self.arrange(&names, args, off, e.span)?;
         let vals = self.args(recv, args, &slots, e)?.into_iter().map(|(_, v)| v).collect::<Vec<T>>();
-        for (sp, t) in self.trait_clauses(sig, &st, &vals, &vals, None)? {
+        for (sp, t) in self.trait_clauses(tr, sig, &st, &vals, &vals, None)? {
             let msg = format!("precondition of `{tr}.{name}` may not hold: requires `{}`", self.snip(sp));
             self.check(Kind::Precondition, e.span, msg, t);
         }
@@ -1236,13 +1240,13 @@ impl<'p, 'a> Lw<'p, 'a> {
         self.emit(S::Havoc(r.clone()));
         let f = self.facts(&ty, &T::var(&r), e.span)?;
         self.emit(S::Assume(f));
-        if self.p.trait_method_proved(tr, name) {
+        if self.p.trait_method_proved(&tr.name, name) {
             if !sig.ensures.is_empty() {
-                for prefix in self.p.trait_impls.get(tr).into_iter().flatten().flatten() {
+                for prefix in self.p.trait_impls.get(&tr.name).into_iter().flatten().flatten() {
                     self.relies.push(format!("{prefix}.{name}"));
                 }
             }
-            for (_, t) in self.trait_clauses(sig, &st, &vals, &vals, Some(&T::var(&r)))? {
+            for (_, t) in self.trait_clauses(tr, sig, &st, &vals, &vals, Some(&T::var(&r)))? {
                 self.emit(S::Assume(t));
             }
         }
@@ -1265,7 +1269,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(t)
             }
             ExprKind::Ident(n) if self.lookup(n).is_none() && matches!(self.res(e.id), Some(Res::Fn { .. })) => {
-                let key = self.res(e.id).and_then(Prog::callee_key).unwrap_or_default();
+                let key = self.res(e.id).and_then(|r| self.p.callee_key(r)).unwrap_or_default();
                 if let Some(cur) = self.cur {
                     if self.p.fns.contains_key(&key) && self.p.same_group(&cur.key, &key) {
                         return self.unsup_hint(e.span, format!("using `{n}` (of the enclosing function's recursion group) as a function value is"), "termination through function values cannot be checked");
@@ -1325,7 +1329,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Some(Res::MapEmpty) => self.map_empty(e),
                 Some(Res::Record(_)) | Some(Res::Variant { .. }) => self.construct(e, args, true),
                 Some(r @ (Res::Fn { .. } | Res::Method { trait_name: None, .. })) => {
-                    let key = Prog::callee_key(r).unwrap();
+                    let key = self.p.callee_key(r).unwrap();
                     if self.p.info.ann.piped_method.contains(&e.id) && !args.is_empty() {
                         self.call_user(&key, Some(&args[0].value), &args[1..], e)
                     } else {
@@ -1336,12 +1340,12 @@ impl<'p, 'a> Lw<'p, 'a> {
                     let f = self.expr(callee)?;
                     self.call_value(f, args, e)
                 }
-                Some(Res::Method { self_ty, trait_name: Some(tr), name, .. }) => {
+                Some(Res::Method { self_ty, trait_name: Some(tr), trait_args, name, .. }) => {
                     let piped = self.p.info.ann.piped_method.contains(&e.id) && !args.is_empty();
                     if piped {
-                        self.call_trait(tr, name, self_ty, Some(&args[0].value), &args[1..], e)
+                        self.call_trait(&self.trait_ty(tr, trait_args), name, self_ty, Some(&args[0].value), &args[1..], e)
                     } else {
-                        self.call_trait(tr, name, self_ty, None, args, e)
+                        self.call_trait(&self.trait_ty(tr, trait_args), name, self_ty, None, args, e)
                     }
                 }
                 Some(Res::Check { .. }) => self.unsup_hint(e.span, "`T.check(...)` is", "narrow with if-conditions instead"),
@@ -1380,12 +1384,12 @@ impl<'p, 'a> Lw<'p, 'a> {
                 }
                 Some(Res::Builtin(b)) => self.builtin(b, name, recv, args, e, true),
                 Some(r @ Res::Method { trait_name: None, .. }) => {
-                    let key = Prog::callee_key(r).unwrap();
+                    let key = self.p.callee_key(r).unwrap();
                     self.call_user(&key, Some(recv), args, e)
                 }
-                Some(Res::Method { self_ty, trait_name: Some(tr), name: m, .. }) => {
+                Some(Res::Method { self_ty, trait_name: Some(tr), trait_args, name: m, .. }) => {
                     let has_self = self.p.traits.get(tr).and_then(|t| t.methods.iter().find(|x| x.name == *m)).is_some_and(|d| d.params.first().is_some_and(|p| p.name == "self"));
-                    self.call_trait(tr, m, self_ty, has_self.then_some(&**recv), args, e)
+                    self.call_trait(&self.trait_ty(tr, trait_args), m, self_ty, has_self.then_some(&**recv), args, e)
                 }
                 _ => self.unsup(e.span, format!("method `.{name}()` is")),
             },
@@ -1857,9 +1861,9 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
         }
         self.pop();
-        if let (Some((tn, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
-            for (sp, t) in self.trait_clauses(sig, st, &vals, &vals, None)? {
-                let msg = format!("precondition of `{tn}.{}` may not hold: requires `{}`", sig.name, self.snip(sp));
+        if let (Some((tr, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
+            for (sp, t) in self.trait_clauses(tr, sig, st, &vals, &vals, None)? {
+                let msg = format!("precondition of `{tr}.{}` may not hold: requires `{}`", sig.name, self.snip(sp));
                 self.check(Kind::Precondition, e.span, msg, t);
             }
         }
@@ -1911,11 +1915,11 @@ impl<'p, 'a> Lw<'p, 'a> {
         for t in ens {
             self.emit(S::Assume(t));
         }
-        if let (Some((_, sig)), Some(st), Some(Level::Proved)) = (&fi.trait_sig, &fi.self_ty, fi.level) {
+        if let (Some((tr, sig)), Some(st), Some(Level::Proved)) = (&fi.trait_sig, &fi.self_ty, fi.level) {
             if !sig.ensures.is_empty() {
                 self.relies.push(fi.key.clone());
             }
-            for (_, t) in self.trait_clauses(sig, st, &new_vals, &vals, Some(&res))? {
+            for (_, t) in self.trait_clauses(tr, sig, st, &new_vals, &vals, Some(&res))? {
                 self.emit(S::Assume(t));
             }
         }
@@ -2646,13 +2650,13 @@ impl<'p, 'a> Lw<'p, 'a> {
     /// Law `law` of trait `tn` for the impl on `target` (`@proved(laws)`): one obligation, the
     /// law's body read as a pure expression for arbitrary parameters of their types, with the
     /// trait's methods resolved to the impl's.
-    pub fn lower_law(&mut self, tn: &str, target: &Ty, law: &Law) -> R<FnIr> {
-        self.self_sub = Some(target.clone());
+    pub fn lower_law(&mut self, tn: &TraitTy, target: &Ty, law: &Law) -> R<FnIr> {
+        self.self_sub = self.p.info.trait_env(tn, target);
         let name = format!("{tn}.{} for {target}", law.name);
         let mut params = Vec::new();
         for pr in &law.params {
             let Some(te) = &pr.ty else { return self.unsup(pr.span, "a law parameter without a type is") };
-            let t = crate::prog::te_to_ty(te, &[], Some(target));
+            let t = crate::prog::te_to_ty(te, &self.self_sub, Some(target));
             let ir = self.fresh_ir(&pr.name, &t, pr.span)?;
             self.bind(&pr.name, T::var(&ir));
             let f = self.facts(&t, &T::var(&ir), pr.span)?;
@@ -2700,8 +2704,8 @@ impl<'p, 'a> Lw<'p, 'a> {
             pre.push(self.pure(r)?);
         }
         let pvals: Vec<T> = params.iter().map(|(_, ir, _)| T::var(ir)).collect();
-        if let (Some((_, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
-            for (_, t) in self.trait_clauses(sig, st, &pvals, &pvals, None)? {
+        if let (Some((tr, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
+            for (_, t) in self.trait_clauses(tr, sig, st, &pvals, &pvals, None)? {
                 pre.push(t);
             }
         }
@@ -2727,10 +2731,10 @@ impl<'p, 'a> Lw<'p, 'a> {
                 posts.push((Ob { kind: Kind::Postcondition, span: en.span, msg: format!("postcondition of `{}` may not hold: ensures `{}`", d.name, self.snip(en.span)) }, t));
             }
             self.pop();
-            if let (Some((tn, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
+            if let (Some((tr, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
                 let entry: Vec<T> = params.iter().map(|(_, ir, _)| T::var(if inout.contains(ir) { format!("old!{ir}") } else { ir.clone() })).collect();
-                for (sp, t) in self.trait_clauses(sig, st, &pvals, &entry, Some(&T::var("result")))? {
-                    let msg = format!("the impl of `{tn}.{}` for `{st}` may not satisfy the trait's `ensures {}`", sig.name, self.snip(sp));
+                for (sp, t) in self.trait_clauses(tr, sig, st, &pvals, &entry, Some(&T::var("result")))? {
+                    let msg = format!("the impl of `{tr}.{}` for `{st}` may not satisfy the trait's `ensures {}`", sig.name, self.snip(sp));
                     posts.push((Ob { kind: Kind::Postcondition, span: d.name_span, msg }, t));
                 }
             }

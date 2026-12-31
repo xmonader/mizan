@@ -87,13 +87,14 @@
 - **Generic impls.** `impl[T: Show] Show for List[T]`, also for `Map`, `Option`, `Result` and
   generic records (`impl[A: Show, B: Show] Show for Pair[A, B]`). The impl's bounds are checked
   where the impl is used, in method calls and in `T: Show` bounds. Coherence: impls are chosen by
-  the outer type constructor, so a second impl of the same trait for the same constructor is an
-  overlap (M0706); an impl in user code of a std trait (or inherent methods) for a std or builtin
+  the outer type constructor and the trait's type arguments, so a second impl for the same ones is
+  an overlap (M0706; [traits.md](traits.md)); an impl in user code of a std trait (or inherent methods) for a std or builtin
   type is an orphan (M0707). Both backends bind the impl's parameters from the receiver type when
   they instantiate a method. Tests: `162_generic_impls.mz`, `163_impl_coherence.mz`.
-- **`From` in `?`.** `impl From[E1] for E2 { fn from(e: E1) -> E2 }` lets `?` on a `Result[_, E1]`
+- **`From` in `?`.** `From[T]` is an ordinary trait of the prelude ([traits.md](traits.md)).
+  `impl From[E1] for E2 { fn from(e: E1) -> E2 }` lets `?` on a `Result[_, E1]`
   return `Err(E2.from(e))` from a function returning `Result[_, E2]` (several `From` impls per
-  target are fine). Shape errors: M0711. Interpreter and C backend; the verifier rejects such `?`
+  target are fine, generic ones too). The verifier rejects such `?`
   in `@proved` code as unsupported. Test: `164_from_in_try.mz`.
 - **Explicit type arguments.** `f[Int](x)`, `f[List[String]]()`, `size[String, Int](m)`. Parsed as
   type arguments when the bracket holds CamelCase type names and is followed by `(`; otherwise it
@@ -124,7 +125,7 @@ v0.7: see [dyn.md](dyn.md) and [resources.md](resources.md).
 
 - Saturating `+|` `-|` `*|`, sized integers as distinct machine types with their own overflow traps,
   and full `UInt64` were open at v0.6 and are done after v0.7: see [integers.md](integers.md).
-- Generic `From` impls, `From` in `?` inside `@proved` code; specialization (an impl for `List[Int]`
+- `From` in `?` inside `@proved` code; specialization (an impl for `List[Int]`
   beside `List[T]` is rejected as overlap); orphan rule per package rather than std vs program.
 - Compile-time evaluation of constants (they are evaluated at their first use).
 - REPL: completion of record fields and methods after `.`; values that hold closures may misbehave

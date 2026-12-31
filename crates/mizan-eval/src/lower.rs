@@ -178,11 +178,11 @@ impl<'a> Program<'a> {
         Some(Ref::new(self.parts().actors.entry(&d.name).or_insert_with(|| Box::new(ActorCode { decl: d, inits, invariants }))))
     }
 
-    pub(crate) fn find_impl(&self, self_ty: &Ty, trait_name: &str, name: &str) -> Option<&'a FnDecl> {
+    pub(crate) fn find_impl(&self, self_ty: &Ty, trait_name: &str, trait_args: &[Ty], name: &str) -> Option<&'a FnDecl> {
         let mut t = self_ty.clone();
         for _ in 0..32 {
             let key = type_key(&t)?;
-            if let Some(f) = self.impls.get(&(trait_name.to_string(), key.clone())).and_then(|m| m.get(name)) {
+            if let Some(f) = self.impls.get(&(self.info.traits.key(trait_name, trait_args, &t), key.clone())).and_then(|m| m.get(name)) {
                 return Some(f);
             }
             t = self.info.refined.get(&key)?.clone();
@@ -191,25 +191,14 @@ impl<'a> Program<'a> {
     }
 
     /// The types of the type parameters of `d`, called with `targs`, as a method of `self_ty`.
-    pub(crate) fn generic_env(&self, d: &FnDecl, targs: &[Ty], self_ty: Option<&Ty>) -> TyEnv {
-        let mut env = TyEnv::new();
-        if let Some(t) = self_ty {
-            env.push(("Self".into(), t.clone()));
-            if let Some(im) = self.impl_of.get(&(d as *const FnDecl as usize)).filter(|im| !im.generics.is_empty()) {
-                let gn: Vec<String> = im.generics.iter().map(|g| g.name.clone()).collect();
-                mizan_check::bind_type_expr(&im.target, t, &gn, &mut env);
-            }
-        }
-        for (g, t) in d.generics.iter().zip(targs) {
-            env.push((g.name.clone(), t.clone()));
-        }
-        env
+    pub(crate) fn generic_env(&self, d: &FnDecl, targs: &[Ty], self_ty: Option<&Ty>, trait_args: &[Ty]) -> TyEnv {
+        self.info.type_env(self.impl_of.get(&(d as *const FnDecl as usize)).copied(), self_ty, trait_args, d, targs)
     }
 
     /// Method `name` of `trait_name` for `self_ty`, whose types mention no type parameter.
-    pub(crate) fn method(&self, self_ty: &Ty, trait_name: &str, name: &str, targs: &[Ty]) -> Option<Ref<Inst<'a>>> {
-        let d = self.find_impl(self_ty, trait_name, name)?;
-        Some(self.inst(d, self.generic_env(d, targs, Some(self_ty))))
+    pub(crate) fn method(&self, self_ty: &Ty, trait_name: &str, trait_args: &[Ty], name: &str) -> Option<Ref<Inst<'a>>> {
+        let d = self.find_impl(self_ty, trait_name, trait_args, name)?;
+        Some(self.inst(d, self.generic_env(d, &[], Some(self_ty), trait_args)))
     }
 }
 
@@ -517,7 +506,7 @@ impl<'p, 'a> Lower<'p, 'a> {
                 }
                 match self.res(e.id) {
                     Some(Res::Fn { name, targs }) => match self.p.fns.get(name.as_str()) {
-                        Some(d) => self.func(FuncRef::Inst(self.p.inst(d, self.p.generic_env(d, &self.tys(targs), None)))),
+                        Some(d) => self.func(FuncRef::Inst(self.p.inst(d, self.p.generic_env(d, &self.tys(targs), None, &[])))),
                         None => fail(format!("no function `{name}`")),
                     },
                     Some(Res::Variant { enum_name, variant }) => self.unit_variant(enum_name, variant),
@@ -565,7 +554,7 @@ impl<'p, 'a> Lower<'p, 'a> {
                 let n = self.split(e, n, false);
                 // `impl From[E1] for E2`: convert the error before returning it.
                 let from = match self.res(e.id) {
-                    Some(Res::Method { self_ty, trait_name, name, targs }) => match self.impl_method(self_ty, trait_name, name, targs) {
+                    Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => match self.impl_method(self_ty, trait_name, trait_args, name, targs) {
                         Some((i, _)) => Some(i),
                         None => return fail(format!("no implementation of `{name}`")),
                     },
@@ -931,7 +920,7 @@ impl<'p, 'a> Lower<'p, 'a> {
         match self.res(e.id) {
             Some(Res::Fn { name, targs }) => match self.p.fns.get(name.as_str()) {
                 Some(d) if mizan_check::is_const(d) => Op::Const(self.p.inst(d, Vec::new())),
-                Some(d) => self.call_of(e, d, self.p.generic_env(d, &self.tys(targs), None), None, args),
+                Some(d) => self.call_of(e, d, self.p.generic_env(d, &self.tys(targs), None, &[]), None, args),
                 None => Op::Fail(format!("no function `{name}`").into()),
             },
             Some(Res::Record(n)) => self.record(e, n, args),
@@ -962,10 +951,11 @@ impl<'p, 'a> Lower<'p, 'a> {
     }
 
     /// The impl method for a method that the checker resolved.
-    fn impl_method(&self, self_ty: &Ty, trait_name: &Option<String>, name: &str, targs: &[Ty]) -> Option<(Ref<Inst<'a>>, &'a FnDecl)> {
+    fn impl_method(&self, self_ty: &Ty, trait_name: &Option<String>, trait_args: &[Ty], name: &str, targs: &[Ty]) -> Option<(Ref<Inst<'a>>, &'a FnDecl)> {
         let st = self.ty(self_ty);
-        let d = self.p.find_impl(&st, trait_name.as_deref().unwrap_or(""), name)?;
-        Some((self.p.inst(d, self.p.generic_env(d, &self.tys(targs), Some(&st))), d))
+        let trait_args = self.tys(trait_args);
+        let d = self.p.find_impl(&st, trait_name.as_deref().unwrap_or(""), &trait_args, name)?;
+        Some((self.p.inst(d, self.p.generic_env(d, &self.tys(targs), Some(&st), &trait_args)), d))
     }
 
     /// The checker's resolution of a method-like node.
@@ -975,7 +965,7 @@ impl<'p, 'a> Lower<'p, 'a> {
         let owned = ann.own.results.contains(&e.id);
         if let Some((name, targs)) = ann.core_calls.get(&e.id) {
             let Some(d) = self.p.fns.get(name.as_str()) else { return Op::Fail(format!("no function `{name}`").into()) };
-            let tyenv = self.p.generic_env(d, &self.tys(targs), None);
+            let tyenv = self.p.generic_env(d, &self.tys(targs), None, &[]);
             let recv = if matches!(res, Some(Res::StaticBuiltin(_))) { None } else { Some(recv) };
             return self.call_of(e, d, tyenv, recv, args);
         }
@@ -1001,18 +991,18 @@ impl<'p, 'a> Lower<'p, 'a> {
                 }
                 Err(m) => Op::Fail(m.into()),
             },
-            Some(Res::Method { self_ty, trait_name: Some(tr), name, targs }) if matches!(self.ty(self_ty), Ty::Dyn(_)) => {
+            Some(Res::Method { self_ty, trait_name: Some(tr), trait_args, name, .. }) if matches!(self.ty(self_ty), Ty::Dyn(_)) => {
                 let Some(tm) = self.p.traits.get(tr.as_str()).and_then(|t| t.methods.iter().find(|m| m.name == *name)) else {
                     return Op::Fail(format!("trait `{tr}` has no method `{name}`").into());
                 };
                 let recv = if is_static { None } else { Some((recv, self.lends_self(e, &tm.params))) };
                 match self.args(recv, &tm.params[usize::from(!is_static)..], args) {
-                    Ok(args) => Op::CallDyn(Box::new(CallDyn { trait_name: tr, name, targs: self.tys(targs), args: Args { variables: false, ..args }, owned })),
+                    Ok(args) => Op::CallDyn(Box::new(CallDyn { trait_name: tr, name, targs: self.tys(trait_args), args: Args { variables: false, ..args }, owned })),
                     Err(m) => Op::Fail(m.into()),
                 }
             }
-            Some(Res::Method { self_ty, trait_name, name, targs }) => {
-                let Some((inst, d)) = self.impl_method(self_ty, trait_name, name, targs) else {
+            Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
+                let Some((inst, d)) = self.impl_method(self_ty, trait_name, trait_args, name, targs) else {
                     return Op::Fail(format!("no implementation of `{name}` for `{}`", self.ty(self_ty)).into());
                 };
                 let has_self = d.params.first().is_some_and(|p| p.name == "self" && p.ty.is_none());
@@ -1093,11 +1083,11 @@ impl<'p, 'a> Lower<'p, 'a> {
                 };
             }
             Some(Res::Builtin(b)) => return Op::Property(Box::new((self.expr(recv), b))),
-            Some(Res::Method { self_ty, trait_name, name, targs }) => {
+            Some(Res::Method { self_ty, trait_name, trait_args, name, targs }) => {
                 if let (Ty::Dyn(_), Some(tr)) = (self.ty(self_ty), trait_name) {
-                    return self.func(FuncRef::Dyn { trait_name: tr, name, targs: self.tys(targs) });
+                    return self.func(FuncRef::Dyn { trait_name: tr, name, targs: self.tys(trait_args) });
                 }
-                return match self.impl_method(self_ty, trait_name, name, targs) {
+                return match self.impl_method(self_ty, trait_name, trait_args, name, targs) {
                     Some((i, _)) => self.func(FuncRef::Inst(i)),
                     None => Op::Fail(format!("no implementation of `{name}` for `{}`", self.ty(self_ty)).into()),
                 };

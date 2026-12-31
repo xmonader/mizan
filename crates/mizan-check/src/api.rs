@@ -54,7 +54,7 @@ fn generics(gs: &[Generic]) -> String {
     if gs.is_empty() {
         return String::new();
     }
-    let g: Vec<String> = gs.iter().map(|g| if g.bounds.is_empty() { g.name.clone() } else { format!("{}: {}", g.name, g.bounds.iter().map(|b| b.0.clone()).collect::<Vec<_>>().join(" + ")) }).collect();
+    let g: Vec<String> = gs.iter().map(|g| if g.bounds.is_empty() { g.name.clone() } else { format!("{}: {}", g.name, g.bounds.iter().map(crate::trait_ref_text).collect::<Vec<_>>().join(" + ")) }).collect();
     format!("[{}]", g.join(", "))
 }
 
@@ -145,14 +145,17 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
                         TypeKind::Named(n, _) => n.clone(),
                         _ => t.clone(),
                     };
-                    let via = im.trait_name.as_ref().map(|(n, _)| format!(" (impl {n})")).unwrap_or_default();
-                    if let Some((tr, _)) = &im.trait_name {
+                    let via = im.trait_name.as_ref().map(|_| format!(" (impl {})", crate::impl_trait_key(im))).unwrap_or_default();
+                    if im.trait_name.is_some() {
+                        let tr = crate::impl_trait_key(im);
                         items.insert(key(&format!("{tn} impl {tr}")), plain("impl", format!("impl {tr} for {t}")));
                     }
                     for f in im.methods.iter().filter(|f| f.is_pub || im.trait_name.is_some()) {
                         let mut a = func(sm, "method", f);
                         a.head += &via;
-                        items.insert(key(&format!("{tn}.{}", f.name)), a);
+                        // A type may have several impls of a trait with type arguments.
+                        let args = if im.trait_args.is_empty() { String::new() } else { format!(" of {}", crate::impl_trait_key(im)) };
+                        items.insert(key(&format!("{tn}.{}{args}", f.name)), a);
                     }
                 }
                 _ if !it.is_pub => {}
@@ -178,8 +181,8 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
                     items.insert(key(&a.name), plain("type", format!("{}{}", generics(&a.generics), text(sm, it.span))));
                 }
                 ItemKind::Trait(t) => {
-                    let mut a = plain("trait", String::new());
-                    a.members = t.methods.iter().map(|f| (f.name.clone(), sig(sm, f))).chain(t.laws.iter().map(|l| (format!("law {}", l.name), text(sm, l.body.span)))).collect();
+                    let mut a = plain("trait", generics(&t.generics));
+                    a.members = t.assoc.iter().map(|(n, _)| (format!("type {n}"), String::new())).chain(t.methods.iter().map(|f| (f.name.clone(), sig(sm, f)))).chain(t.laws.iter().map(|l| (format!("law {}", l.name), text(sm, l.body.span)))).collect();
                     items.insert(key(&t.name), a);
                 }
                 ItemKind::Actor(ac) => {

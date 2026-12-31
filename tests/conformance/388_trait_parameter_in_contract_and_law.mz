@@ -1,0 +1,39 @@
+// The parameter of a trait in a contract, a default method and a law.
+// expect-output: P(x: 4) P(x: 7)
+trait Scale[T: Zero] {
+  fn scale(self, by: T) -> Self
+    requires T.ok(by)
+
+  fn unscale(self, by: T) -> Self
+
+  fn nothing(self) -> Self = self.scale(T.zero())
+
+  law back(x: Self, k: T) { x.scale(k).unscale(k) == x }
+}
+
+trait Zero {
+  fn zero() -> Self
+  fn ok(x: Self) -> Bool
+}
+
+impl Zero for Int {
+  fn zero() -> Int = 0
+  fn ok(x: Int) -> Bool = x < 100000
+}
+
+record P {
+  x: Int
+}
+
+impl Scale[Int] for P {
+  fn scale(self, by: Int) -> P = P(x: self.x +% by)
+  fn unscale(self, by: Int) -> P = P(x: self.x -% by)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${P(x: 4).nothing()} ${P(x: 4).scale(3)}")
+}
+
+test "x" {
+  assert P(x: 1).scale(1) == P(x: 2)
+}

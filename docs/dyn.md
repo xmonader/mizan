@@ -43,7 +43,9 @@ where `dyn Trait` is written:
 | M0720 | no method has type parameters (`fn pick[T](self, x: T) -> T`) |
 | M0721 | `Self` appears only as the receiver: not in another parameter, not in the result, not nested (`List[Self]`) |
 | M0722 | every method takes `self` (no static functions such as `fn empty() -> Self`) |
-| M0723 | the trait has no associated types (and `dyn Source[Item = Int]` is not syntax) |
+| M0723 | every associated type is given: `dyn Source[Item = Int]` |
+
+The type arguments of a trait are written as in a bound: `dyn Convert[Celsius]`.
 
 Default methods are fine: they run with `self` the value inside the `dyn`, and an impl's override is
 the one dispatched to. The receiver may be `inout self`: the call changes the value inside the `dyn`

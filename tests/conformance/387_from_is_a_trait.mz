@@ -1,0 +1,57 @@
+// `From` is an ordinary trait: generic impls, bounds, and `?` through either.
+// expect-output: Err(AppErr(m: "io bad")) Err(AppErr(m: "code 1")) Ok(4) Err(Wrap(inner: 0)) Ok(6)
+// expect-output: AppErr(m: "code 3") AppErr(m: "code 4") AppErr(m: "io x") Wrap(inner: "a")
+// expect-output: Err(AppErr(m: "code 1")) Err(AppErr(m: "io bad"))
+// expect-output: [AppErr(m: "code 1"), AppErr(m: "code 2")]
+record IoErr {
+  m: String
+}
+
+record AppErr {
+  m: String
+}
+
+record Wrap[T] {
+  inner: T
+}
+
+type Small = Int range 0..=9
+
+impl From[IoErr] for AppErr {
+  fn from(e: IoErr) -> AppErr = AppErr(m: "io ${e.m}")
+}
+
+impl From[Int] for AppErr {
+  fn from(code: Int) -> AppErr = AppErr(m: "code ${code}")
+}
+
+impl[T] From[T] for Wrap[T] {
+  fn from(value: T) -> Wrap[T] = Wrap(inner: value)
+}
+
+fn io(n: Int) -> Result[Int, IoErr] = if n > 0 { Ok(n) } else { Err(IoErr(m: "bad")) }
+
+fn num(n: Int) -> Result[Int, Int] = if n > 1 { Ok(n) } else { Err(n) }
+
+fn app(n: Int) -> Result[Int, AppErr] {
+  let a = io(n)?
+  let b = num(n)?
+  Ok(a + b)
+}
+
+fn wrapped(n: Int) -> Result[Int, Wrap[Int]] = Ok(num(n)? + 1)
+
+fn generic[E: From[IoErr] + From[Int]](n: Int) -> Result[Int, E] = Ok(io(n)? + num(n)?)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${app(0)} ${app(1)} ${app(2)} ${wrapped(0)} ${wrapped(5)}")
+  let s: Small = 4
+  sys.out.print_line(
+    "${AppErr.from(3)} ${AppErr.from(s)} ${AppErr.from(value: IoErr(m: "x"))} ${Wrap.from("a")}",
+  )
+  let r: Result[Int, AppErr] = generic(1)
+  let q: Result[Int, AppErr] = generic(0)
+  sys.out.print_line("${r} ${q}")
+  let f: fn(Int) -> AppErr = AppErr.from
+  sys.out.print_line("${[1, 2].map(f)}")
+}

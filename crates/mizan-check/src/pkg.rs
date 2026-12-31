@@ -909,7 +909,9 @@ fn kinds_of<'m>(t: &'m TypeExpr, defs: &HashMap<&'m str, Vec<&'m TypeExpr>>, see
             kinds_of(r, defs, seen, out);
         }
         // A `dyn` value cannot hold a capability (M0724).
-        TypeKind::Dyn(_) | TypeKind::Macro(_) => {}
+        // Its type arguments are what the methods take and give.
+        TypeKind::Dyn(tr) => tr.types().for_each(|x| kinds_of(x, defs, seen, out)),
+        TypeKind::Macro(_) => {}
     }
 }
 

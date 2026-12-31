@@ -28,7 +28,7 @@ use mizan_syntax::ast::{each_child, item_exprs_mut, visit, visit_mut, Arg, BinOp
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
 pub use desugar::{is_const, is_default, is_literal_const};
-pub use types::{IntKind, Ty};
+pub use types::{IntKind, TraitTy, Ty};
 
 /// Items every program sees. Written in Mizan itself.
 pub const PRELUDE: &str = r#"module prelude
@@ -44,6 +44,11 @@ record IoError {
 
 enum AskError {
   Failed(message: String)
+}
+
+// Makes a value of the type from a `T`. `?` uses it to turn one error type into another.
+trait From[T] {
+  fn from(value: T) -> Self
 }
 
 record Full {
@@ -92,8 +97,9 @@ pub fn core_module(file: u16, next_id: &mut u32) -> (Module, Vec<Diagnostic>) {
 pub enum Res {
     Local,
     Fn { name: String, targs: Vec<Ty> },
-    /// A method of an impl (inherent when `trait_name` is `None`), instance or static.
-    Method { self_ty: Ty, trait_name: Option<String>, name: String, targs: Vec<Ty> },
+    /// A method of an impl (inherent when `trait_name` is `None`), instance or static. The types
+    /// given for the parameters of the trait say which impl it is ([`Traits::key`]).
+    Method { self_ty: Ty, trait_name: Option<String>, trait_args: Vec<Ty>, name: String, targs: Vec<Ty> },
     Builtin(String),
     /// Built-in method that mutates its receiver in place (`push`, `pop`, ...).
     BuiltinMut(String),
@@ -169,7 +175,7 @@ pub struct Annotations {
     pub narrow: HashMap<NodeId, Ty>,
     /// Expressions coerced to `dyn Trait` (docs/dyn.md): the trait and the expression's own
     /// (concrete) type. The backends box the value with that type's implementation of the trait.
-    pub dyn_coerce: HashMap<NodeId, (String, Ty)>,
+    pub dyn_coerce: HashMap<NodeId, (TraitTy, Ty)>,
     /// Method calls `place.m(...)` whose `m` takes `inout self`, so the call changes `place`
     /// (keyed by the call node). Like the built-in `Res::BuiltinMut` methods.
     pub inout_self: HashSet<NodeId>,
@@ -247,6 +253,7 @@ pub struct Ownership {
 #[derive(Debug, Clone)]
 pub struct LawCase {
     pub trait_name: String,
+    pub trait_args: Vec<Ty>,
     pub law_name: String,
     pub impl_ty: Ty,
     pub params: Vec<(String, Ty)>,
@@ -260,13 +267,16 @@ pub struct CheckOutput {
     /// The arguments that calls and record constructions leave to their default values, by the
     /// node of the call; [`fill_defaults`] writes them into the program.
     pub defaults: HashMap<NodeId, Vec<Arg>>,
-    /// Calls of built-ins that name arguments; [`fill_defaults`] removes the names.
+    /// Calls of built-ins that name arguments, and of trait methods whose only argument is named (an
+    /// impl may name it differently); [`fill_defaults`] removes the names.
     pub unnamed: std::collections::HashSet<NodeId>,
     /// Base type of every refinement alias (`Percent` -> `Int`).
     pub refined: HashMap<String, Ty>,
     /// Field types of non-generic records, for value generation.
     pub records: HashMap<String, Vec<(String, Ty)>>,
     pub laws: Vec<LawCase>,
+    /// The impls of traits, to find the one that a method call means.
+    pub traits: Traits,
     /// Types whose `impl Ord` gives an `order_key`.
     pub order_keys: HashSet<String>,
     /// Warnings (`W` codes): reported, but the program still checks.
@@ -274,6 +284,61 @@ pub struct CheckOutput {
     /// List reads `xs[i]` whose bounds check `mizan prove` discharged and that
     /// `--elide-proved-checks` asked the native backends to omit. Empty otherwise.
     pub elided_bounds: HashSet<NodeId>,
+}
+
+/// One impl of a trait: `impl[T] Convert[List[T]] for Box[T]`. The names of its parameters are
+/// [`Ty::Param`]s in its types.
+#[derive(Debug, Clone)]
+pub struct ImplHead {
+    /// The trait part of its key, as [`impl_trait_key`] writes it.
+    pub key: String,
+    pub self_ty: Ty,
+    pub args: Vec<Ty>,
+    pub assoc: Vec<(String, Ty)>,
+    pub generics: Vec<mizan_syntax::ast::Generic>,
+}
+
+/// A trait bound whose trait has associated types.
+#[derive(Debug, Clone)]
+pub struct Bound {
+    pub tr: TraitTy,
+    pub names: Vec<String>,
+    pub assoc: Vec<(String, Ty)>,
+}
+
+/// The traits of a checked program for the backends.
+#[derive(Debug, Clone, Default)]
+pub struct Traits {
+    /// By the trait's name and the outer type.
+    pub impls: HashMap<(String, String), Vec<ImplHead>>,
+    /// The bounds of type parameters that have associated types, by the span of the parameter,
+    /// each with what it says of them: `T: Iter[Item = A]`.
+    pub bounds: HashMap<mizan_syntax::Span, Vec<Bound>>,
+    /// The type parameters of the traits that have some.
+    pub params: HashMap<String, Vec<String>>,
+    /// The associated types of the traits that have some.
+    pub assoc: HashMap<String, Vec<String>>,
+}
+
+impl Traits {
+    /// The impl of `tr[args]` for `t`, whose outer type is `key`. The types are known, so at most
+    /// one impl fits (the checker rejects impls that overlap).
+    fn head(&self, tr: &str, args: &[Ty], key: &str, t: &Ty) -> Option<(&ImplHead, Vec<(String, Ty)>)> {
+        self.impls.get(&(tr.to_string(), key.to_string()))?.iter().find_map(|i| {
+            let mut env = Vec::new();
+            check::bind_params(&i.self_ty, t, &mut env);
+            i.args.iter().zip(args).for_each(|(p, a)| check::bind_params(p, a, &mut env));
+            i.args.iter().zip(args).all(|(p, a)| p.subst(&env) == *a).then_some((i, env))
+        })
+    }
+
+    /// The trait part of the key of the impl of `tr[args]` for `t`: `Convert[Celsius]`.
+    pub fn key(&self, tr: &str, args: &[Ty], t: &Ty) -> String {
+        match args {
+            [] => tr.to_string(),
+            _ => t.outer().and_then(|k| self.head(tr, args, &k, t)).map_or_else(|| "?".into(), |(i, _)| i.key.clone()),
+        }
+    }
 }
 
 /// What a function keeps from its entry for the `old(...)`s of its contracts and body.
@@ -288,6 +353,85 @@ pub struct OldPlan<'a> {
 }
 
 impl CheckOutput {
+    /// The types of the type parameters of `d`, a method of `im` called on the type `t`:
+    /// `trait_args` are the types given for the parameters of the trait, `targs` those of `d`
+    /// itself. The associated types of parameters are there too (`T.Item`).
+    pub fn type_env(&self, im: Option<&mizan_syntax::ast::ImplDecl>, t: Option<&Ty>, trait_args: &[Ty], d: &FnDecl, targs: &[Ty]) -> Vec<(String, Ty)> {
+        let mut env = Vec::new();
+        if let Some(t) = t {
+            env.push(("Self".to_string(), t.clone()));
+        }
+        if let (Some(im), Some(t)) = (im, t) {
+            if let Some((tn, _)) = im.trait_name.as_ref().filter(|_| !im.trait_args.is_empty()) {
+                if let Some((_, own)) = t.outer().and_then(|k| self.traits.head(tn, trait_args, &k, t)) {
+                    env.extend(own);
+                }
+                if let Some(ps) = self.traits.params.get(tn) {
+                    env.extend(ps.iter().map(|p| desugar::copied_param(tn, p)).zip(trait_args.iter().cloned()));
+                }
+            } else if !im.generics.is_empty() {
+                let gn: Vec<String> = im.generics.iter().map(|g| g.name.clone()).collect();
+                bind_type_expr(&im.target, t, &gn, &mut env);
+            }
+            self.assoc_env(&im.generics, &mut env);
+        }
+        env.extend(d.generics.iter().map(|g| g.name.clone()).zip(targs.iter().cloned()));
+        self.assoc_env(&d.generics, &mut env);
+        env
+    }
+
+    /// What the names of the trait `tr` stand for in its impl for `t`: `Self`, its type parameters
+    /// (also in the copies of default methods) and the associated types.
+    pub fn trait_env(&self, tr: &TraitTy, t: &Ty) -> Vec<(String, Ty)> {
+        let mut env = vec![("Self".to_string(), t.clone())];
+        for (p, a) in self.traits.params.get(&tr.name).into_iter().flatten().zip(&tr.args) {
+            env.push((p.clone(), a.clone()));
+            env.push((desugar::copied_param(&tr.name, p), a.clone()));
+        }
+        for an in self.traits.assoc.get(&tr.name).into_iter().flatten() {
+            if let Some(at) = self.assoc_type(tr, t, an) {
+                env.push((format!("Self.{an}"), at));
+            }
+        }
+        env
+    }
+
+    /// Add to `env` what follows from the bounds of the type parameters `gs`: the parameters that
+    /// only occur in `T: Iter[Item = A]`, and the associated types.
+    fn assoc_env(&self, gs: &[mizan_syntax::ast::Generic], env: &mut Vec<(String, Ty)>) {
+        if self.traits.bounds.is_empty() {
+            return;
+        }
+        for g in gs {
+            for b in self.traits.bounds.get(&g.span).into_iter().flatten() {
+                let Some((_, t)) = env.iter().find(|(n, _)| *n == g.name).cloned() else { continue };
+                for an in &b.names {
+                    let Some(at) = self.assoc_type(&b.tr.subst(env), &t, an) else { continue };
+                    if let Some((_, want)) = b.assoc.iter().find(|(n, _)| n == an) {
+                        check::bind_params(want, &at, env);
+                    }
+                    env.push((format!("{}.{an}", g.name), at));
+                }
+            }
+        }
+    }
+
+    /// The associated type `an` of the trait `tr` for the known type `t`.
+    fn assoc_type(&self, tr: &TraitTy, t: &Ty, an: &str) -> Option<Ty> {
+        if let Ty::Dyn(d) = t {
+            return d.assoc_type(an).cloned();
+        }
+        let mut t = t.clone();
+        loop {
+            let key = t.outer()?;
+            if let Some((i, mut env)) = self.traits.head(&tr.name, &tr.args, &key, &t) {
+                self.assoc_env(&i.generics, &mut env);
+                return i.assoc.iter().find(|(n, _)| n == an).map(|(_, a)| a.subst(&env));
+            }
+            t = self.refined.get(&key)?.clone();
+        }
+    }
+
     /// `is_record` tells the names of record types.
     pub fn old_plan<'a>(&self, f: &'a FnDecl, is_record: &dyn Fn(&str) -> bool) -> OldPlan<'a> {
         let mut plan = OldPlan::default();
@@ -375,10 +519,16 @@ pub fn type_expr_text(te: &mizan_syntax::ast::TypeExpr) -> String {
         TypeKind::Named(n, a) => format!("{n}[{}]", list(a)),
         TypeKind::Tuple(ts) => format!("({})", list(ts)),
         TypeKind::Fn(ps, r) => format!("fn({}) -> {}", list(ps), type_expr_text(r)),
-        TypeKind::Dyn(tr) => format!("dyn {tr}"),
+        TypeKind::Dyn(tr) => format!("dyn {}", trait_ref_text(tr)),
         #[allow(unreachable_patterns)]
         _ => "?".into(),
     }
+}
+
+/// Written form of a trait in a bound or after `dyn`.
+pub fn trait_ref_text(tr: &mizan_syntax::ast::TraitRef) -> String {
+    let args: Vec<String> = tr.args.iter().map(type_expr_text).chain(tr.assoc.iter().map(|(n, t)| format!("{n} = {}", type_expr_text(t)))).collect();
+    if args.is_empty() { tr.name.clone() } else { format!("{}[{}]", tr.name, args.join(", ")) }
 }
 
 /// The trait part of an impl's key: the trait name, with its type arguments for `From[E]`.

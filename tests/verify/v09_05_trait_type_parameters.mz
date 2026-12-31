@@ -1,0 +1,46 @@
+// Contracts and laws of a trait with a type parameter, for two impls of one type.
+// expect-proved: 6
+// expect-run: P(x: 4, y: 1)
+module main
+
+trait Scale[T] {
+  fn scale(self, by: T) -> Self
+    ensures self.same(result, by: by)
+
+  fn same(self, other: Self, by: T) -> Bool
+
+  law twice(x: Self, k: T) { x.scale(k) == x.scale(k) }
+}
+
+record P {
+  x: Int
+  y: Int
+}
+
+record F {
+  k: Int
+}
+
+@proved(laws)
+impl Scale[Int] for P {
+  fn scale(self, by: Int) -> P = P(x: self.x +% by, y: self.y)
+  fn same(self, other: P, by: Int) -> Bool = other.x == self.x +% by
+}
+
+@proved(laws)
+impl Scale[F] for P {
+  fn scale(self, by: F) -> P = P(x: self.x, y: self.y +% by.k)
+  fn same(self, other: P, by: F) -> Bool = other.y == self.y +% by.k
+}
+
+@proved fn use(p: P) -> P
+  ensures result.x == p.x +% 3
+= p.scale(3)
+
+@proved fn usef(p: P) -> P
+  ensures result.y == p.y +% 4
+= p.scale(F(k: 4))
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${use(P(x: 1, y: 1))}")
+}

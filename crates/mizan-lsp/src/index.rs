@@ -358,7 +358,11 @@ impl Builder<'_> {
                         _ => "?".to_string(),
                     };
                     let label = match &im.trait_name {
-                        Some((t, _)) => format!("impl {t} for {tn}"),
+                        Some((t, _)) => {
+                            let args: Vec<&str> = im.trait_args.iter().map(|a| &text[a.span.start as usize..a.span.end as usize]).collect();
+                            let args = if args.is_empty() { String::new() } else { format!("[{}]", args.join(", ")) };
+                            format!("impl {t}{args} for {tn}")
+                        }
                         None => format!("impl {tn}"),
                     };
                     let head = Loc { file: it.span.file, start: it.span.start, end: it.span.start };
@@ -539,16 +543,23 @@ impl Walker<'_> {
                 ps.iter().for_each(|x| self.ty(x));
                 self.ty(r);
             }
-            TypeKind::Dyn(tr) => {
-                if let Some(&s) = self.vis.get(tr) {
-                    let l = self.word(t.span, tr);
-                    if l.width() > 0 {
-                        self.r(l, s);
-                    }
-                }
-            }
+            TypeKind::Dyn(tr) => self.trait_ref(tr),
             TypeKind::Macro(_) => {}
         }
+    }
+
+    fn trait_ref(&mut self, tr: &TraitRef) {
+        if let Some(&s) = self.vis.get(&tr.name) {
+            let l = self.word(tr.span, &tr.name);
+            if l.width() > 0 {
+                self.r(l, s);
+            }
+        }
+        tr.types().for_each(|t| self.ty(t));
+    }
+
+    fn generics(&mut self, gs: &[Generic]) {
+        gs.iter().flat_map(|g| &g.bounds).for_each(|b| self.trait_ref(b));
     }
 
     fn pat(&mut self, p: &Pattern, scope: Span) {
@@ -843,6 +854,7 @@ impl Walker<'_> {
     }
 
     fn func(&mut self, f: &FnDecl) {
+        self.generics(&f.generics);
         self.scopes.push(Vec::new());
         for p in &f.params {
             self.param(p, f.span);
@@ -872,6 +884,7 @@ impl Walker<'_> {
                 ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
                 ItemKind::Fn(f) => self.func(f),
                 ItemKind::Record(r) => {
+                    self.generics(&r.generics);
                     r.fields.iter().for_each(|f| self.ty(&f.ty));
                     self.member_scope(&r.name);
                     r.invariants.iter().for_each(|x| self.expr(x));
@@ -888,6 +901,7 @@ impl Walker<'_> {
                     }
                 },
                 ItemKind::Trait(t) => {
+                    self.generics(&t.generics);
                     t.methods.iter().for_each(|f| self.func(f));
                     for l in &t.laws {
                         self.scopes.push(Vec::new());
@@ -899,11 +913,13 @@ impl Walker<'_> {
                     }
                 }
                 ItemKind::Impl(im) => {
+                    self.generics(&im.generics);
                     if let Some((t, sp)) = &im.trait_name {
                         if let Some(&s) = self.vis.get(t) {
                             self.r(self.word(*sp, t), s);
                         }
                     }
+                    im.trait_args.iter().chain(im.assoc.iter().map(|a| &a.1)).for_each(|t| self.ty(t));
                     self.ty(&im.target);
                     im.methods.iter().for_each(|f| self.func(f));
                 }

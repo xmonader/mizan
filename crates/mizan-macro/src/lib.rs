@@ -104,7 +104,8 @@ fn mentions_cap(t: &TypeExpr) -> Option<String> {
         }
         TypeKind::Tuple(xs) => xs.iter().find_map(mentions_cap),
         TypeKind::Fn(ps, r) => ps.iter().find_map(mentions_cap).or_else(|| mentions_cap(r)),
-        TypeKind::Dyn(_) | TypeKind::Macro(_) => None,
+        TypeKind::Dyn(tr) => tr.types().find_map(mentions_cap),
+        TypeKind::Macro(_) => None,
     }
 }
 
@@ -621,7 +622,7 @@ impl<'a> Ex<'a> {
             TypeKind::Named(n, a) => (n.clone(), a.iter().collect()),
             TypeKind::Tuple(xs) => ("Tuple".into(), xs.iter().collect()),
             TypeKind::Fn(ps, r) => ("Fn".into(), ps.iter().chain(std::iter::once(&**r)).collect()),
-            TypeKind::Dyn(tr) => (format!("dyn {tr}"), Vec::new()),
+            TypeKind::Dyn(tr) => (format!("dyn {}", tr.name), tr.types().collect()),
             TypeKind::Macro(u) => (format!("{}!", u.name), Vec::new()),
         };
         vrec("TypeRef", vec![("name", vstr(&name)), ("args", vlist(args.into_iter().map(Self::tref).collect()))])
@@ -643,7 +644,7 @@ impl<'a> Ex<'a> {
     }
 
     fn generics_value(gs: &[Generic]) -> Value<'a> {
-        let bounds = |g: &Generic| vlist(g.bounds.iter().map(|b| vstr(&b.0)).collect());
+        let bounds = |g: &Generic| vlist(g.bounds.iter().map(|b| vstr(&mizan_check::trait_ref_text(b))).collect());
         vlist(gs.iter().map(|g| vrec("GenericInfo", vec![("name", vstr(&g.name)), ("bounds", bounds(g))])).collect())
     }
 
@@ -1005,7 +1006,7 @@ impl<'a> Ex<'a> {
                 ps.iter_mut().for_each(|a| self.expand_type(a, depth));
                 self.expand_type(r, depth);
             }
-            TypeKind::Dyn(_) => {}
+            TypeKind::Dyn(tr) => tr.types_mut().for_each(|a| self.expand_type(a, depth)),
         }
     }
 

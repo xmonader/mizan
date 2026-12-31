@@ -1,0 +1,86 @@
+// Impls that overlap, repeat, are orphans or have the wrong arguments, and uses that do not say which impl.
+// expect-error: M0711
+// expect-error: M0702
+// expect-error: M0706
+// expect-error: M0706
+// expect-error: M0711
+// expect-error: M0711
+// expect-error: M0711
+// expect-error: M0701
+// expect-error: M0707
+// expect-error: M0211
+// expect-error: M0109
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0109
+trait Convert[T] {
+  fn convert(self) -> T
+}
+
+record A {
+  n: Int
+}
+
+record B {
+  n: Int
+}
+
+record Box[T] {
+  value: T
+}
+
+impl Convert[Int] for A {
+  fn convert(self) -> Int = self.n
+}
+
+impl Convert[String] for A {
+  fn convert(self) -> String = "a"
+}
+
+impl Convert[Int] for A {
+  fn convert(self) -> Int = 1
+}
+
+impl[T] Convert[T] for A {
+  fn convert(self) -> T = panic("no")
+}
+
+impl[T] Convert[T] for Box[T] {
+  fn convert(self) -> T = self.value
+}
+
+impl Convert[Int] for Box[String] {
+  fn convert(self) -> Int = 1
+}
+
+impl Convert for B {
+  fn convert(self) -> Int = self.n
+}
+
+impl Convert[Int, Int] for B {
+  fn convert(self) -> Int = self.n
+}
+
+impl[T] Convert[Float64] for B {
+  fn convert(self) -> Float64 = 1.0
+}
+
+impl Convert[Bool] for B {
+  fn convert(self) -> Int = self.n
+}
+
+impl From[Int] for String {
+  fn from(x: Int) -> String = ""
+}
+
+fn need[T: Convert](x: T) -> Unit {}
+
+fn want[T: Convert[Bool]](x: T) -> Bool = x.convert()
+
+fn main(sys: System) -> Unit {
+  let a = A(n: 1)
+  let y = a.convert()
+  let z: Float64 = a.convert()
+  want(a)
+  sys.out.print_line("${a.convert()}")
+}

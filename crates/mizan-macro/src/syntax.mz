@@ -295,6 +295,22 @@ macro fn derive(d: Item, traits: Tokens) -> Items {
   on_lines(out)
 }
 
+// The bound `b` as code: a name, or `Iter[Item = Int]` with its arguments.
+fn __bound(b: String) -> Code {
+  var parts: List[Code] = []
+  var word = ""
+  for c in (b + " ").chars() {
+    if "[](),= ".contains(c) {
+      if word != "" { parts.push(if word == "->" { punct("->") } else { ident(word) }) }
+      word = ""
+      if c != " " { parts.push(punct(c)) }
+    } else {
+      word += c
+    }
+  }
+  seq(parts)
+}
+
 // `T: Ord + Hash`: a type parameter with the bound that a derived `impl` needs added.
 fn __generics(d: Decl, bound: String) -> Code {
   if d.generics.is_empty() {
@@ -306,7 +322,7 @@ fn __generics(d: Decl, bound: String) -> Code {
       bounds.push(bound)
     }
     let name = ident(g.name)
-    if bounds.is_empty() { name } else { seq([name, punct(":"), sep_by(bounds.map(fn(b) => ident(b)), sep: "+")]) }
+    if bounds.is_empty() { name } else { seq([name, punct(":"), sep_by(bounds.map(fn(b) => __bound(b)), sep: "+")]) }
   })
   seq([punct("["), sep_by(params, sep: ","), punct("]")])
 }

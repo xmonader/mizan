@@ -1,6 +1,6 @@
 //! The program as the verifier sees it: functions with their effective verification level,
 //! datatypes, refinement aliases, SMT sorts and the call graph used for termination.
-use mizan_check::{CheckOutput, Res, Ty};
+use mizan_check::{CheckOutput, Res, TraitTy, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::SourceMap;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -16,8 +16,9 @@ pub struct FnInfo<'a> {
     pub ret: Ty,
     /// Declared in the user's file (not the prelude).
     pub user: bool,
-    /// For a method of a trait impl: the trait's name and its declaration of the method.
-    pub trait_sig: Option<(String, &'a FnDecl)>,
+    /// For a method of a trait impl: the trait, with the types given for its parameters, and its
+    /// declaration of the method.
+    pub trait_sig: Option<(TraitTy, &'a FnDecl)>,
     /// For a method of a trait impl: the impl's type (`Self`).
     pub self_ty: Option<Ty>,
 }
@@ -41,8 +42,8 @@ pub struct Prog<'a> {
     /// Every impl of each trait: the key prefix (`Int.Monoid`) of a non-generic impl, `None` for
     /// a generic one (not verified).
     pub trait_impls: HashMap<String, Vec<Option<String>>>,
-    /// Impls whose trait laws are to be proved: (trait, impl type, impl declaration).
-    pub law_impls: Vec<(String, Ty, &'a ImplDecl)>,
+    /// Impls whose trait laws are to be proved: (trait, impl type).
+    pub law_impls: Vec<(TraitTy, Ty)>,
     /// `@proved(laws)` impls that cannot be proved (generic impls).
     pub law_unsupported: Vec<(mizan_syntax::Span, String)>,
 }
@@ -52,7 +53,11 @@ pub fn te_to_ty(te: &TypeExpr, subst: &[(String, Ty)], self_ty: Option<&Ty>) -> 
         TypeKind::Tuple(v) if v.is_empty() => Ty::Unit,
         TypeKind::Tuple(v) => Ty::Tuple(v.iter().map(|t| te_to_ty(t, subst, self_ty)).collect()),
         TypeKind::Fn(ps, r) => Ty::func(ps.iter().map(|t| te_to_ty(t, subst, self_ty)).collect(), te_to_ty(r, subst, self_ty)),
-        TypeKind::Dyn(tr) => Ty::Dyn(tr.clone()),
+        TypeKind::Dyn(tr) => {
+            let args = tr.args.iter().map(|t| te_to_ty(t, subst, self_ty));
+            let assoc = tr.assoc.iter().map(|(n, t)| TraitTy::assoc(n, te_to_ty(t, subst, self_ty)));
+            Ty::Dyn(TraitTy { name: tr.name.clone(), args: args.chain(assoc).collect() })
+        }
         // Macros are expanded before verification.
         TypeKind::Macro(_) => Ty::Unit,
         TypeKind::Named(n, args) => {
@@ -142,13 +147,13 @@ impl<'a> Prog<'a> {
                 match &it.kind {
                     ItemKind::Fn(f) => {
                         let level = if f.kind != FnKind::Normal { Some(Level::Proved) } else { f.level.max(m.level) };
-                        p.add_fn(f, f.name.clone(), None, level, mi > 0);
+                        p.add_fn(f, f.name.clone(), None, &[], level, mi > 0);
                     }
                     ItemKind::Impl(im) if im.trait_name.is_none() => {
                         let target = te_to_ty(&im.target, &[], None);
                         for f in &im.methods {
                             let key = format!("{}.{}", type_name(&target), f.name);
-                            p.add_fn(f, key, Some(&target), f.level.max(m.level), mi > 0);
+                            p.add_fn(f, key, Some(&target), &[], f.level.max(m.level), mi > 0);
                         }
                     }
                     ItemKind::Impl(im) if mi == 0 => {
@@ -158,7 +163,7 @@ impl<'a> Prog<'a> {
                     }
                     ItemKind::Impl(im) => {
                         let tn = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
-                        if !im.generics.is_empty() || !im.trait_args.is_empty() {
+                        if !im.generics.is_empty() {
                             if im.laws || m.laws {
                                 p.law_unsupported.push((im.span, format!("proving the laws of the generic impl of `{tn}` for `{}`", mizan_check::type_expr_text(&im.target))));
                             }
@@ -166,11 +171,13 @@ impl<'a> Prog<'a> {
                             continue;
                         }
                         let target = te_to_ty(&im.target, &[], None);
-                        let prefix = format!("{}.{tn}", type_name(&target));
+                        let tr = TraitTy { name: tn.clone(), args: im.trait_args.iter().map(|t| te_to_ty(t, &[], Some(&target))).collect() };
+                        let prefix = format!("{}.{}", type_name(&target), mizan_check::impl_trait_key(im));
+                        let sub = info.trait_env(&tr, &target);
                         p.trait_impls.entry(tn.clone()).or_default().push(Some(prefix.clone()));
                         let laws = mi > 0 && (im.laws || m.laws);
                         if laws {
-                            p.law_impls.push((tn.clone(), target.clone(), im));
+                            p.law_impls.push((tr.clone(), target.clone()));
                         }
                         let tdecl = p.traits.get(&tn).copied();
                         for f in &im.methods {
@@ -182,14 +189,14 @@ impl<'a> Prog<'a> {
                                 Some(Level::Proved)
                             } else {
                                 if m.level.is_some() {
-                                    p.trait_methods.push(format!("{tn}.{} for {}", f.name, type_name(&target)));
+                                    p.trait_methods.push(format!("{tr}.{} for {}", f.name, type_name(&target)));
                                 }
                                 None
                             };
                             let key = format!("{prefix}.{}", f.name);
-                            p.add_fn(f, key.clone(), Some(&target), level, mi > 0);
+                            p.add_fn(f, key.clone(), Some(&target), &sub, level, mi > 0);
                             if let Some(fi) = p.fns.get_mut(&key) {
-                                fi.trait_sig = sig.map(|s| (tn.clone(), s));
+                                fi.trait_sig = sig.map(|s| (tr.clone(), s));
                                 fi.self_ty = Some(target.clone());
                             }
                         }
@@ -203,8 +210,9 @@ impl<'a> Prog<'a> {
         p
     }
 
-    fn add_fn(&mut self, f: &'a FnDecl, key: String, self_ty: Option<&Ty>, level: Option<Level>, user: bool) {
-        let gs: Vec<(String, Ty)> = f.generics.iter().map(|g| (g.name.clone(), Ty::Param(g.name.clone()))).collect();
+    fn add_fn(&mut self, f: &'a FnDecl, key: String, self_ty: Option<&Ty>, sub: &[(String, Ty)], level: Option<Level>, user: bool) {
+        let own = f.generics.iter().map(|g| (g.name.clone(), Ty::Param(g.name.clone())));
+        let gs: Vec<(String, Ty)> = own.chain(sub.iter().cloned()).collect();
         let params = f
             .params
             .iter()
@@ -271,11 +279,13 @@ impl<'a> Prog<'a> {
         te_to_ty(te, &subst, None)
     }
 
-    pub fn callee_key(res: &Res) -> Option<String> {
+    pub fn callee_key(&self, res: &Res) -> Option<String> {
         match res {
             Res::Fn { name, .. } => Some(name.clone()),
             Res::Method { self_ty, trait_name: None, name, .. } => Some(format!("{}.{}", type_name(self_ty), name)),
-            Res::Method { self_ty, trait_name: Some(t), name, .. } if !matches!(self_ty, Ty::Param(_) | Ty::Dyn(_)) => Some(format!("{}.{t}.{name}", type_name(self_ty))),
+            Res::Method { self_ty, trait_name: Some(t), trait_args, name, .. } if !matches!(self_ty, Ty::Param(_) | Ty::Dyn(_)) => {
+                Some(format!("{}.{}.{name}", type_name(self_ty), self.info.traits.key(t, trait_args, self_ty)))
+            }
             _ => None,
         }
     }
@@ -284,7 +294,7 @@ impl<'a> Prog<'a> {
     pub fn calls_in(&self, e: &Expr, out: &mut Vec<(String, mizan_syntax::Span)>) {
         visit(e, &mut |x| {
             if matches!(x.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Ident(_)) {
-                if let Some(k) = self.info.ann.res.get(&x.id).and_then(Self::callee_key) {
+                if let Some(k) = self.info.ann.res.get(&x.id).and_then(|r| self.callee_key(r)) {
                     if self.fns.contains_key(&k) {
                         out.push((k, x.span));
                     }

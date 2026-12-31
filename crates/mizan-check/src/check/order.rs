@@ -51,7 +51,7 @@ impl<'a> Ck<'a> {
             Ty::Map(a, b) | Ty::Result(a, b) => self.why_not_in(a, tr, seen).or_else(|| self.why_not_in(b, tr, seen)),
             Ty::Tuple(ts) => ts.iter().find_map(|x| self.why_not_in(x, tr, seen)),
             Ty::Param(p) => {
-                let has = self.cx.generics.iter().any(|(n, bs)| n == p && bs.iter().any(|b| b == tr || (tr == "Eq" && is_builtin_trait(b))));
+                let has = self.cx.generics.iter().any(|(n, bs)| n == p && bs.iter().any(|b| b.name == tr || (tr == "Eq" && is_builtin_trait(&b.name))));
                 (!has).then(|| format!("`{p}` can be any type here; add the bound `{p}: {tr}`"))
             }
             Ty::Fn(..) => Some("functions cannot be compared".into()),
@@ -73,7 +73,7 @@ impl<'a> Ck<'a> {
                         };
                         let mut b = Vec::new();
                         bind_params(&info.self_ty, t, &mut b);
-                        info.generics.iter().filter(|(_, bs)| bs.iter().any(|x| x == tr)).find_map(|(g, _)| b.iter().find(|(n, _)| n == g).and_then(|(_, x)| self.why_not_in(x, tr, seen)))
+                        info.generics.params.iter().filter(|(_, bs)| bs.iter().any(|x| x.name == tr)).find_map(|(g, _)| b.iter().find(|(n, _)| n == g).and_then(|(_, x)| self.why_not_in(x, tr, seen)))
                     }
                     Some(TDef::Record { generics, fields }) => {
                         if !seen.insert(t.to_string()) {
@@ -146,7 +146,7 @@ impl<'a> Ck<'a> {
 
     /// `impl Ord for T {}`, `impl Ord for T { fn order_key(self) -> K }` and `impl Hash for T {}`.
     /// The parts of the type are checked by `check_builtin_impls`, once every impl is known.
-    pub(super) fn builtin_trait_impl(&mut self, im: &'a ImplDecl, tn: &str, target: Ty, key: String, generics: Vec<(String, Vec<String>)>, gn: &[String]) {
+    pub(super) fn builtin_trait_impl(&mut self, im: &'a ImplDecl, tn: &str, target: Ty, key: String, generics: Generics, gn: &[String]) {
         if tn == "Eq" {
             self.err("M0701", im.span, "`Eq` cannot be implemented: `==` compares every type by its contents (name another comparison differently)");
             return;
@@ -168,7 +168,7 @@ impl<'a> Ck<'a> {
             if tn != "Ord" || f.name != "order_key" {
                 let hint = if tn == "Ord" { "; `impl Ord` defines the order with `fn order_key(self) -> K`, or by the fields when it is empty" } else { ": the hash is always over the contents" };
                 self.err("M0701", f.name_span, format!("`{}` is not a method of trait `{tn}`{hint}", f.name));
-            } else if !generics.is_empty() {
+            } else if !generics.params.is_empty() {
                 self.err("M0701", f.name_span, "a generic type cannot define `order_key`; leave the impl empty to order it by its fields");
             } else if !sig.has_self || sig.params.len() != 1 || sig.params[0].sink || !sig.generics.is_empty() {
                 self.err("M0701", f.name_span, "`order_key` must be `fn order_key(self) -> K`");
@@ -178,7 +178,7 @@ impl<'a> Ck<'a> {
                 self.err("M0104", f.name_span, "method `order_key` is declared twice");
             }
         }
-        self.impls.insert((tn.to_string(), key), ImplInfo { self_ty: target, generics, assoc: Vec::new(), methods, blocks: BTreeMap::new() });
+        self.impls.insert((tn.to_string(), key), ImplInfo { self_ty: target, trait_name: tn.to_string(), args: Vec::new(), generics, decl: im, assoc: Vec::new(), methods, blocks: BTreeMap::new() });
     }
 
     /// Every part of a type with a derived `Ord` or `Hash` must have it too, and so must the
@@ -206,7 +206,7 @@ impl<'a> Ck<'a> {
                 }
                 let Some(info) = self.impls.get(&(tn.clone(), key.clone())) else { continue };
                 let order_key = info.methods.get("order_key").map(|(s, f)| (s.ret.clone(), f.name_span));
-                self.new_cx(generics, None, Ty::Unit);
+                self.new_cx(generics.params, None, Ty::Unit);
                 // Only data can be ordered: a key computed from a function value could differ from
                 // one call to the next.
                 if let Some(why) = self.why_not(&target, "Eq") {

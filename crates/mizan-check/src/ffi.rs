@@ -22,7 +22,8 @@ pub fn raw_type(t: &TypeExpr) -> Option<&str> {
         }
         TypeKind::Tuple(ts) => ts.iter().find_map(raw_type),
         TypeKind::Fn(ps, r) => ps.iter().find_map(raw_type).or_else(|| raw_type(r)),
-        TypeKind::Dyn(_) | TypeKind::Macro(_) => None,
+        TypeKind::Dyn(tr) => tr.types().find_map(raw_type),
+        TypeKind::Macro(_) => None,
     }
 }
 

@@ -52,7 +52,8 @@ fn mentions(t: &TypeExpr, names: &[&str]) -> bool {
         TypeKind::Named(n, ts) => names.contains(&n.split('.').next().unwrap_or(n)) || ts.iter().any(|t| mentions(t, names)),
         TypeKind::Tuple(ts) => ts.iter().any(|t| mentions(t, names)),
         TypeKind::Fn(ps, r) => ps.iter().any(|t| mentions(t, names)) || mentions(r, names),
-        TypeKind::Dyn(_) | TypeKind::Macro(_) => false,
+        TypeKind::Dyn(tr) => tr.types().any(|t| mentions(t, names)),
+        TypeKind::Macro(_) => false,
     }
 }
 
@@ -62,7 +63,8 @@ fn with_self(t: &mut TypeExpr, to: &TypeExpr) {
         TypeKind::Named(n, _) if n == "Self" => t.kind = to.kind.clone(),
         TypeKind::Named(_, ts) | TypeKind::Tuple(ts) => ts.iter_mut().for_each(|t| with_self(t, to)),
         TypeKind::Fn(ps, r) => ps.iter_mut().chain([&mut **r]).for_each(|t| with_self(t, to)),
-        TypeKind::Dyn(_) | TypeKind::Macro(_) => {}
+        TypeKind::Dyn(tr) => tr.types_mut().for_each(|t| with_self(t, to)),
+        TypeKind::Macro(_) => {}
     }
 }
 
@@ -170,10 +172,12 @@ fn default_values(m: &mut Module, next_id: &mut u32, diags: &mut Vec<Diagnostic>
                 }
             }
             ItemKind::Trait(t) => {
+                let mut open = vec!["Self"];
+                open.extend(t.generics.iter().map(|g| g.name.as_str()));
                 for f in &mut t.methods {
                     for p in &mut f.params {
                         if let (Some(ty), Some(d)) = (&p.ty, &p.default) {
-                            if mentions(ty, &["Self"]) {
+                            if mentions(ty, &open) {
                                 diags.push(Diagnostic::new("M0132", d.span, format!("`{}` cannot have a default value: its type depends on the type that implements `{}`", p.name, t.name)));
                                 p.default = None;
                             }
@@ -308,6 +312,65 @@ fn initializer(f: &FnDecl) -> String {
     if is_default(&f.name) { const_label(f) } else { format!("the initializer of {}", const_label(f)) }
 }
 
+/// The name that the type parameter `p` of `tr`, or of a method of it, has in the copies of
+/// default methods, where an impl can have a parameter `p` of its own.
+pub(crate) fn copied_param(tr: &str, p: &str) -> String {
+    format!("{tr}::{p}")
+}
+
+/// Rename the type parameters `names` in the default method `f` of `tr` ([`copied_param`]).
+fn rename_params(f: &mut FnDecl, tr: &str, names: &[String]) {
+    fn in_name(n: &mut String, tr: &str, names: &[String]) {
+        let head = n.split('.').next().unwrap_or_default();
+        if names.iter().any(|x| x == head) {
+            *n = copied_param(tr, n);
+        }
+    }
+    fn in_type(t: &mut TypeExpr, tr: &str, names: &[String]) {
+        match &mut t.kind {
+            TypeKind::Named(n, ts) => {
+                in_name(n, tr, names);
+                ts.iter_mut().for_each(|t| in_type(t, tr, names));
+            }
+            TypeKind::Tuple(ts) => ts.iter_mut().for_each(|t| in_type(t, tr, names)),
+            TypeKind::Fn(ps, r) => ps.iter_mut().chain([&mut **r]).for_each(|t| in_type(t, tr, names)),
+            TypeKind::Dyn(d) => d.types_mut().for_each(|t| in_type(t, tr, names)),
+            TypeKind::Macro(_) => {}
+        }
+    }
+    let params = |ps: &mut [Param]| ps.iter_mut().filter_map(|p| p.ty.as_mut()).for_each(|t| in_type(t, tr, names));
+    for g in &mut f.generics {
+        in_name(&mut g.name, tr, names);
+        g.bounds.iter_mut().flat_map(TraitRef::types_mut).for_each(|t| in_type(t, tr, names));
+    }
+    params(&mut f.params);
+    f.ret.iter_mut().for_each(|t| in_type(t, tr, names));
+    for e in f.requires.iter_mut().chain(&mut f.ensures).chain(&mut f.decreases).chain(&mut f.body) {
+        visit_mut(e, &mut |x: &mut Expr| match &mut x.kind {
+            ExprKind::Block(ss) => {
+                for s in ss {
+                    if let StmtKind::Let { ty: Some(t), .. } = &mut s.kind {
+                        in_type(t, tr, names);
+                    }
+                }
+            }
+            ExprKind::Lambda { params: ps, ret, .. } => {
+                params(ps);
+                ret.iter_mut().for_each(|t| in_type(t, tr, names));
+            }
+            ExprKind::TypeArgs { targs, .. } => targs.iter_mut().for_each(|t| in_type(t, tr, names)),
+            ExprKind::Channel { elem, .. } => in_type(elem, tr, names),
+            // `T.from(x)`
+            ExprKind::MethodCall { recv, .. } | ExprKind::Field { recv, .. } => {
+                if let ExprKind::Ident(n) = &mut recv.kind {
+                    in_name(n, tr, names);
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
 /// Desugar `mods` in place; `next_id` gives fresh node ids.
 pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
@@ -322,7 +385,12 @@ pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
             if let ItemKind::Trait(t) = &mut it.kind {
                 for f in &mut t.methods {
                     if f.body.is_some() {
-                        defaults.entry(t.name.clone()).or_default().push(f.clone());
+                        let mut copy = f.clone();
+                        let names: Vec<String> = t.generics.iter().chain(&f.generics).map(|g| g.name.clone()).collect();
+                        if !names.is_empty() {
+                            rename_params(&mut copy, &t.name, &names);
+                        }
+                        defaults.entry(t.name.clone()).or_default().push(copy);
                         f.body = None;
                         f.expr_body = false;
                     }

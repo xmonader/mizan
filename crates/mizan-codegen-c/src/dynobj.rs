@@ -2,25 +2,26 @@
 //! of its type's impl (`mz_dyn`); a method call on a `dyn` value goes through a dispatch thunk
 //! with the trait method's C signature, which unboxes the receiver and calls the vtable entry.
 use super::*;
+use mizan_check::TraitTy;
 
 impl<'a> Gen<'a> {
     /// The vtable of the impl of trait `tr` for the concrete type `t`.
-    fn vtable(&mut self, tr: &str, t: &Ty, span: Span) -> String {
+    fn vtable(&mut self, tr: &TraitTy, t: &Ty, span: Span) -> String {
         let key = format!("{tr}|{t:?}");
         if let Some(v) = self.vtables.get(&key) {
             return v.clone();
         }
-        let Some(td) = self.traits.get(tr).copied() else {
+        let Some(td) = self.traits.get(tr.name.as_str()).copied() else {
             self.unsup("M1009", span, &format!("the trait `{tr}` as `dyn`"));
             return "MZ_NO_VTABLE".into();
         };
         let mut entries = Vec::new();
         for m in &td.methods {
-            let Some(d) = self.find_impl(t, &Some(tr.to_string()), &m.name) else {
+            let Some(d) = self.find_impl(t, &Some(tr.name.clone()), tr.params(), &m.name) else {
                 self.unsup("M1009", span, &format!("the method `{}` for `{t}`", m.name));
                 return "MZ_NO_VTABLE".into();
             };
-            let env = self.generic_env(d, &[], Some(t));
+            let env = self.generic_env(d, &[], Some(t), tr.params());
             let c = self.inst(d, env);
             entries.push(format!("(MzAnyFn){}", self.boxed_entry(m, d, &c)));
         }
@@ -56,9 +57,10 @@ impl<'a> Gen<'a> {
     }
 
     /// Box the value of `e` (its concrete type is in the checker's `dyn_coerce`) as `dyn Trait`.
-    pub(crate) fn box_dyn(&mut self, e: &Expr, v: CV, tr: &str, t: &Ty) -> CV {
+    pub(crate) fn box_dyn(&mut self, e: &Expr, v: CV, tr: &TraitTy, t: &Ty) -> CV {
         let t = self.ty_now(t);
-        let vt = self.vtable(tr, &t, e.span);
+        let tr = TraitTy { name: tr.name.clone(), args: tr.args.iter().map(|t| self.ty_now(t)).collect() };
+        let vt = self.vtable(&tr, &t, e.span);
         let tv = self.take(&v);
         let r = self.tmp();
         self.emit(&format!("{r} = mz_dyn(&{vt}, {tv});"));

@@ -815,7 +815,10 @@ impl<'p> Vis<'p> {
                 ps.iter().for_each(|x| self.ty(x));
                 self.ty(r);
             }
-            TypeKind::Dyn(tr) => self.need(tr, &format!("`{tr}`"), t.span),
+            TypeKind::Dyn(tr) => {
+                self.need(&tr.name, &format!("`{}`", tr.name), t.span);
+                tr.types().for_each(|x| self.ty(x));
+            }
             TypeKind::Macro(_) => {}
         }
     }
@@ -1057,6 +1060,7 @@ pub(crate) fn visibility(p: &Mods, out: &CheckOutput) -> Vec<Diagnostic> {
                 ItemKind::Enum(e) => &e.generics,
                 ItemKind::Alias(a) => &a.generics,
                 ItemKind::Impl(im) => &im.generics,
+                ItemKind::Trait(t) => &t.generics,
                 _ => &[],
             };
             v.generics = generics.iter().map(|g| g.name.clone()).collect();
@@ -1088,6 +1092,7 @@ pub(crate) fn visibility(p: &Mods, out: &CheckOutput) -> Vec<Diagnostic> {
                     if let Some((t, sp)) = &im.trait_name {
                         v.need(t, &format!("trait `{t}`"), *sp);
                     }
+                    im.trait_args.iter().chain(im.assoc.iter().map(|a| &a.1)).for_each(|t| v.ty(t));
                     v.ty(&im.target);
                     for f in &im.methods {
                         // A copy of a trait's default method means what it means in the module

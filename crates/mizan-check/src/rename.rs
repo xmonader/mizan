@@ -163,7 +163,7 @@ impl Ren<'_> {
                 ps.iter_mut().for_each(|x| self.ty(x));
                 self.ty(r);
             }
-            TypeKind::Dyn(tr) => self.item_name(tr, t.span),
+            TypeKind::Dyn(tr) => self.trait_ref(tr),
             TypeKind::Macro(_) => {}
         }
     }
@@ -172,14 +172,13 @@ impl Ren<'_> {
     fn generics(&mut self, gs: &mut [Generic]) {
         self.tparams.push(gs.iter().map(|g| g.name.clone()).collect());
         for g in gs {
-            for (b, sp) in &mut g.bounds {
-                self.item_name(b, *sp);
-            }
-            for (tr, _, t) in &mut g.assoc_eq {
-                self.global(tr);
-                self.ty(t);
-            }
+            g.bounds.iter_mut().for_each(|b| self.trait_ref(b));
         }
+    }
+
+    fn trait_ref(&mut self, t: &mut TraitRef) {
+        self.item_name(&mut t.name, t.span);
+        t.types_mut().for_each(|t| self.ty(t));
     }
 
     fn pat(&mut self, p: &mut Pattern) {
@@ -466,6 +465,7 @@ impl Ren<'_> {
             }
             ItemKind::Trait(t) => {
                 self.global(&mut t.name);
+                self.generics(&mut t.generics);
                 t.methods.iter_mut().for_each(|f| self.func(f, false));
                 for l in &mut t.laws {
                     self.push();
@@ -473,6 +473,7 @@ impl Ren<'_> {
                     self.expr(&mut l.body);
                     self.pop();
                 }
+                self.tparams.pop();
             }
             ItemKind::Impl(im) => {
                 self.generics(&mut im.generics);

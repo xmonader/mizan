@@ -632,19 +632,17 @@ impl Fmt<'_> {
                 if g.bounds.is_empty() {
                     g.name.clone()
                 } else {
-                    let b: Vec<String> = g
-                        .bounds
-                        .iter()
-                        .map(|b| {
-                            let eqs: Vec<String> = g.assoc_eq.iter().filter(|q| q.0 == b.0).map(|q| format!("{} = {}", q.1, self.ty(&q.2))).collect();
-                            if eqs.is_empty() { b.0.clone() } else { format!("{}[{}]", b.0, eqs.join(", ")) }
-                        })
-                        .collect();
+                    let b: Vec<String> = g.bounds.iter().map(|b| self.trait_ref(b)).collect();
                     format!("{}: {}", g.name, b.join(" + "))
                 }
             })
             .collect();
         format!("[{}]", v.join(", "))
+    }
+
+    fn trait_ref(&self, t: &TraitRef) -> String {
+        let args = t.args.iter().map(|a| self.ty(a)).chain(t.assoc.iter().map(|(n, a)| format!("{n} = {}", self.ty(a)))).collect::<Vec<_>>();
+        if args.is_empty() { t.name.clone() } else { format!("{}[{}]", t.name, args.join(", ")) }
     }
 
     fn ty(&self, t: &TypeExpr) -> String {
@@ -661,7 +659,7 @@ impl Fmt<'_> {
                     _ => format!("fn({ps}) -> {}", self.ty(r)),
                 }
             }
-            TypeKind::Dyn(tr) => format!("dyn {tr}"),
+            TypeKind::Dyn(tr) => format!("dyn {}", self.trait_ref(tr)),
             TypeKind::Macro(u) => self.snippet(u.span).to_string(),
         }
     }
@@ -948,7 +946,7 @@ impl Fmt<'_> {
                     ms.push((sp.start as usize, sp.end as usize, M::Text(format!("type {n}")), Blank::Preserve));
                 }
                 ms.sort_by_key(|m| m.0);
-                self.braced(format!("{p}trait {}", t.name), ms, t.span.end as usize)
+                self.braced(format!("{p}trait {}{}", t.name, self.generics(&t.generics)), ms, t.span.end as usize)
             }
             ItemKind::Impl(im) => {
                 let mut ms: Vec<(usize, usize, M, Blank)> = im.methods.iter().map(|f| (f.span.start as usize, f.span.end as usize, M::Method(f), Blank::Preserve)).collect();

@@ -4,6 +4,7 @@
 //! `void (ptr out, ptr argv, ptr site)` that calls one method instance with its own (possibly
 //! unboxed) signature. Those entries are only ever called from IR, so no C ABI is involved.
 use super::*;
+use mizan_check::TraitTy;
 
 impl<'a> Gen<'a> {
     fn dyn_shims(&mut self) {
@@ -60,22 +61,22 @@ impl<'a> Gen<'a> {
     }
 
     /// The vtable of the impl of trait `tr` for the concrete type `t`.
-    fn vtable(&mut self, tr: &str, t: &Ty, span: Span) -> String {
+    fn vtable(&mut self, tr: &TraitTy, t: &Ty, span: Span) -> String {
         let key = format!("{tr}|{t:?}");
         if let Some(v) = self.vtables.get(&key) {
             return v.clone();
         }
-        let Some(td) = self.traits.get(tr).copied() else {
+        let Some(td) = self.traits.get(tr.name.as_str()).copied() else {
             self.unsup("M1300", span, &format!("the trait `{tr}` as `dyn`"));
             return "@UNIT".into();
         };
         let mut entries = Vec::new();
         for m in &td.methods {
-            let Some(d) = self.find_impl(t, &Some(tr.to_string()), &m.name) else {
+            let Some(d) = self.find_impl(t, &Some(tr.name.clone()), tr.params(), &m.name) else {
                 self.unsup("M1300", span, &format!("the method `{}` for `{t}`", m.name));
                 return "@UNIT".into();
             };
-            let env = self.generic_env(d, &[], Some(t));
+            let env = self.generic_env(d, &[], Some(t), tr.params());
             let c = self.inst(d, env);
             let ent = self.dyn_entry(d, &c);
             entries.push(format!("ptr @{ent}"));
@@ -90,10 +91,11 @@ impl<'a> Gen<'a> {
     }
 
     /// Box `v` (of the concrete type `t`) as `dyn tr`.
-    pub(crate) fn box_dyn(&mut self, e: &Expr, v: Val, tr: &str, t: &Ty) -> Val {
+    pub(crate) fn box_dyn(&mut self, e: &Expr, v: Val, tr: &TraitTy, t: &Ty) -> Val {
+        let tr = TraitTy { name: tr.name.clone(), args: tr.args.iter().map(|t| self.ty_now(t)).collect() };
         self.dyn_shims();
         let t = self.ty_now(t);
-        let vt = self.vtable(tr, &t, e.span);
+        let vt = self.vtable(&tr, &t, e.span);
         let x = self.take(&v);
         let o = self.tmpv();
         self.emit(&format!("call void @mzl_dyn(ptr {o}, ptr {vt}, ptr {x})"));

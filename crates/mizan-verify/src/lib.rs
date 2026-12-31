@@ -542,8 +542,8 @@ fn prove_all(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
         out.diags.extend(lw.diags);
     }
-    for (tn, target, _) in &p.law_impls {
-        let Some(t) = p.traits.get(tn) else { continue };
+    for (tn, target) in &p.law_impls {
+        let Some(t) = p.traits.get(&tn.name) else { continue };
         for law in &t.laws {
             out.functions += 1;
             let mut lw = Lw::new(&p);
