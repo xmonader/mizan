@@ -1,6 +1,6 @@
 // webh2: a `pkg/web` App served over HTTP/2 and HTTP/1.1 on one port.
 //
-// ```
+// ```text
 // webh2_serve_tls(app, l: listener, clock: sys.clock)
 // ```
 module main
