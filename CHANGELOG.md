@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.regex` is five to six times as fast on searches through long texts and many lines.
 - `Bytes.from_latin1`. The bytes of a literal (`from_text`, `from_latin1`, `embed_bytes!`) are static
   data, made once and shared.
 - `pkg/jsonrpc`: JSON-RPC 2.0 server and client with batches, limits, two framings and HTTP.

@@ -29,6 +29,9 @@ enum RxInst {
   RxBol
   RxEol
   RxMatch
+  // Never run; the last of a program. The characters below 256 that a match can start with, a
+  // non-zero byte for each; empty when a match can start anywhere.
+  RxStarts(first: Bytes)
 }
 
 enum RxNode {
@@ -47,11 +50,6 @@ record RxP {
   cs: List[Int]
   pos: Int
   groups: Int
-}
-
-record RxThread {
-  pc: Int
-  caps: List[Int]
 }
 
 fn rx_err(p: RxP, message: String) -> RegexError = RegexError(message: message, offset: p.pos)
@@ -309,35 +307,134 @@ fn rx_class_has(ranges: List[(Int, Int)], c: Int) -> Bool {
   false
 }
 
-// Add `start` and every thread reachable from it without consuming input, in priority order.
+fn rx_starts(prog: List[RxInst]) -> Bytes {
+  match prog[prog.len() - 1] {
+    RxStarts(first: f) => f
+    _ => Bytes.empty()
+  }
+}
+
+// The `first` of a program: what the instructions read that are reached without reading.
+fn rx_first(prog: List[RxInst]) -> Bytes {
+  var flags = Bytes.zeros(256)
+  var seen: List[Bool] = []
+  for x in prog {
+    seen.push(false)
+  }
+  var stack: List[Int] = [0]
+  while not stack.is_empty() {
+    let pc = stack.pop().or(0)
+    if not seen[pc] {
+      seen[pc] = true
+      match prog[pc] {
+        RxChar(c: c) => { if c < 256 { flags[c] = 1 } }
+        RxClass(ranges: rs, negated: neg) => {
+          if neg { return Bytes.empty() }
+          for r in rs {
+            var c = r.0
+            while c <= r.1 and c < 256 {
+              flags[c] = 1
+              c += 1
+            }
+          }
+        }
+        RxJmp(x: x) => stack.push(x)
+        RxSplit(x: x, y: y) => {
+          stack.push(x)
+          stack.push(y)
+        }
+        RxSave(slot: s) => stack.push(pc + 1)
+        // It reads any character, none, or asks where it is.
+        _ => return Bytes.empty()
+      }
+    }
+  }
+  flags
+}
+
+// The next position from `pos` where a match can start. A character past 255 always can.
+fn rx_skip(first: Bytes, cs: List[Int], pos: Int) -> Int {
+  var at = pos
+  while at < cs.len() {
+    let c = cs[at]
+    if c >= 256 or first[c] != 0 { break }
+    at += 1
+  }
+  at
+}
+
+// Whether the instruction at `pc` reads the character `c`.
+fn rx_reads(prog: List[RxInst], pc: Int, c: Int) -> Bool {
+  match prog[pc] {
+    RxChar(c: want) => c == want
+    RxAny => c != 10
+    RxClass(ranges: rs, negated: neg) => rx_class_has(rs, c: c) != neg
+    _ => false
+  }
+}
+
+// The threads that wait for a character, in priority order, with what each has captured.
+record RxList {
+  pcs: List[Int]
+  caps: List[List[Int]]
+}
+
+// Add the thread at `start` and every thread reachable from it without consuming input, in
+// priority order.
 fn rx_add(
   prog: List[RxInst],
-  inout list: List[RxThread],
+  inout list: RxList,
   inout mark: List[Int],
   gen: Int,
-  start: RxThread,
+  start: Int,
+  caps: List[Int],
   pos: Int,
   len: Int,
 ) {
-  var stack: List[RxThread] = [start]
-  while not stack.is_empty() {
-    let t = stack.pop().or(start)
-    if mark[t.pc] != gen {
-      mark[t.pc] = gen
-      match prog[t.pc] {
-        RxJmp(x: x) => stack.push(RxThread(pc: x, caps: t.caps))
+  var pc = start
+  var c = caps
+  // The other ways of the splits that were passed, the latest on top.
+  var later: List[(Int, List[Int])] = []
+  while true {
+    var go = false
+    if mark[pc] != gen {
+      mark[pc] = gen
+      match prog[pc] {
+        RxJmp(x: x) => {
+          pc = x
+          go = true
+        }
         RxSplit(x: x, y: y) => {
-          stack.push(RxThread(pc: y, caps: t.caps))
-          stack.push(RxThread(pc: x, caps: t.caps))
+          later.push((y, c))
+          pc = x
+          go = true
         }
         RxSave(slot: s) => {
-          var c = t.caps
           c[s] = pos
-          stack.push(RxThread(pc: t.pc + 1, caps: c))
+          pc += 1
+          go = true
         }
-        RxBol => { if pos == 0 { stack.push(RxThread(pc: t.pc + 1, caps: t.caps)) } }
-        RxEol => { if pos == len { stack.push(RxThread(pc: t.pc + 1, caps: t.caps)) } }
-        _ => list.push(t)
+        RxBol => {
+          go = pos == 0
+          pc += 1
+        }
+        RxEol => {
+          go = pos == len
+          pc += 1
+        }
+        _ => {
+          list.pcs.push(pc)
+          list.caps.push(c)
+        }
+      }
+    }
+    if not go {
+      match later.pop() {
+        Some(t) => {
+          pc = t.0
+          c = t.1
+        }
+        None => { break }
       }
     }
   }
@@ -345,6 +442,7 @@ fn rx_add(
 
 fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
   let n = cs.len()
+  let first = rx_starts(re.prog)
   var blank: List[Int] = []
   var i = 0
   while i < 2 * (re.groups + 1) {
@@ -356,46 +454,33 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
     mark.push(0)
   }
   var gen = 1
-  var clist: List[RxThread] = []
-  rx_add(
-    re.prog,
-    list: inout clist,
-    mark: inout mark,
-    gen: gen,
-    start: RxThread(pc: 0, caps: blank),
-    pos: from,
-    len: n,
-  )
+  var clist = RxList(pcs: [], caps: [])
+  var pos = if first.is_empty() { from } else { rx_skip(first, cs: cs, pos: from) }
+  rx_add(re.prog, list: inout clist, mark: inout mark, gen: gen, start: 0, caps: blank, pos: pos, len: n)
   var matched: Option[List[Int]] = None
-  var pos = from
   // Without a match, a later position may start one even when no thread is left (`$`).
-  while matched.is_none() or not clist.is_empty() {
+  while matched.is_none() or not clist.pcs.is_empty() {
     gen += 1
-    var nlist: List[RxThread] = []
+    var nlist = RxList(pcs: [], caps: [])
     var k = 0
-    var stop = false
-    while k < clist.len() and not stop {
-      let t = clist[k]
-      var step = false
-      match re.prog[t.pc] {
+    while k < clist.pcs.len() {
+      let pc = clist.pcs[k]
+      match re.prog[pc] {
         RxMatch => {
-          matched = Some(t.caps)
-          stop = true
-        }
-        RxChar(c: c) => { step = pos < n and cs[pos] == c }
-        RxAny => { step = pos < n and cs[pos] != 10 }
-        RxClass(ranges: rs, negated: neg) => {
-          step = pos < n and rx_class_has(rs, c: cs[pos]) != neg
+          // The threads after this one have less priority.
+          matched = Some(clist.caps[k])
+          break
         }
         _ => ()
       }
-      if step {
+      if pos < n and rx_reads(re.prog, pc: pc, c: cs[pos]) {
         rx_add(
           re.prog,
           list: inout nlist,
           mark: inout mark,
           gen: gen,
-          start: RxThread(pc: t.pc + 1, caps: t.caps),
+          start: pc + 1,
+          caps: clist.caps[k],
           pos: pos + 1,
           len: n,
         )
@@ -405,19 +490,99 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
     if pos >= n { break }
     pos += 1
     if matched.is_none() {
-      rx_add(
-        re.prog,
-        list: inout nlist,
-        mark: inout mark,
-        gen: gen,
-        start: RxThread(pc: 0, caps: blank),
-        pos: pos,
-        len: n,
-      )
+      if nlist.pcs.is_empty() and not first.is_empty() {
+        pos = rx_skip(first, cs: cs, pos: pos)
+        gen += 1
+      }
+      rx_add(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: 0, caps: blank, pos: pos, len: n)
     }
     clist = nlist
   }
   matched
+}
+
+// As `rx_add`, for a search that asks only whether there is a match: true when one was reached.
+fn rx_reach(
+  prog: List[RxInst],
+  inout list: List[Int],
+  inout mark: List[Int],
+  gen: Int,
+  start: Int,
+  pos: Int,
+  len: Int,
+) -> Bool {
+  var pc = start
+  var later: List[Int] = []
+  while true {
+    var go = false
+    if mark[pc] != gen {
+      mark[pc] = gen
+      match prog[pc] {
+        RxJmp(x: x) => {
+          pc = x
+          go = true
+        }
+        RxSplit(x: x, y: y) => {
+          later.push(y)
+          pc = x
+          go = true
+        }
+        RxSave(slot: s) => {
+          pc += 1
+          go = true
+        }
+        RxBol => {
+          go = pos == 0
+          pc += 1
+        }
+        RxEol => {
+          go = pos == len
+          pc += 1
+        }
+        RxMatch => return true
+        _ => list.push(pc)
+      }
+    }
+    if not go {
+      match later.pop() {
+        Some(p) => { pc = p }
+        None => { break }
+      }
+    }
+  }
+  false
+}
+
+fn rx_test(re: Regex, cs: List[Int]) -> Bool {
+  let n = cs.len()
+  let first = rx_starts(re.prog)
+  var mark: List[Int] = []
+  for x in re.prog {
+    mark.push(0)
+  }
+  var gen = 1
+  var clist: List[Int] = []
+  var pos = if first.is_empty() { 0 } else { rx_skip(first, cs: cs, pos: 0) }
+  if rx_reach(re.prog, list: inout clist, mark: inout mark, gen: gen, start: 0, pos: pos, len: n) { return true }
+  while pos < n {
+    gen += 1
+    var nlist: List[Int] = []
+    for pc in clist {
+      if rx_reads(re.prog, pc: pc, c: cs[pos]) {
+        if rx_reach(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: pc + 1, pos: pos + 1, len: n) {
+          return true
+        }
+      }
+    }
+    pos += 1
+    if nlist.is_empty() and not first.is_empty() {
+      pos = rx_skip(first, cs: cs, pos: pos)
+      gen += 1
+    }
+    if rx_reach(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: 0, pos: pos, len: n) { return true }
+    clist = nlist
+  }
+  false
 }
 
 fn rx_expand(rep: String, caps: List[Int], text: String) -> String {
@@ -458,11 +623,12 @@ impl Regex {
     var prog: List[RxInst] = []
     rx_emit(inout prog, node: RxGroup(body: [node], index: 0))?
     prog.push(RxMatch)
+    prog.push(RxStarts(first: rx_first(prog)))
     Ok(Regex(pattern: pattern, prog: prog, groups: p.groups))
   }
 
   // Whether the pattern occurs anywhere in `text`.
-  fn is_match(self, text: String) -> Bool = rx_run(self, cs: text.codes(), from: 0).is_some()
+  fn is_match(self, text: String) -> Bool = rx_test(self, cs: text.codes())
 
   // The first match in `text`.
   fn find(self, text: String) -> Option[Match] {
