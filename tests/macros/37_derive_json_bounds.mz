@@ -1,0 +1,30 @@
+// A field without a JSON form, a type argument without one, and a refinement that says nothing
+// about how it is read.
+// expect-error: M0105
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+type Percent = Int range 0..=100
+
+record Plain {
+  n: Int
+}
+
+@derive(Json)
+record Has {
+  plain: Plain
+}
+
+@derive(Json)
+record Rate {
+  p: Percent
+}
+
+@derive(Json)
+record Page[T] {
+  items: List[T]
+}
+
+fn main() -> Unit {
+  let _ = Page(items: [Plain(n: 1)]).to_json()
+}

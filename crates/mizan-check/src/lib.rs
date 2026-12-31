@@ -655,8 +655,9 @@ pub fn std_modules(sm: &mut SourceMap, mods: &[Module], next_id: &mut u32) -> (V
         }
         let Some((_, src)) = STD_SOURCES.iter().find(|(n, _)| *n == p) else { continue };
         let f = sm.add(&format!("<{p}>"), src);
-        let (m, d) = mizan_syntax::parse_file(f, src, next_id);
+        let (mut m, d) = mizan_syntax::parse_file(f, src, next_id);
         diags.extend(d);
+        diags.extend(expand(f, src, &mut m, next_id, &[]));
         want.extend(m.imports.iter().map(|i| i.path.join(".")));
         out.push(m);
     }

@@ -107,11 +107,11 @@ fn expand_shows_hygienic_names() {
 }
 
 #[test]
-fn derive_json_brings_its_runtime_once() {
+fn derive_json_imports_std_json_once() {
     let (code, out, err) = mizan(&["expand", "19_derive_json_record.mz"], &root().join("tests/macros"));
     assert_eq!(code, 0, "{err}");
-    assert_eq!(out.matches("enum JsonValue").count(), 1, "{out}");
-    assert!(out.contains("fn from_json(") && out.contains("-> Result[User, String]"), "{out}");
+    assert_eq!(out.matches("import std.json.{Json, JsonData}").count(), 1, "{out}");
+    assert!(out.contains("impl JsonData for User") && out.contains("-> Result[User, String]"), "{out}");
 }
 
 #[test]

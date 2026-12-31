@@ -5,6 +5,11 @@ the README.
 
 ## Unreleased
 
+- `@derive` works on generic records and enums, and in std modules. `@derive(Json)` accepts `Float64`,
+  `Map[String, V]`, `Secret[T]` and refinement and distinct types, uses the default values of fields
+  for missing keys, takes other names (`Json(user_id: "userId")`) and says where an error is. It
+  implements the new trait `std.json.JsonData`. **Breaking:** `JsonValue` and `json_parse` are gone,
+  use `std.json.Json` ([docs/macros.md](docs/macros.md#built-in-macros)).
 - A refinement type no longer has a trait through its base type when the trait makes values of `Self`:
   `T.make(500)` could give a `Percent` of 500 (M0701, write an `impl` for the refinement).
 - Several `impl` blocks of one generic type each keep their own bounds.

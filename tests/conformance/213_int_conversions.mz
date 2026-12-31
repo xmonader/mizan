@@ -12,7 +12,7 @@
 // expect-output: 42 42 3.0
 // expect-output: 7
 // expect-output: Pkt(id: 65535, ttl: -3) false 1 {"id":65535,"ttl":-3}
-// expect-output: Ok(Pkt(id: 65535, ttl: -3)) Err("70000 is outside the range of UInt16 (0..=65535)")
+// expect-output: Ok(Pkt(id: 65535, ttl: -3)) Err("`id`: 70000 is outside the range of UInt16 (0..=65535)")
 fn bump(n: Nat) -> UInt64 = UInt64.from(n) + 1
 
 // Derived order and JSON for sized fields: JSON reads a number and narrows it with `try_from`.

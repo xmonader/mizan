@@ -1,0 +1,25 @@
+// Derived JSON of the types of the prelude, checked when they are read.
+// expect-output: {"n":0,"k":2,"path":"a/b","xs":[1],"small":3}
+// expect-output: true
+// expect-output: Err("`n`: -1 is outside the range of Nat (0..)")
+// expect-output: Err("`xs`: [] does not satisfy `it.len() > 0` required by NonEmpty")
+@derive(Json)
+record P {
+  n: Nat
+  k: Positive
+  path: Path
+  xs: NonEmpty[Int]
+  small: UInt8
+}
+
+fn main(sys: System) -> Unit {
+  let xs = match NonEmpty.check([1]) {
+    Ok(v) => v
+    Err(_) => return
+  }
+  let p = P(n: 0, k: 2, path: Path.from("a/b"), xs: xs, small: 3)
+  sys.out.print_line(p.to_json())
+  sys.out.print_line("${P.from_json(p.to_json()) == Ok(p)}")
+  sys.out.print_line("${P.from_json("{\"n\": -1}")}")
+  sys.out.print_line("${P.from_json("{\"n\": 1, \"k\": 1, \"path\": \"\", \"xs\": []}")}")
+}

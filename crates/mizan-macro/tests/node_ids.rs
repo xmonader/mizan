@@ -1,4 +1,4 @@
-//! Every expression of a program, imported std modules and desugared constants included, has its
+//! Every expression of a program, imported std modules, macro expansions and desugared constants included, has its
 //! own node id: the checker's results are keyed by it.
 use mizan_syntax::ast::{item_exprs_mut, visit_mut, Expr};
 use mizan_syntax::SourceMap;
@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 #[test]
 fn node_ids_are_unique_with_every_std_module() {
+    mizan_macro::install();
     let mut bad = Vec::new();
     for (name, src) in mizan_check::STD_SOURCES {
         let item = src.lines().find_map(|l| l.strip_prefix("pub record ").or(l.strip_prefix("pub enum "))).map(|l| l.split([' ', '[']).next().unwrap());

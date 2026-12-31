@@ -1513,7 +1513,8 @@ impl<'a> Ck<'a> {
             }
             if !self.satisfies(&z, &tr) {
                 let d = Diagnostic::new("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
-                self.diags.push(match self.why_not(&z, &tr).or_else(|| self.why_not_refined(&z, &tr)) {
+                let derive = (tr == "JsonData" && matches!(z, Ty::Named(..))).then(|| format!("put `@derive(Json)` on the declaration of `{z}`"));
+                self.diags.push(match self.why_not(&z, &tr).or(derive).or_else(|| self.why_not_refined(&z, &tr)) {
                     Some(why) => d.with_note(why),
                     None => d,
                 });
@@ -3307,6 +3308,11 @@ impl<'a> Ck<'a> {
         if option_like && name == "unwrap_or" {
             if let Some(d) = self.diags.pop() {
                 self.diags.push(d.with_note("use `.or(x)`: the value, or `x` when there is none"));
+            }
+        }
+        if matches!(name, "to_json" | "to_json_value") && matches!(z, Ty::Named(..)) {
+            if let Some(d) = self.diags.pop() {
+                self.diags.push(d.with_note(format!("put `@derive(Json)` on the declaration of `{z}`")));
             }
         }
         for a in args {

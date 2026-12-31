@@ -369,7 +369,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.file` | `File`, an open file; [see below](#stdfile-open-files-all-backends-but-wasm) | interpreter, C and LLVM on Unix; not wasm (`M1004`) |
 | `std.process` | `ProcessOutput { status, stdout, stderr }` | types only |
 | `std.time` | `Instant { unix_millis }` with `add`, `sub`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
-| `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
+| `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null`; the trait `JsonData` (`to_json()`, `from_json(text)`) for typed values, see [`@derive(Json)`](macros.md#built-in-macros); `field(key)` and `field_or(key, default:)` read one field as a type | both |
 | `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
 | `std.cli` | declarative argument parsing: `CliSpec`, `CliMatches`, `CliError`; see below | both |
 | `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
@@ -857,12 +857,10 @@ builds; a native program that uses it links that library (Unix only; not wasm, `
 | --- | --- |
 | `Secret.new(value)` | wrap it |
 | `s.expose()` | the value; what is done with it is no longer masked |
-| `s.to_json()` | the JSON string `"***"` |
 
 A secret displays as `***`: alone, inside a record, list, tuple or variant, and among the values
 that panic, assertion and contract messages list. `@derive(Json)` writes a `Secret` field as
-`"***"` and reads a `Secret[String]` from a string (but refuses `"***"`); a `Secret` of another
-type cannot be read from JSON. `==` compares the values, not in constant time.
+`"***"` and reads a `Secret[T]` as a `T` (but refuses `"***"`). `==` compares the values, not in constant time.
 
 This guards against printing by accident. It does not stop code that calls `expose()`, a copy made
 with `expose()` prints like any value, and nothing wipes a secret from memory. `PgConfig` and

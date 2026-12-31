@@ -1,0 +1,25 @@
+// What `Json(...)` in a derive can say.
+// expect-error: M1105
+// expect-error: M1105
+// expect-error: M1105
+// expect-error: M1105
+@derive(Json(nmae: "n"))
+record A {
+  name: String
+}
+
+@derive(Json(x: "y"))
+record B {
+  x: Int
+  y: Int
+}
+
+@derive(Json(x))
+record C {
+  x: Int
+}
+
+@derive(Ord)
+type D = Int range 0..=9
+
+fn main() -> Unit {}

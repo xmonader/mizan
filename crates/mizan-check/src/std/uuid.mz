@@ -10,14 +10,11 @@ pub record UuidError {
 
 // The 128 bits as two halves, `hi` holding the first eight bytes. The order is that of the bytes
 // (and of the lower-case text), so version 7 UUIDs sort by their time.
+@derive(Ord, Hash)
 pub record Uuid {
   hi: UInt64
   lo: UInt64
 }
-
-impl Ord for Uuid {}
-
-impl Hash for Uuid {}
 
 // The number made of the bytes `b[lo..<lo + n]`, the first one highest.
 fn uu_word(b: Bytes, lo: Int, n: Int) -> UInt64 {

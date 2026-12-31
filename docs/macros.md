@@ -238,7 +238,7 @@ Names ending in `__` and digits are reserved for hygiene; passing one to a macro
 
 - `assert_eq!(a, b)` and `assert_ne!(a, b)` expand to an `assert` over two hygienic locals; a
   failure shows the use (`assertion failed: `assert_eq!(add(1, b: 2), 4)``) and both values.
-- `@derive(Eq, Show, Hash, Ord, Json)` on a non-generic record or enum, written as Mizan macros in
+- `@derive(Eq, Show, Hash, Ord, Json)` on a record or enum, written as Mizan macros in
   `syntax.mz`. Each adds an `impl`:
 
 | Derive | Methods |
@@ -247,16 +247,45 @@ Names ending in `__` and digits are reserved for hygiene; passing one to a macro
 | `Show` | `show(self) -> String` (the same text as `"${x}"`) |
 | `Hash` | `impl Hash for T {}`: `hash(self) -> Int`, FNV-1a of the shown value, stable across runs; equal values hash equal |
 | `Ord` | `impl Ord for T {}`: `<`, `compare`, `sort`, `Map` keys and the rest of [comparing values](stdlib.md#comparing-values), by fields in order, enums by variant order, then fields; also `variant_index` for enums |
-| `Json` | `to_json(self) -> String`, `T.from_json(s: String) -> Result[T, String]`, `T.from_json_value(j: JsonValue)` |
+| `Json` | `impl JsonData for T` ([std.json](stdlib.md)): `x.to_json() -> String`, `T.from_json(s: String) -> Result[T, String]`, `x.to_json_value() -> Json`, `T.from_json_value(j: Json)` |
+
+A type parameter gets the derived trait as a bound, next to its own: `@derive(Json)` on
+`record Page[T]` writes `impl[T: JsonData] JsonData for Page[T]`. `Show` needs none.
 
 JSON: records are objects in field order, unit variants are strings (`"Dot"`), other variants are
-one-field objects (`{"Rect":{"w":3,"h":4}}`). Supported field types are `Int`, the sized integers
-(written as numbers, read with `T.try_from`, so an out-of-range number is an `Err`), `Bool`, `String`,
-`List[T]`, `Option[T]` (`null`, and a missing key reads as `None`) and other derived types,
-nested freely. A module that derives `Json` gets the run-time support from
-`crates/mizan-macro/src/json.mz` (`JsonValue`, `json_parse` and helpers) added once. Parsing
-accepts any JSON whitespace, keys in any order and the escapes `\" \\ \/ \n \t \r`, and reports
-the first problem as `Err` (wrong type, missing field, unknown variant, trailing text).
+one-field objects (`{"Rect":{"w":3,"h":4}}`). A field can have any type that implements `JsonData`:
+
+| Type | JSON |
+|---|---|
+| `Int`, sized integers | number; one out of range is an `Err`. A `UInt64` above the largest `Int` is a string |
+| `Float64` | number; NaN and the infinities are written as `null`, which is not read back |
+| `Bool`, `String`, `Path` | `true`, string |
+| `List[T]`, `NonEmpty[T]`, `Bytes` | list; of numbers for `Bytes` |
+| `Map[String, V]` | object, keys in the order of the map |
+| `Option[T]` | `null` for `None`; a missing key reads as `None` |
+| `Secret[T]` | written as `"***"`, which is not read back |
+| `Json` | itself |
+| a type with `@derive(Json)` | as derived |
+
+`@derive(Json)` also goes on `type Percent = Int range 0..=100` (the value is checked when it is read)
+and on `type Meters = distinct Float64`. For any other type write `impl JsonData for T`, with
+`to_json_value` and `from_json_value`.
+
+A missing key takes the default value of the field, if it has one. `Json(...)` gives fields and
+variants other names in JSON:
+
+```mizan
+@derive(Json(user_id: "userId"))
+record Page[T] {
+  user_id: Int
+  items: List[T]
+  size: Int = 20
+}
+```
+
+`Page.from_json(text)` reports the first problem and where it is: ``Err("`items[2]`: expected an
+integer")``, ``Err("missing field `userId`")``. Unknown keys are ignored. The macro adds
+`import std.json.{Json, JsonData}` to the module.
 
 Two built-in string methods support derives and are usable anywhere: `s.chars()` (a list of
 one-character strings) and `s.hash()`.

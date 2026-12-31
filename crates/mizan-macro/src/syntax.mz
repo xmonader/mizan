@@ -22,6 +22,13 @@ record FieldInfo {
   name: String
   ty: Code
   tref: TypeRef
+  // The default value of a record field, or no tokens.
+  default: Code
+}
+
+record GenericInfo {
+  name: String
+  bounds: List[String]
 }
 
 record VariantInfo {
@@ -32,7 +39,8 @@ record VariantInfo {
 record Decl {
   kind: String
   name: String
-  generic: Bool
+  // The type parameters, as declared: `T` or `T: Ord`.
+  generics: List[GenericInfo]
   fields: List[FieldInfo]
   variants: List[VariantInfo]
   code: Code
@@ -255,37 +263,67 @@ macro fn assert_ne(left: Expr, right: Expr) -> Expr {
 }
 
 macro fn derive(d: Item, traits: Tokens) -> Items {
-  if d.kind != "record" and d.kind != "enum" {
-    return fail("`@derive` applies to records and enums")
+  if d.kind == "alias" or d.kind == "distinct" {
+    return if text_of(traits) == "Json" { __derive_json_type(d) } else { fail("only Json can be derived for a `type`; it has the other traits of the type it is made of") }
   }
-  if d.generic {
-    return fail("`@derive` does not support generic types yet")
+  if d.kind != "record" and d.kind != "enum" {
+    return fail("`@derive` applies to records, enums and types")
   }
   var out: List[Code] = []
-  for t in traits.toks {
-    if t.kind == "ident" {
-      if t.text == "Eq" {
+  var c = cursor(traits)
+  while not at_end(c) {
+    let kind = peek_kind(c)
+    let name = peek_text(c)
+    let _ = take_tok(inout c)
+    if kind == "ident" {
+      if name == "Eq" {
         out.push(__derive_eq(d))
-      } else if t.text == "Show" {
+      } else if name == "Show" {
         out.push(__derive_show(d))
-      } else if t.text == "Hash" {
+      } else if name == "Hash" {
         out.push(__derive_hash(d))
-      } else if t.text == "Ord" {
+      } else if name == "Ord" {
         out.push(__derive_ord(d))
-      } else if t.text == "Json" {
-        out.push(__derive_json(d))
+      } else if name == "Json" {
+        let keys = __json_keys(d, c: inout c)
+        out.push(if code_len(keys.err) > 0 { keys.err } else { __derive_json(d, keys: keys.names) })
       } else {
-        return fail("cannot derive `" + t.text + "`; derivable: Eq, Show, Hash, Ord, Json")
+        return fail("cannot derive `" + name + "`; derivable: Eq, Show, Hash, Ord, Json")
       }
     }
   }
   on_lines(out)
 }
 
+// `T: Ord + Hash`: a type parameter with the bound that a derived `impl` needs added.
+fn __generics(d: Decl, bound: String) -> Code {
+  if d.generics.is_empty() {
+    return empty_code()
+  }
+  let params = d.generics.map(fn(g) => {
+    var bounds = g.bounds
+    if bound != "" and not bounds.contains(bound) {
+      bounds.push(bound)
+    }
+    let name = ident(g.name)
+    if bounds.is_empty() { name } else { seq([name, punct(":"), sep_by(bounds.map(fn(b) => ident(b)), sep: "+")]) }
+  })
+  seq([punct("["), sep_by(params, sep: ","), punct("]")])
+}
+
+// The type itself: `Page[T]`.
+fn __self_type(d: Decl) -> Code {
+  if d.generics.is_empty() {
+    return ident(d.name)
+  }
+  seq([ident(d.name), punct("["), sep_by(d.generics.map(fn(g) => ident(g.name)), sep: ","), punct("]")])
+}
+
 fn __derive_eq(d: Decl) -> Code {
-  let t = ident(d.name)
+  let t = __self_type(d)
+  let g = __generics(d, bound: "Eq")
   quote {
-    impl $t {
+    impl $g $t {
       fn eq(self, other: $t) -> Bool = self == other
       fn ne(self, other: $t) -> Bool = self != other
     }
@@ -293,9 +331,10 @@ fn __derive_eq(d: Decl) -> Code {
 }
 
 fn __derive_show(d: Decl) -> Code {
-  let t = ident(d.name)
+  let t = __self_type(d)
+  let g = __generics(d, bound: "")
   quote {
-    impl $t {
+    impl $g $t {
       fn show(self) -> String = "${self}"
     }
   }
@@ -303,17 +342,16 @@ fn __derive_show(d: Decl) -> Code {
 
 // The built-in traits `Hash` and `Ord` are structural when their impl is empty (docs/stdlib.md).
 fn __derive_hash(d: Decl) -> Code {
-  let t = ident(d.name)
-  quote { impl Hash for $t {} }
+  let t = __self_type(d)
+  let g = __generics(d, bound: "Hash")
+  quote { impl $g Hash for $t {} }
 }
 
-// The sized integer types (docs/integers.md): written as JSON numbers.
-fn __sized(name: String) -> Bool = ["Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"].contains(name)
-
 fn __derive_ord(d: Decl) -> Code {
-  let t = ident(d.name)
+  let t = __self_type(d)
+  let g = __generics(d, bound: "Ord")
   if d.kind == "record" {
-    return quote { impl Ord for $t {} }
+    return quote { impl $g Ord for $t {} }
   }
   var idx: List[Code] = []
   var i = 0
@@ -328,9 +366,10 @@ fn __derive_ord(d: Decl) -> Code {
     i += 1
   }
   let ia = on_lines(idx)
+  let g0 = __generics(d, bound: "")
   quote {
-    impl Ord for $t {}
-    impl $t {
+    impl $g Ord for $t {}
+    impl $g0 $t {
       fn variant_index(self) -> Int = match self {
         $ia
       }
@@ -338,99 +377,85 @@ fn __derive_ord(d: Decl) -> Code {
   }
 }
 
-fn __enc(v: Code, t: TypeRef) -> Code {
-  if t.name == "Int" {
-    return quote { json_of_int($v) }
-  }
-  if __sized(t.name) {
-    return quote { ($v).to_string() }
-  }
-  if t.name == "Bool" {
-    return quote { json_of_bool($v) }
-  }
-  if t.name == "String" {
-    return quote { json_escape($v) }
-  }
-  if t.name == "Bytes" {
-    return quote { "[" + ($v).to_list().map(fn(x) => x.to_string()).join(",") + "]" }
-  }
-  if t.name == "List" and t.args.len() == 1 {
-    let inner = __enc(ident("x"), t: t.args[0])
-    return quote { "[" + ($v).map(fn(x) => $inner).join(",") + "]" }
-  }
-  if t.name == "Option" and t.args.len() == 1 {
-    let inner = __enc(ident("y"), t: t.args[0])
-    return quote { match $v { Some(y) => $inner; None => "null" } }
-  }
-  if t.name == "Secret" and t.args.len() == 1 {
-    return str_lit("\"***\"")
-  }
-  quote { ($v).to_json() }
+// ----- @derive(Json) -----
+
+record JsonKeys {
+  names: Map[String, String]
+  err: Code
 }
 
-fn __dec(j: Code, t: TypeRef) -> Code {
-  if t.name == "Int" {
-    return quote { json_int($j) }
+// `Json(id: "user_id")`: the JSON key of a field, or the JSON name of a variant.
+fn __json_keys(d: Decl, inout c: Cursor) -> JsonKeys {
+  var names: Map[String, String] = Map.empty()
+  if peek_text(c) != "(" or peek_kind(c) != "punct" {
+    return JsonKeys(names: names, err: empty_code())
   }
-  if __sized(t.name) {
-    let n = ident(t.name)
-    return quote { json_int($j).and_then(fn(i) => $n.try_from(i)) }
+  var known = d.fields.map(fn(f) => f.name)
+  for v in d.variants {
+    known.push(v.name)
+    for f in v.fields {
+      known.push(f.name)
+    }
   }
-  if t.name == "Bool" {
-    return quote { json_bool($j) }
+  let _ = take_tok(inout c)
+  skip_newlines(inout c)
+  while not at_end(c) and peek_text(c) != ")" {
+    let name = peek_text(c)
+    let _ = take_tok(inout c)
+    let colon = expect_text(inout c, text: ":")
+    if not colon or peek_kind(c) != "str" {
+      return JsonKeys(names: names, err: fail("write the JSON names as `Json(field: \"name\")`"))
+    }
+    if not known.contains(name) {
+      return JsonKeys(names: names, err: fail("`${d.name}` has no field or variant `${name}` to give a JSON name"))
+    }
+    names[name] = peek_text(c)
+    let _ = take_tok(inout c)
+    let _ = expect_text(inout c, text: ",")
+    skip_newlines(inout c)
   }
-  if t.name == "String" {
-    return quote { json_str($j) }
-  }
-  if t.name == "Bytes" {
-    return quote { json_list_of($j, f: fn(x) => json_int(x)).and_then(fn(l) => Bytes.from_list(l)) }
-  }
-  if t.name == "List" and t.args.len() == 1 {
-    let inner = __dec(ident("x"), t: t.args[0])
-    return quote { json_list_of($j, f: fn(x) => $inner) }
-  }
-  if t.name == "Option" and t.args.len() == 1 {
-    let inner = __dec(ident("y"), t: t.args[0])
-    return quote { json_option_of($j, f: fn(y) => $inner) }
-  }
-  if t.name == "Secret" and t.args.len() == 1 and t.args[0].name == "String" {
-    // The masked form must not be read back as the value.
-    return quote { json_str($j).and_then(fn(x) => if x == "***" { Err("a masked secret cannot be read back") } else { Ok(Secret.new(x)) }) }
-  }
-  let n = ident(t.name)
-  quote { $n.from_json_value($j) }
+  let _ = take_tok(inout c)
+  JsonKeys(names: names, err: empty_code())
 }
 
-// `"{\"a\":" + enc(a) + ",\"b\":" + enc(b) + "}"` for the given fields of `base`.
-fn __enc_fields(fs: List[FieldInfo], prefix: String) -> Code {
-  if fs.len() == 0 {
-    return str_lit("{}")
+fn __key(keys: Map[String, String], name: String) -> String = keys.get(name).or(name)
+
+fn __json_err(names: List[String]) -> Code {
+  var seen: List[String] = []
+  for n in names {
+    if seen.contains(n) {
+      return fail("two fields or variants have the JSON name `${n}`")
+    }
+    seen.push(n)
   }
+  empty_code()
+}
+
+// `JsonObj(fields: [("a", a.to_json_value()), ...])` for the given fields, each in the local
+// `prefix + name`.
+fn __enc_fields(fs: List[FieldInfo], keys: Map[String, String], prefix: String) -> Code {
   var parts: List[Code] = []
-  var first = true
   for f in fs {
-    let sep = if first { "{" } else { "," }
-    parts.push(str_lit(sep + "\"" + f.name + "\":"))
+    let k = str_lit(__key(keys, name: f.name))
     let v = ident(prefix + f.name)
-    let e = __enc(v, t: f.tref)
-    parts.push(quote { ($e) })
-    first = false
+    parts.push(quote { ($k, $v.to_json_value()) })
   }
-  parts.push(str_lit("}"))
-  sep_by(parts, sep: "+")
+  let all = sep_by(parts, sep: ",")
+  quote { JsonObj(fields: [$all]) }
 }
 
-// `let p_a = json_get(src, key: "a").and_then(...)?` for each field.
-fn __dec_fields(fs: List[FieldInfo], src: Code, prefix: String) -> Code {
+// `let p_a: A = src.field("a")?` for each field.
+fn __dec_fields(fs: List[FieldInfo], keys: Map[String, String], src: Code, prefix: String) -> Code {
   var lines: List[Code] = []
   for f in fs {
     let local = ident(prefix + f.name)
-    let key = str_lit(f.name)
-    let dv = __dec(ident("v"), t: f.tref)
-    if f.tref.name == "Option" {
-      lines.push(quote { let $local = json_get_opt($src, key: $key).and_then(fn(v) => $dv)? })
+    let k = str_lit(__key(keys, name: f.name))
+    let ty = f.ty
+    let value = f.default
+    if code_len(value) == 0 {
+      lines.push(quote { let $local: $ty = $src.field($k)? })
     } else {
-      lines.push(quote { let $local = json_get($src, key: $key).and_then(fn(v) => $dv)? })
+      lines.push(quote { let $local: $ty = $src.field_or($k, default: $value)? })
     }
   }
   on_lines(lines)
@@ -446,74 +471,108 @@ fn __ctor_args(fs: List[FieldInfo], prefix: String) -> Code {
   sep_by(args, sep: ",")
 }
 
-fn __derive_json(d: Decl) -> Code {
-  let t = ident(d.name)
+fn __derive_json(d: Decl, keys: Map[String, String]) -> Code {
+  let t = __self_type(d)
+  let g = __generics(d, bound: "JsonData")
   let rt = require_runtime("json")
-  let tn = str_lit(d.name)
+  let ctor = ident(d.name)
   if d.kind == "record" {
+    let same = __json_err(d.fields.map(fn(f) => __key(keys, name: f.name)))
+    if code_len(same) > 0 {
+      return same
+    }
     var gets: List[Code] = []
     for f in d.fields {
       let n = unhygienic(ident(f.name))
       let local = ident("s_" + f.name)
       gets.push(quote { let $local = self.$n })
     }
-    let g = on_lines(gets)
-    let enc = __enc_fields(d.fields, prefix: "s_")
-    let lets = __dec_fields(d.fields, src: ident("j"), prefix: "f_")
+    let lines = on_lines(gets)
+    let enc = __enc_fields(d.fields, keys: keys, prefix: "s_")
+    let lets = __dec_fields(d.fields, keys: keys, src: ident("j"), prefix: "f_")
     let args = __ctor_args(d.fields, prefix: "f_")
     return quote {
       $rt
-      impl $t {
-        fn to_json(self) -> String {
-          $g
+      impl $g JsonData for $t {
+        fn to_json_value(self) -> Json {
+          $lines
           $enc
         }
-        fn from_json(s: String) -> Result[$t, String] = json_parse(s).and_then(fn(j) => $t.from_json_value(j))
-        fn from_json_value(j: JsonValue) -> Result[$t, String] {
+        fn from_json_value(j: Json) -> Result[$t, String] {
           $lets
-          Ok($t($args))
+          Ok($ctor($args))
         }
       }
     }
+  }
+  let same = __json_err(d.variants.map(fn(v) => __key(keys, name: v.name)))
+  if code_len(same) > 0 {
+    return same
   }
   var arms: List[Code] = []
   var checks: List[Code] = []
   for v in d.variants {
     let vn = ident(v.name)
-    let vs = str_lit(v.name)
+    let vs = str_lit(__key(keys, name: v.name))
     if v.fields.len() == 0 {
-      let lit = str_lit("\"" + v.name + "\"")
-      arms.push(quote { $vn => $lit })
-      checks.push(quote { if tag == $vs { return Ok($vn) } })
+      arms.push(quote { $vn => JsonStr(s: $vs) })
+      checks.push(quote { $vs => Ok($vn) })
     } else {
+      let twice = __json_err(v.fields.map(fn(f) => __key(keys, name: f.name)))
+      if code_len(twice) > 0 {
+        return twice
+      }
       let pats = __ctor_args(v.fields, prefix: "s_")
-      let inner = __enc_fields(v.fields, prefix: "s_")
-      let open = str_lit("{\"" + v.name + "\":")
-      arms.push(quote { $vn($pats) => $open + ($inner) + "}" })
-      let lets = __dec_fields(v.fields, src: ident("body"), prefix: "f_")
+      let inner = __enc_fields(v.fields, keys: keys, prefix: "s_")
+      arms.push(quote { $vn($pats) => JsonObj(fields: [($vs, $inner)]) })
+      let lets = __dec_fields(v.fields, keys: keys, src: ident("body"), prefix: "f_")
       let args = __ctor_args(v.fields, prefix: "f_")
       checks.push(quote {
-        if tag == $vs {
+        $vs => {
           $lets
-          return Ok($vn($args))
+          Ok($vn($args))
         }
       })
     }
   }
   let a = on_lines(arms)
   let c = on_lines(checks)
+  let tn = str_lit("` of " + d.name)
   quote {
     $rt
-    impl $t {
-      fn to_json(self) -> String = match self {
+    impl $g JsonData for $t {
+      fn to_json_value(self) -> Json = match self {
         $a
       }
-      fn from_json(s: String) -> Result[$t, String] = json_parse(s).and_then(fn(j) => $t.from_json_value(j))
-      fn from_json_value(j: JsonValue) -> Result[$t, String] {
-        let tag = json_tag(j)?
-        let body = json_body(j)
-        $c
-        Err("unknown variant `" + tag + "` of " + $tn)
+      fn from_json_value(j: Json) -> Result[$t, String] {
+        let (name, body) = j.variant()?
+        match name {
+          $c
+          _ => Err("unknown variant `" + name + $tn)
+        }
+      }
+    }
+  }
+}
+
+// `type Percent = Int range 0..=100` and `type Meters = distinct Float64`: the JSON of the type it
+// is made of, checked when it is read.
+fn __derive_json_type(d: Decl) -> Code {
+  let t = ident(d.name)
+  let rt = require_runtime("json")
+  let base = d.fields[0].ty
+  let to = if d.kind == "distinct" { quote { self.value } } else { quote { self } }
+  let from = if d.kind == "distinct" { quote { Ok($t.from(x)) } } else { quote { $t.check(x) } }
+  quote {
+    $rt
+    impl JsonData for $t {
+      fn to_json_value(self) -> Json {
+        let x: $base = $to
+        x.to_json_value()
+      }
+      fn from_json_value(j: Json) -> Result[$t, String] {
+        let read: Result[$base, String] = j.read()
+        read.and_then(fn(x) => $from)
       }
     }
   }

@@ -22,8 +22,8 @@ pub const RECURSION_LIMIT: usize = 128;
 /// `std.syntax` and the built-in macros (`assert_eq!`, `assert_ne!`, `@derive`), in Mizan.
 pub const SYNTAX_LIB: &str = include_str!("syntax.mz");
 
-/// Run-time JSON support added to a module that derives `Json`.
-pub const JSON_RUNTIME: &str = include_str!("json.mz");
+/// What a module that derives `Json` imports from `std.json`.
+const JSON_IMPORTS: [&str; 2] = ["Json", "JsonData"];
 
 /// Install the expander into the checker's pipeline (`parse_program`, project loading).
 pub fn install() {
@@ -629,32 +629,51 @@ impl<'a> Ex<'a> {
     fn fields_value(&mut self, fs: &[Field]) -> Value<'a> {
         let mut out = Vec::new();
         for f in fs {
-            let ty = self.span_toks(f.ty.span);
+            let mut ty = self.span_toks(f.ty.span);
+            while ty.last().is_some_and(|t| t.tok == Tok::Newline) {
+                ty.pop();
+            }
             let code = self.code_value(&ty);
-            out.push(vrec("FieldInfo", vec![("name", vstr(&f.name)), ("ty", code), ("tref", Self::tref(&f.ty))]));
+            let default = f.default.as_ref().map(|e| self.span_toks(e.span)).unwrap_or_default();
+            let default = self.code_value(&default);
+            out.push(vrec("FieldInfo", vec![("name", vstr(&f.name)), ("ty", code), ("tref", Self::tref(&f.ty)), ("default", default)]));
         }
         vlist(out)
     }
 
+    fn generics_value(gs: &[Generic]) -> Value<'a> {
+        let bounds = |g: &Generic| vlist(g.bounds.iter().map(|b| vstr(&b.0)).collect());
+        vlist(gs.iter().map(|g| vrec("GenericInfo", vec![("name", vstr(&g.name)), ("bounds", bounds(g))])).collect())
+    }
+
     fn decl_value(&mut self, it: &Item) -> Value<'a> {
-        let (kind, name, generic, fields, variants) = match &it.kind {
-            ItemKind::Record(r) => ("record", r.name.clone(), !r.generics.is_empty(), self.fields_value(&r.fields), vlist(vec![])),
+        let (kind, name, generics, fields, variants) = match &it.kind {
+            ItemKind::Record(r) => ("record", r.name.clone(), &r.generics[..], self.fields_value(&r.fields), vlist(vec![])),
             ItemKind::Enum(e) => {
                 let mut vs = Vec::new();
                 for v in &e.variants {
                     let fs = self.fields_value(&v.fields);
                     vs.push(vrec("VariantInfo", vec![("name", vstr(&v.name)), ("fields", fs)]));
                 }
-                ("enum", e.name.clone(), !e.generics.is_empty(), vlist(vec![]), vlist(vs))
+                ("enum", e.name.clone(), &e.generics[..], vlist(vec![]), vlist(vs))
             }
-            ItemKind::Fn(f) => ("fn", f.name.clone(), !f.generics.is_empty(), vlist(vec![]), vlist(vec![])),
-            _ => ("other", String::new(), false, vlist(vec![]), vlist(vec![])),
+            ItemKind::Fn(f) => ("fn", f.name.clone(), &f.generics[..], vlist(vec![]), vlist(vec![])),
+            ItemKind::Alias(a) if !matches!(a.kind, AliasKind::Plain(_)) => {
+                // The type it is made of, as its one field.
+                let (kind, base) = match &a.kind {
+                    AliasKind::Refined { base, .. } => ("alias", base),
+                    AliasKind::Plain(t) | AliasKind::Distinct(t) => ("distinct", t),
+                };
+                let f = Field { name: "value".into(), is_pub: true, ty: base.clone(), default: None, span: base.span };
+                (kind, a.name.clone(), &a.generics[..], self.fields_value(&[f]), vlist(vec![]))
+            }
+            _ => ("other", String::new(), &[][..], vlist(vec![]), vlist(vec![])),
         };
         let toks = self.span_toks(it.span);
         let code = self.code_value(&toks);
         vrec(
             "Decl",
-            vec![("kind", vstr(kind)), ("name", vstr(&name)), ("generic", Value::Bool(generic)), ("fields", fields), ("variants", variants), ("code", code)],
+            vec![("kind", vstr(kind)), ("name", vstr(&name)), ("generics", Self::generics_value(generics)), ("fields", fields), ("variants", variants), ("code", code)],
         )
     }
 
@@ -1367,28 +1386,31 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, im
     let items = std::mem::take(&mut m.items);
     let mut out = Vec::new();
     ex.expand_items(items, 0, &mut out);
-    let mut seen = HashSet::new();
     for (name, sp) in std::mem::take(&mut ex.runtimes) {
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        let text = match name.as_str() {
-            "json" => JSON_RUNTIME,
-            _ => {
-                ex.diags.push(Diagnostic::new("M1105", sp, format!("unknown macro runtime `{name}`")));
-                continue;
-            }
-        };
-        let (rt, _) = lexer::lex(file, text);
-        let mut p = Parser::new(rt, ex.next_id);
-        let rm = p.parse_module();
-        ex.next_id = p.next_id;
-        for mut item in rm.items {
-            item_exprs_mut(&mut item, &mut |e| visit_mut(e, &mut |x| x.span = sp));
-            out.push(item);
+        if name == "json" {
+            import_json(m, sp);
+        } else {
+            ex.diags.push(Diagnostic::new("M1105", sp, format!("unknown macro runtime `{name}`")));
         }
     }
     m.items = out;
     *next_id = ex.next_id;
     ex.diags
+}
+
+/// Add what derived JSON code uses to the imports of `m`, unless `m` is `std.json`.
+fn import_json(m: &mut Module, span: Span) {
+    let path = ["std", "json"];
+    if m.name.as_ref().is_some_and(|n| n[..] == path) {
+        return;
+    }
+    let has = |n: &str| m.imports.iter().any(|i| i.path[..] == path && i.names.iter().any(|(x, _)| x == n));
+    let names: Vec<(String, Span)> = JSON_IMPORTS.iter().filter(|n| !has(n)).map(|n| (n.to_string(), span)).collect();
+    if names.is_empty() {
+        return;
+    }
+    match m.imports.iter_mut().find(|i| i.path[..] == path) {
+        Some(i) => i.names.extend(names),
+        None => m.imports.push(Import { path: path.map(String::from).to_vec(), names, span }),
+    }
 }

@@ -405,3 +405,265 @@ impl Json {
     }
   }
 }
+
+// ----- values as JSON -----
+
+// A type with a JSON form. `@derive(Json)` writes the `impl` for a record or an enum.
+pub trait JsonData {
+  fn to_json_value(self) -> Json
+
+  // An `Err` says what is wrong and where: "`home.zip`: expected an integer".
+  fn from_json_value(j: Json) -> Result[Self, String]
+
+  fn to_json(self) -> String = self.to_json_value().stringify()
+
+  fn from_json(text: String) -> Result[Self, String] = match Json.parse(text) {
+    Ok(j) => Self.from_json_value(j)
+    Err(e) => Err("${e.message} at character ${e.offset}")
+  }
+}
+
+// `message` about the part `step` of a value: a key, or "[2]" for an element.
+fn sj_at(step: String, message: String) -> String {
+  if not message.starts_with("`") or message.starts_with("`.") { return "`${step}`: ${message}" }
+  let inner = message.slice(1, message.len())
+  if inner.starts_with("[") { "`${step}${inner}" } else { "`${step}.${inner}" }
+}
+
+impl Json {
+  // `Json.parse(text)` and `j.read()` for a `T` are `T.from_json(text)` in two steps.
+  fn read[T: JsonData](self) -> Result[T, String] = T.from_json_value(self)
+
+  // The value under `key`, read as a `T`. A missing key reads as `null`, which only an `Option`
+  // (and `Json`) accepts.
+  fn field[T: JsonData](self, key: String) -> Result[T, String] = match self {
+    JsonObj(fields: _) => match self.get(key) {
+      Some(v) => T.from_json_value(v).map_err(fn(e) => sj_at(key, message: e))
+      None => T.from_json_value(JsonNull).map_err(fn(_) => "missing field `${key}`")
+    }
+    _ => Err("expected an object with the field `${key}`")
+  }
+
+  // As `field`, with `default` for a missing key.
+  fn field_or[T: JsonData](self, key: String, default: T) -> Result[T, String] = match self.get(key) {
+    Some(v) => T.from_json_value(v).map_err(fn(e) => sj_at(key, message: e))
+    None => match self {
+      JsonObj(fields: _) => Ok(default)
+      _ => Err("expected an object with the field `${key}`")
+    }
+  }
+
+  // An enum value: the name of a variant without fields, or an object that has the name of the
+  // variant as its only key and an object with the variant's fields under it.
+  fn variant(self) -> Result[(String, Json), String] = match self {
+    JsonStr(s: s) => Ok((s, JsonNull))
+    JsonObj(fields: fs) if fs.len() == 1 => Ok(fs[0])
+    _ => Err("expected the name of a variant, or an object with that name as its only key")
+  }
+}
+
+impl JsonData for Json {
+  fn to_json_value(self) -> Json = self
+
+  fn from_json_value(j: Json) -> Result[Json, String] = Ok(j)
+}
+
+impl JsonData for Bool {
+  fn to_json_value(self) -> Json = JsonBool(b: self)
+
+  fn from_json_value(j: Json) -> Result[Bool, String] = match j {
+    JsonBool(b: b) => Ok(b)
+    _ => Err("expected true or false")
+  }
+}
+
+impl JsonData for Int {
+  fn to_json_value(self) -> Json = JsonInt(n: self)
+
+  fn from_json_value(j: Json) -> Result[Int, String] = match j {
+    JsonInt(n: n) => Ok(n)
+    _ => Err("expected an integer")
+  }
+}
+
+// NaN and the infinities have no JSON form: they are written as `null`.
+impl JsonData for Float64 {
+  fn to_json_value(self) -> Json = JsonNum(n: self)
+
+  fn from_json_value(j: Json) -> Result[Float64, String] = match j {
+    JsonNum(n: x) => Ok(x)
+    JsonInt(n: n) => Ok(n.to_float())
+    _ => Err("expected a number")
+  }
+}
+
+impl JsonData for String {
+  fn to_json_value(self) -> Json = JsonStr(s: self)
+
+  fn from_json_value(j: Json) -> Result[String, String] = match j {
+    JsonStr(s: s) => Ok(s)
+    _ => Err("expected a string")
+  }
+}
+
+// A list of numbers.
+impl JsonData for Bytes {
+  fn to_json_value(self) -> Json = self.to_list().to_json_value()
+
+  fn from_json_value(j: Json) -> Result[Bytes, String] {
+    let xs: List[Int] = List.from_json_value(j)?
+    Bytes.from_list(xs)
+  }
+}
+
+impl[T: JsonData] JsonData for List[T] {
+  fn to_json_value(self) -> Json = JsonArr(items: self.map(fn(x) => x.to_json_value()))
+
+  fn from_json_value(j: Json) -> Result[List[T], String] {
+    let items = match j {
+      JsonArr(items: xs) => xs
+      _ => return Err("expected a list")
+    }
+    var out: List[T] = []
+    for x in items {
+      out.push(T.from_json_value(x).map_err(fn(e) => sj_at("[${out.len()}]", message: e))?)
+    }
+    Ok(out)
+  }
+}
+
+// `None` is `null`.
+impl[T: JsonData] JsonData for Option[T] {
+  fn to_json_value(self) -> Json = match self {
+    Some(x) => x.to_json_value()
+    None => JsonNull
+  }
+
+  fn from_json_value(j: Json) -> Result[Option[T], String] = match j {
+    JsonNull => Ok(None)
+    _ => T.from_json_value(j).map(fn(x) => Some(x))
+  }
+}
+
+// An object with the keys in the order of the map.
+impl[V: JsonData] JsonData for Map[String, V] {
+  fn to_json_value(self) -> Json = JsonObj(
+    fields: self.entries().map(fn(e) => (e.0, e.1.to_json_value())),
+  )
+
+  fn from_json_value(j: Json) -> Result[Map[String, V], String] {
+    let fields = match j {
+      JsonObj(fields: fs) => fs
+      _ => return Err("expected an object")
+    }
+    var out: Map[String, V] = Map.empty()
+    for f in fields {
+      out[f.0] = V.from_json_value(f.1).map_err(fn(e) => sj_at(f.0, message: e))?
+    }
+    Ok(out)
+  }
+}
+
+impl JsonData for Int8 {
+  fn to_json_value(self) -> Json = JsonInt(n: Int.from(self))
+
+  fn from_json_value(j: Json) -> Result[Int8, String] = Int.from_json_value(j).and_then(
+    fn(n) => Int8.try_from(n),
+  )
+}
+
+impl JsonData for Int16 {
+  fn to_json_value(self) -> Json = JsonInt(n: Int.from(self))
+
+  fn from_json_value(j: Json) -> Result[Int16, String] = Int.from_json_value(j).and_then(
+    fn(n) => Int16.try_from(n),
+  )
+}
+
+impl JsonData for Int32 {
+  fn to_json_value(self) -> Json = JsonInt(n: Int.from(self))
+
+  fn from_json_value(j: Json) -> Result[Int32, String] = Int.from_json_value(j).and_then(
+    fn(n) => Int32.try_from(n),
+  )
+}
+
+impl JsonData for Int64 {
+  fn to_json_value(self) -> Json = JsonInt(n: Int.from(self))
+
+  fn from_json_value(j: Json) -> Result[Int64, String] = Int.from_json_value(j).and_then(
+    fn(n) => Int64.try_from(n),
+  )
+}
+
+impl JsonData for UInt8 {
+  fn to_json_value(self) -> Json = JsonInt(n: Int.from(self))
+
+  fn from_json_value(j: Json) -> Result[UInt8, String] = Int.from_json_value(j).and_then(
+    fn(n) => UInt8.try_from(n),
+  )
+}
+
+impl JsonData for UInt16 {
+  fn to_json_value(self) -> Json = JsonInt(n: Int.from(self))
+
+  fn from_json_value(j: Json) -> Result[UInt16, String] = Int.from_json_value(j).and_then(
+    fn(n) => UInt16.try_from(n),
+  )
+}
+
+impl JsonData for UInt32 {
+  fn to_json_value(self) -> Json = JsonInt(n: Int.from(self))
+
+  fn from_json_value(j: Json) -> Result[UInt32, String] = Int.from_json_value(j).and_then(
+    fn(n) => UInt32.try_from(n),
+  )
+}
+
+// Above the largest `Int` it is a string: most programs read JSON numbers as floats, and would
+// lose digits.
+impl JsonData for UInt64 {
+  fn to_json_value(self) -> Json = match Int.parse(self.to_string()) {
+    Ok(n) => JsonInt(n: n)
+    Err(_) => JsonStr(s: self.to_string())
+  }
+
+  fn from_json_value(j: Json) -> Result[UInt64, String] = match j {
+    JsonStr(s: s) => UInt64.parse(s)
+    _ => Int.from_json_value(j).and_then(fn(n) => UInt64.try_from(n))
+  }
+}
+
+impl JsonData for Nat {
+  fn to_json_value(self) -> Json = JsonInt(n: self)
+
+  fn from_json_value(j: Json) -> Result[Nat, String] = Int.from_json_value(j).and_then(
+    fn(n) => Nat.check(n),
+  )
+}
+
+impl JsonData for Positive {
+  fn to_json_value(self) -> Json = JsonInt(n: self)
+
+  fn from_json_value(j: Json) -> Result[Positive, String] = Int.from_json_value(j).and_then(
+    fn(n) => Positive.check(n),
+  )
+}
+
+impl[T: JsonData] JsonData for NonEmpty[T] {
+  fn to_json_value(self) -> Json = JsonArr(items: self.map(fn(x) => x.to_json_value()))
+
+  fn from_json_value(j: Json) -> Result[NonEmpty[T], String] {
+    let xs: List[T] = List.from_json_value(j)?
+    NonEmpty.check(xs)
+  }
+}
+
+// The text of the path.
+impl JsonData for Path {
+  fn to_json_value(self) -> Json = JsonStr(s: self.value)
+
+  fn from_json_value(j: Json) -> Result[Path, String] = String.from_json_value(j).map(
+    fn(s) => Path.from(s),
+  )
+}

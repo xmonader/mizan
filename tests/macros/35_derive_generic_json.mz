@@ -1,0 +1,91 @@
+// `@derive` for generic types: every type parameter gets the derived trait as a bound.
+// JSON: maps, floats, bytes, defaults for missing keys, other names, refinements, where an error is.
+// expect-output: {"id":7,"sc\"ore":1.0,"nickName":null,"tags":{"a":[1,2]},"raw":[]}
+// expect-output: true true
+// expect-output: Err("`tags.x[1]`: expected an integer")
+// expect-output: Ok(User(id: 7, score: 2.0, nick: None, tags: {}, raw: Bytes()))
+// expect-output: ["dot",{"circle":{"radius":2.5}},{"Rect":{"w":0.1,"h":4}}]
+// expect-output: true
+// expect-output: Circle(r: "a") true true 1
+// expect-output: Err("unknown variant `Circle` of Shape") Err("missing field `radius`") Err("expected an object with the field `radius`")
+// expect-output: {"level":5,"far":2.5,"big":"18446744073709551615","small":-5,"key":"***","shapes":["dot"]}
+// expect-output: Err("`key`: a masked secret cannot be read back")
+// expect-output: Ok(All(level: 5, far: 1.0, big: 18446744073709551615, small: 1, key: ***, shapes: [Dot]))
+// expect-output: Err("`level`: 101 is outside the range of Level (0..=100)") Err("expected `,` or `]` at character 2") Err("expected an object with the field `level`")
+import std.secret.{Secret}
+
+type Percent = Int range 0..=100
+
+@derive(Json(score: "sc\"ore", nick: "nickName"), Eq, Ord)
+record User[T: Ord] {
+  id: Int = 7
+  score: Float64
+  nick: Option[String]
+  tags: Map[String, List[T]]
+  raw: Bytes = Bytes.empty()
+}
+
+@derive(Json(Circle: "circle", r: "radius", Dot: "dot"), Eq, Show, Hash, Ord)
+enum Shape[T] {
+  Dot
+  Circle(r: T)
+  Rect(w: T, h: Int)
+}
+
+@derive(Json)
+type Level = Int range 0..=100
+
+@derive(Json)
+type Meters = distinct Float64
+
+@derive(Json)
+record All {
+  level: Level
+  far: Meters
+  big: UInt64
+  small: Int8
+  key: Secret[String]
+  shapes: List[Shape[Int]] = [Dot]
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  var tags: Map[String, List[Int]] = Map.empty()
+  tags["a"] = [1, 2]
+  let u = User(score: 1.0, nick: None, tags: tags)
+  out.print_line(u.to_json())
+  let back: Result[User[Int], String] = User.from_json(u.to_json())
+  out.print_line("${back == Ok(u)} ${u.eq(u)}")
+  let few: Result[User[Int], String] = User.from_json(
+    "{\"sc\\\"ore\": 2, \"tags\": {\"x\": [1, true]}}",
+  )
+  out.print_line("${few}")
+  let none: Result[User[Int], String] = User.from_json("{\"sc\\\"ore\": 2, \"tags\": {}}")
+  out.print_line("${none}")
+  let xs = [Dot, Circle(r: 2.5), Rect(w: 0.1, h: 4)]
+  out.print_line(xs.to_json())
+  let ys: Result[List[Shape[Float64]], String] = List.from_json(xs.to_json())
+  out.print_line("${ys == Ok(xs)}")
+  out.print_line(
+    "${Circle(r: "a").show()} ${Circle(r: 1).hash() == Circle(r: 1).hash()} ${Circle(r: 1) < Rect(w: 0, h: 0)} ${Circle(r: 1).variant_index()}",
+  )
+  let bad: Result[Shape[Int], String] = Shape.from_json("{\"Circle\": {}}")
+  let bad2: Result[Shape[Int], String] = Shape.from_json("{\"circle\": {}}")
+  let bad3: Result[Shape[Int], String] = Shape.from_json("\"circle\"")
+  out.print_line("${bad} ${bad2} ${bad3}")
+  let a = All(
+    level: 5,
+    far: Meters.from(2.5),
+    big: 18446744073709551615,
+    small: -5,
+    key: Secret.new("k"),
+  )
+  out.print_line(a.to_json())
+  out.print_line("${All.from_json(a.to_json())}")
+  out.print_line(
+    "${All.from_json("{\"level\": 5, \"far\": 1, \"big\": \"18446744073709551615\", \"small\": 1, \"key\": \"z\"}")}",
+  )
+  out.print_line(
+    "${All.from_json("{\"level\": 101}")} ${All.from_json("[1")} ${All.from_json("[1]")}",
+  )
+}
