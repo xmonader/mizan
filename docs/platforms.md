@@ -126,7 +126,7 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
   [stdlib.md](stdlib.md), "File systems".
 - TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
 - Native builds are supported on Linux and macOS only. On Windows the C backend compiles a
-  program that uses none of tasks, networking, TLS or the OS capabilities (`Fs` beyond
+  program that uses neither networking, TLS nor the OS capabilities (`Fs` beyond
   `FsRead.read_text`, `Env`, `Clock`, `Rng`, `SecureRandom`, `Process`, `Signals`, stdin, open
   files); any of those is refused with `M1004` when the program is built. The differential test
   skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
@@ -138,11 +138,21 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
 - Test programs that need Unix (`sh`, `ln`, errno texts) carry `// only: unix`; package
   scenarios run what follows `# only: unix below` on Unix only.
 
+### Tasks in native Windows builds
+
+`win.c`, the first part of the runtime, gives Windows the few pthreads calls the runtime uses
+(`SRWLOCK`, `CONDITION_VARIABLE`, `_beginthreadex`) and the monotonic clock. A task is a fiber
+(`CreateFiberEx`), so its stack is reserved, grows behind guard pages and is known to the system
+while the task runs; the deterministic and parallel schedules are the ones of the other systems.
+A stack overflow prints `fatal: stack overflow` before Windows ends the program. `setjmp` is told
+not to unwind through the system's exception tables, so a panic restores registers as it does
+on Unix. The compiler is MinGW-w64's (`cc`, posix thread model), and the program is linked
+statically.
+
 ### What a native Windows build refuses
 
 | What | Refused | Why |
 | --- | --- | --- |
-| Tasks: `spawn`, `spawn_isolated`, actors, `par_map` | `M1004` | the runtime switches tasks with System V and AAPCS64 code (or `ucontext`) and uses pthreads |
 | Networking: all of `sys.net`, `std.net`, the HTTP client and server | `M1004` | `net.c` and the poller are written over BSD sockets, `epoll` and `poll` |
 | TLS: `std.tls`, `https://` | `M1004` | `build.rs` builds the TLS library on Unix only, and it needs the sockets above |
 | Signature verification, ciphers and private keys of `std.crypto` | `M1004` | they are in the TLS library |

@@ -23,6 +23,9 @@
 #endif
 #if defined(__unix__) || defined(__APPLE__)
 #include <pthread.h>
+#endif
+/* win.c has what pthreads gives on Windows */
+#if defined(__unix__) || defined(__APPLE__) || defined(MZ_WIN)
 #define MZ_THREADS 1
 #endif
 
@@ -2747,6 +2750,10 @@ int main(int argc, char **argv) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
+#endif
+#ifdef MZ_WIN
+    AddVectoredExceptionHandler(0, mz_win_overflow);
+    mz_win_stack_reserve();
 #endif
     /* a terminal shows each line at once; elsewhere output is flushed before a wait and at the end */
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)

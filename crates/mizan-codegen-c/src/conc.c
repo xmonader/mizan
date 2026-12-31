@@ -40,7 +40,7 @@
  * current stack and swaps stack pointers; elsewhere it is `ucontext`, which macOS deprecates and
  * which also changes the signal mask on every switch. The routine is a weak, hidden symbol, so
  * several Mizan libraries can be linked into one program. */
-#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(MZ_UCONTEXT)
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(MZ_UCONTEXT) && !defined(MZ_WIN)
 #define MZ_ASMCTX 1
 #if defined(__APPLE__)
 #define MZ_CSYM(n) "_" #n
@@ -100,7 +100,7 @@ static void *mz_ctx_init(char *stack, size_t size, void (*fn)(intptr_t), intptr_
     return f;
 }
 #endif
-#else
+#elif !defined(MZ_WIN)
 #include <ucontext.h>
 #endif
 #include <unistd.h>
@@ -155,8 +155,9 @@ static void mz_ss_switch(void); /* wasm_tasks.c: tasks are continuations */
 #endif
 
 #ifdef MZ_THREADS
-/* A suspended context: a saved stack pointer (the assembly routine) or a `ucontext_t`. */
-#ifdef MZ_ASMCTX
+/* A suspended context: a saved stack pointer (the assembly routine), a fiber (Windows) or a
+ * `ucontext_t`. */
+#if defined(MZ_ASMCTX) || defined(MZ_WIN)
 typedef void *MzRawCtx;
 #else
 typedef ucontext_t MzRawCtx;
@@ -185,13 +186,25 @@ static void mz_ctx_entry(intptr_t id) {
     if (id < 0) mz_w0_main();
     else mz_task_main((int)id);
 }
-#ifndef MZ_ASMCTX
+#ifdef MZ_WIN
+/* A fiber has its own stack, with the guard pages Windows grows it by, and switching to it
+ * switches what the thread knows of its stack. */
+static void CALLBACK mz_fiber_entry(void *id) {
+    mz_win_stack_reserve();
+    mz_ctx_entry((intptr_t)id);
+}
+#elif !defined(MZ_ASMCTX)
 static void mz_ctx_entry_uc(int id) { mz_ctx_entry(id); }
 #endif
 /* Make `*c` a context that runs `mz_ctx_entry(id)` on `stack`; it never returns. */
 static void mz_ctx_make(MzCtx *c, char *stack, size_t size, int id) {
 #ifdef MZ_ASMCTX
     *MZ_RAW(c) = mz_ctx_init(stack, size, mz_ctx_entry, id);
+#elif defined(MZ_WIN)
+    /* `stack` is where the fiber is kept, to delete it with (mz_stack_free) */
+    void *f = CreateFiberEx(0, size, FIBER_FLAG_FLOAT_SWITCH, mz_fiber_entry, (void *)(intptr_t)id);
+    if (!f) { fflush(stdout); fputs("error: cannot make the stack of a task\n", stderr); exit(2); }
+    *(void **)stack = *MZ_RAW(c) = f;
 #else
     ucontext_t *u = MZ_RAW(c);
     getcontext(u);
@@ -212,6 +225,10 @@ static void mz_ctx_swap(MzCtx *save, MzCtx *load) {
 #endif
 #ifdef MZ_ASMCTX
     mz_ctx_swap_v1(MZ_RAW(save), *MZ_RAW(load));
+#elif defined(MZ_WIN)
+    if (!IsThreadAFiber()) ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
+    *MZ_RAW(save) = GetCurrentFiber();
+    SwitchToFiber(*MZ_RAW(load));
 #else
     swapcontext(MZ_RAW(save), MZ_RAW(load));
 #endif
@@ -417,8 +434,17 @@ static MZ_NORET void mz_block_panic(const char *msg, const char *site) {
 }
 
 /* The C stack of a task. */
+#ifdef MZ_WIN
+/* On Windows the fiber has the stack, and this holds the fiber (mz_ctx_make). */
+static char *mz_stack_new(void) { char *p = mz_galloc(sizeof(void *)); memset(p, 0, sizeof(void *)); return p; }
+static void mz_stack_free(char *p) {
+    if (p && *(void **)p) DeleteFiber(*(void **)p);
+    free(p);
+}
+#else
 static char *mz_stack_new(void) { return mz_galloc(MZ_TASK_STACK); }
 static void mz_stack_free(char *p) { free(p); }
+#endif
 
 /* `v` and its buffers leave the running region's list (an object made elsewhere is on none). */
 static void mz_detach1(void *p) { if (MZ_TRACKED(p)) mz_unlink(MZ_BLK(p)); }
@@ -971,7 +997,11 @@ static void mz_par_init(void) {
     mz_nwk = n;
     MzWorker *w0 = mz_wk[0];
     size_t ss = (size_t)1 << 20;
+#ifdef MZ_WIN
+    w0->sstack = mz_stack_new();
+#else
     w0->sstack = mz_galloc(ss);
+#endif
     mz_ctx_make(&w0->sched, w0->sstack, ss, -1);
     w0->fiber = MZ_FIBER_NEW();
     mz_w = w0;

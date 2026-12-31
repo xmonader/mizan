@@ -30,7 +30,7 @@ pub fn dtab(singles: &[String]) -> String {
 }
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("proc.c"), include_str!("crypto.c"));
+pub const RUNTIME: &str = concat!(include_str!("win.c"), include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("proc.c"), include_str!("crypto.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -145,7 +145,7 @@ fn windows_missing(m: &str) -> Option<&'static str> {
     if wasm_net_builtin(m) {
         Some(WINDOWS_NO_NET)
     } else {
-        matches!(m, "spawn" | "spawn_isolated" | "start" | "par_map").then_some("tasks (`spawn`, actors, `par_map`) on Windows")
+        None
     }
 }
 
@@ -698,6 +698,7 @@ pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs
     if cfg!(unix) {
         cmd.arg("-lpthread");
     }
+    cmd.args(windows_link_args());
     let r = cmd.output().map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"));
     let _ = std::fs::remove_file(&c_path);
     let o = r?;
@@ -705,6 +706,13 @@ pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs
         return Err(format!("the C compiler `{cc}` failed:\n{}", String::from_utf8_lossy(&o.stderr)));
     }
     Ok(())
+}
+
+/// What linking needs on Windows, after the program and its libraries.
+pub(crate) fn windows_link_args() -> &'static [&'static str] {
+    // MinGW's thread-local variables come from its pthread library: linked statically, the
+    // executable needs no DLL of the compiler to run.
+    if cfg!(windows) { &["-static"] } else { &[] }
 }
 
 /// Built-in methods the wasm target rejects, with their diagnostic code and description.

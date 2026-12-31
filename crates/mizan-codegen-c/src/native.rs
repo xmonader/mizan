@@ -372,6 +372,7 @@ pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String
     if cfg!(unix) {
         link.push("-lpthread".into());
     }
+    link.extend(crate::windows_link_args().iter().map(|a| a.to_string()));
     cc.run(dir.path(), &link)?;
     // ld64 leaves the debug information in the objects, which go away with the folder.
     if cfg!(target_os = "macos") {
