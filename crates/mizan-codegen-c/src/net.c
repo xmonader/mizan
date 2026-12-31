@@ -118,7 +118,6 @@ typedef struct MzNet {
     int64_t timeout_ms; /* -1: wait for ever */
     int64_t until_ns;   /* the deadline: no operation goes on after it (-1: none) */
     void *tls;          /* a TLS session or server configuration (tls.c) */
-    int busy;           /* a TLS call is running on it (another task is parked inside) */
     char using;         /* a system call is running on `fd`, so it must not be closed */
     MzFake *fake;       /* a `Net` of `Net.fake()` */
     MzFakeL *fl;        /* a listener or UDP socket of one */
@@ -144,6 +143,7 @@ static inline void mz_fd_release(MzNet *n) { (void)n; }
 #define MZ_ON_FD(n, fd, result, call) do { mz_fd_hold(n); (fd) = mz_fd(n); (result) = (call); int e_ = errno; mz_fd_release(n); errno = e_; } while (0)
 static int64_t mz_net_next = 1; /* atomic: tasks of the parallel schedule open sockets */
 static void mz_tls_free(MzNet *n);
+static void mz_tls_destroy(MzNet *n);
 static void mz_proc_free(MzNet *n);
 static int mz_tls_close_blocked(MzNet *n);
 
@@ -191,6 +191,7 @@ static void mz_net_close(MzNet *n) {
 static void mz_net_free(V v) {
     MzNet *n = NET(v);
     mz_net_close(n);
+    mz_tls_destroy(n);
     mz_proc_free(n);
     free(n->phost); free(n->buf); free(n->faddr[0]); free(n->faddr[1]); free(n->root); free(n);
 }
@@ -1077,7 +1078,6 @@ BI(tlsl_accept_tcp) { return mz_b_tcpl_accept(r, a0, a1, site); }
 BI(tcp_peer_addr) {
     UNUSED;
 #ifdef MZ_NET
-    if (NET(r)->busy) return mz_cstr("");
     if (NET(r)->faddr[1]) return mz_cstr(mz_fd(NET(r)) < 0 ? "" : NET(r)->faddr[1]);
     char *s = mz_fd_addr(mz_fd(NET(r)), 1);
     V v = mz_cstr(s); free(s);

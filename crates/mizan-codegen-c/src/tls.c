@@ -91,6 +91,74 @@ static V mz_tls_err(int k, V *f) {
     if (!mz_net_desc[k]) { fflush(stdout); fputs("panic: internal error: std.tls is not loaded\n", stderr); exit(1); }
     return mz_err(mz_agg(T_VAR, mz_net_desc[k], f));
 }
+/* An established session. One task may read while another writes, so the session is never held
+ * while a task is parked: the engine reads from the socket without waiting (it keeps what it has
+ * of a record), and what it writes goes to `out`, which is sent to the socket afterwards. The
+ * lock is for the parallel schedule, and no engine call waits under it. Closing frees `sess`;
+ * the rest lives as long as the stream's value. */
+typedef struct {
+    void *sess;              /* NULL once closed */
+    unsigned char *out;      /* records not yet sent; `sent` of `len` bytes have been */
+    size_t sent, len, cap;
+    int reading, writing, flushing; /* a task is in a read, a write, or sending `out` */
+#ifdef MZ_THREADS
+    pthread_mutex_t lk;
+#endif
+} MzTlsConn;
+#ifdef MZ_THREADS
+static void mz_tls_lk(MzTlsConn *c) { pthread_mutex_lock(&c->lk); }
+static void mz_tls_ulk(MzTlsConn *c) { pthread_mutex_unlock(&c->lk); }
+#else
+static void mz_tls_lk(MzTlsConn *c) { (void)c; }
+static void mz_tls_ulk(MzTlsConn *c) { (void)c; }
+#endif
+static MzTlsConn *mz_tls_conn_new(void *sess) {
+    MzTlsConn *c = mz_alloc(sizeof *c);
+    memset(c, 0, sizeof *c);
+    c->sess = sess;
+#ifdef MZ_THREADS
+    pthread_mutex_init(&c->lk, NULL);
+#endif
+    return c;
+}
+
+/* The socket as an established session sees it. */
+typedef struct {
+    MzTlsConn *c;
+    int fd;
+    int want;     /* the read would block */
+    MzPoll *poll;
+    V err;
+} MzTlsSio;
+static int mz_tls_srd(void *ctx, unsigned char *buf, size_t n, size_t *got) {
+    MzTlsSio *x = ctx;
+    for (;;) {
+        if (mz_past(x->poll)) { x->err = mz_net_timeout("read from a TLS stream"); return 1; }
+        ssize_t k = mz_sys_recv(x->fd, buf, n, 0);
+        if (k >= 0) { *got = (size_t)k; return 0; }
+        if (mz_would_block(errno)) { x->want = 1; return 1; }
+        if (errno == EINTR) continue;
+        x->err = mz_net_io_err("read", errno, NULL);
+        return 1;
+    }
+}
+static int mz_tls_swr(void *ctx, const unsigned char *data, size_t n) {
+    MzTlsConn *c = ((MzTlsSio *)ctx)->c;
+    if (c->len + n > c->cap) {
+        size_t cap = c->cap ? c->cap : 4096;
+        while (cap < c->len + n) cap *= 2;
+        unsigned char *out = mz_alloc(cap);
+        if (c->len) memcpy(out, c->out, c->len);
+        free(c->out);
+        c->out = out;
+        c->cap = cap;
+    }
+    if (n) memcpy(c->out + c->len, data, n);
+    c->len += n;
+    return 0;
+}
+static MztIo mz_tls_sio(MzTlsSio *x) { MztIo io = {x, mz_tls_srd, mz_tls_swr}; return io; }
+
 /* The NetError inside a Result.Err. */
 static V mz_err_inner(V e) { V x = mz_dup(mz_vf(e, 0)); mz_drop(e); return x; }
 static V mz_tls_net(V e) { V f = mz_err_inner(e); return mz_tls_err(TE_NET, &f); }
@@ -183,7 +251,7 @@ static V mz_tls_client(void *client, int fd, const char *name, size_t nlen, int6
         return v;
     }
     MzNet *n = mz_net_new(NK_TLS, fd);
-    n->tls = sess;
+    n->tls = mz_tls_conn_new(sess);
     return mz_ok(mz_obj(T_NET, n));
 }
 static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
@@ -296,7 +364,7 @@ static V mz_tls_server(void *cfg, int fd, int64_t end, const char *site) {
     if (sess) {
         free(peer);
         MzNet *n = mz_net_new(NK_TLS, fd);
-        n->tls = sess;
+        n->tls = mz_tls_conn_new(sess);
         return mz_ok(mz_obj(T_NET, n));
     }
     mz_sys_close(fd);
@@ -331,71 +399,203 @@ BI(tlsl_upgrade) {
     return v;
 }
 static V mz_tls_busy_err(void) { return mz_net_errs(NE_OTHER, "the TLS stream is in use by another task"); }
-static int mz_tls_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
-    if (n->busy) { *out = mz_tls_busy_err(); return -1; }
-    if (!n->tls) { *out = mz_net_closed(); return -1; }
-    MzTlsIo x = {mz_fd(n), 0, p, site, "read from a TLS stream", MZ_UNIT, NULL, 0, 0};
-    MztIo io = mz_tls_io(&x);
-    MztErr e = {0, 0, NULL, NULL};
-    unsigned char *d = NULL;
-    size_t len = 0;
-    n->busy = 1;
-    int rc = mzt_read(n->tls, &io, &d, &len, &e);
-    n->busy = 0;
-    if (rc == 0) {
-        mz_buf_add(n, (const char *)d, (int64_t)len);
-        mzt_bytes_free(d, len);
-        return (int)len;
+/* Send what the engine has written. One task sends at a time: another leaves its records to it,
+ * or with `must`, waits until they are on their way. 0 done; 1 failed, with `x->err`; 2 the
+ * task must end (`mz_tls_raise`). Call without the lock. */
+static int mz_tls_flush(MzTlsConn *c, MzTlsIo *x, int must) {
+    for (;;) {
+        mz_tls_lk(c);
+        if (!c->flushing) break;
+        mz_tls_ulk(c);
+        if (!must) return 0;
+        x->events = POLLOUT;
+        int w = mz_tls_wait(x);
+        if (w) return w;
     }
-    if (mz_tls_ctrl(&e, &x)) { mz_tls_errfree(&e); mz_tls_raise(&x); }
-    *out = mz_tls_stream_err(&e, &x);
-    mz_tls_errfree(&e);
-    return -1;
+    c->flushing = 1;
+    int r = 0;
+    while (c->sent < c->len) {
+        if (mz_past(x->poll)) { x->err = mz_net_timeout(x->what); r = 1; break; }
+        ssize_t k = mz_sys_send(x->fd, c->out + c->sent, c->len - c->sent, MSG_NOSIGNAL);
+        if (k > 0) { c->sent += (size_t)k; continue; }
+        if (k == 0) { x->err = mz_net_closed(); r = 1; break; }
+        if (mz_would_block(errno)) {
+            mz_tls_ulk(c);
+            x->events = POLLOUT;
+            r = mz_tls_wait(x);
+            mz_tls_lk(c);
+            if (r) break;
+            continue;
+        }
+        if (errno == EINTR) continue;
+        x->err = mz_net_io_err("write", errno, NULL);
+        r = 1;
+        break;
+    }
+    if (c->sent == c->len) { free(c->out); c->out = NULL; c->sent = c->len = c->cap = 0; }
+    c->flushing = 0;
+    mz_tls_ulk(c);
+    return r;
+}
+static int mz_tls_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
+    MzTlsConn *c = n->tls;
+    if (!c) { *out = mz_net_closed(); return -1; }
+    mz_tls_lk(c);
+    if (c->reading) { mz_tls_ulk(c); *out = mz_tls_busy_err(); return -1; }
+    c->reading = 1;
+    MzTlsIo x = {mz_fd(n), 0, p, site, "read from a TLS stream", MZ_UNIT, NULL, 0, 0};
+    int result = -1, end = 0;
+    while (!end) {
+        /* the lock is held here */
+        if (!c->sess) { *out = mz_net_closed(); break; }
+        MzTlsSio sio = {c, x.fd, 0, p, MZ_UNIT};
+        MztIo io = mz_tls_sio(&sio);
+        MztErr e = {0, 0, NULL, NULL};
+        unsigned char *d = NULL;
+        size_t len = 0;
+        int rc = mzt_read(c->sess, &io, &d, &len, &e);
+        int answer = c->len > c->sent;
+        mz_tls_ulk(c);
+        /* What the engine answered (a key update, an alert) goes out now; if it cannot, the
+         * next write says why. */
+        if (answer) {
+            int f = mz_tls_flush(c, &x, 0);
+            if (f == 1) { mz_drop(x.err); x.err = MZ_UNIT; }
+            if (f == 2) end = 2;
+        }
+        if (rc == 0) {
+            if (!end) { mz_buf_add(n, (const char *)d, (int64_t)len); result = (int)len; end = 1; }
+            mzt_bytes_free(d, len);
+        } else if (end) {
+            mz_drop(sio.err);
+        } else if (sio.want) {
+            x.events = POLLIN;
+            int w = mz_tls_wait(&x);
+            if (w == 1) *out = x.err;
+            if (w) end = w;
+        } else {
+            *out = e.kind == 1 ? sio.err : mz_tls_stream_err(&e, &x);
+            end = 1;
+        }
+        mz_tls_errfree(&e);
+        mz_tls_lk(c);
+    }
+    c->reading = 0;
+    mz_tls_ulk(c);
+    if (end == 2) mz_tls_raise(&x);
+    return result;
+}
+/* End a write: send, then let the next writer in. */
+static int mz_tls_sent(MzTlsConn *c, MzTlsIo *x) {
+    int f = mz_tls_flush(c, x, 1);
+    mz_tls_lk(c);
+    c->writing = 0;
+    mz_tls_ulk(c);
+    if (f == 2) mz_tls_raise(x);
+    return f;
 }
 static int mz_tls_write(MzNet *n, const char *data, int64_t len, const char *site, V *out) {
-    if (n->busy) { *out = mz_tls_busy_err(); return -1; }
-    if (!n->tls) { *out = mz_net_closed(); return -1; }
+    MzTlsConn *c = n->tls;
+    if (!c) { *out = mz_net_closed(); return -1; }
+    mz_tls_lk(c);
+    if (c->writing || !c->sess) {
+        int busy = c->writing;
+        mz_tls_ulk(c);
+        *out = busy ? mz_tls_busy_err() : mz_net_closed();
+        return -1;
+    }
+    c->writing = 1;
     MzPoll p = mz_poll_for(n);
     MzTlsIo x = {mz_fd(n), 0, &p, site, "write to a TLS stream", MZ_UNIT, NULL, 0, 0};
-    MztIo io = mz_tls_io(&x);
+    MzTlsSio sio = {c, x.fd, 0, &p, MZ_UNIT};
+    MztIo io = mz_tls_sio(&sio);
     MztErr e = {0, 0, NULL, NULL};
-    n->busy = 1;
-    int rc = mzt_write(n->tls, &io, data, (size_t)len, &e);
-    n->busy = 0;
-    if (rc == 0) return 0;
-    if (mz_tls_ctrl(&e, &x)) { mz_tls_errfree(&e); mz_tls_raise(&x); }
-    *out = mz_tls_stream_err(&e, &x);
-    mz_tls_errfree(&e);
-    return -1;
+    if (mzt_write(c->sess, &io, data, (size_t)len, &e)) {
+        c->writing = 0;
+        mz_tls_ulk(c);
+        *out = e.kind == 1 ? sio.err : mz_tls_stream_err(&e, &x);
+        mz_tls_errfree(&e);
+        return -1;
+    }
+    mz_tls_ulk(c);
+    if (mz_tls_sent(c, &x)) { *out = x.err; return -1; }
+    return 0;
 }
+/* `shutdown()`: close_notify, then the write half of the socket. Nothing happens while another
+ * task writes. */
 static void mz_tls_shutdown(MzNet *n, const char *site) {
-    if (n->busy || !n->tls) return;
+    MzTlsConn *c = n->tls;
+    if (!c) return;
+    mz_tls_lk(c);
+    if (c->writing || !c->sess) { mz_tls_ulk(c); return; }
+    c->writing = 1;
     MzPoll p = mz_poll_for(n);
     MzTlsIo x = {mz_fd(n), 0, &p, site, "TLS close", MZ_UNIT, NULL, 0, 0};
-    MztIo io = mz_tls_io(&x);
-    n->busy = 1;
-    int rc = mzt_close(n->tls, &io);
-    n->busy = 0;
-    if (rc == 2) mz_tls_raise(&x);
-    if (rc == 1) mz_drop(x.err);
+    MzTlsSio sio = {c, x.fd, 0, &p, MZ_UNIT};
+    MztIo io = mz_tls_sio(&sio);
+    if (mzt_close(c->sess, &io) == 1) mz_drop(sio.err);
+    mz_tls_ulk(c);
+    if (mz_tls_sent(c, &x)) mz_drop(x.err);
     mz_sys_shutdown(mz_fd(n), SHUT_WR);
 }
+/* Close: nothing while a task reads or writes. A stream sends close_notify if the socket takes
+ * it at once. */
 static void mz_tls_free(MzNet *n) {
-    if (!n->tls || n->busy) return;
-    if (n->kind == NK_TLSLISTEN) mzt_server_free(n->tls);
-    else {
-        MzTlsIo x = {mz_fd(n), 0, NULL, NULL, "TLS close", MZ_UNIT, NULL, 0, 1};
-        MztIo io = mz_tls_io(&x);
-        mzt_session_free(n->tls, &io);
+    if (!n->tls) return;
+    if (n->kind == NK_TLSLISTEN) {
+        mzt_server_free(n->tls);
+        n->tls = NULL;
+        return;
     }
+    MzTlsConn *c = n->tls;
+    mz_tls_lk(c);
+    if (c->sess && !c->reading && !c->writing && !c->flushing) {
+        MzPoll p = {-1, -1};
+        MzTlsSio sio = {c, mz_fd(n), 0, &p, MZ_UNIT};
+        MztIo io = mz_tls_sio(&sio);
+        mzt_session_free(c->sess, &io);
+        c->sess = NULL;
+        while (c->sent < c->len) {
+            ssize_t k = mz_sys_send(sio.fd, c->out + c->sent, c->len - c->sent, MSG_NOSIGNAL);
+            if (k <= 0) break;
+            c->sent += (size_t)k;
+        }
+        free(c->out);
+        c->out = NULL;
+        c->sent = c->len = c->cap = 0;
+    }
+    mz_tls_ulk(c);
+}
+/* The stream's value is being freed, after `mz_tls_free`. */
+static void mz_tls_destroy(MzNet *n) {
+    if (n->kind != NK_TLS || !n->tls) return;
+    MzTlsConn *c = n->tls;
+#ifdef MZ_THREADS
+    pthread_mutex_destroy(&c->lk);
+#endif
+    free(c->out);
+    free(c);
     n->tls = NULL;
 }
 /* `close()` on a stream another task is using does nothing, as in the interpreter. */
-static int mz_tls_close_blocked(MzNet *n) { return n->kind == NK_TLS && n->busy; }
+static int mz_tls_close_blocked(MzNet *n) {
+    if (n->kind != NK_TLS || !n->tls) return 0;
+    MzTlsConn *c = n->tls;
+    mz_tls_lk(c);
+    int busy = c->reading || c->writing || c->flushing;
+    mz_tls_ulk(c);
+    return busy;
+}
 static V mz_tls_info(V r, int which) {
     MzNet *n = NET(r);
+    MzTlsConn *c = n->kind == NK_TLS ? n->tls : NULL;
     char *s = NULL;
-    int has = n->tls && !n->busy ? mzt_info(n->tls, which, &s) : 0;
+    int has = 0;
+    if (c) {
+        mz_tls_lk(c);
+        has = c->sess ? mzt_info(c->sess, which, &s) : 0;
+        mz_tls_ulk(c);
+    }
     V v = mz_cstr(has && s ? s : "");
     if (has) mzt_str_free(s);
     if (which >= 2) return v;
@@ -410,6 +610,7 @@ BI(tls_cipher_suite) { UNUSED; return mz_tls_info(r, 3); }
 #else
 /* Not linked: the code generator rejects the TLS built-ins (M1004), so these are never reached. */
 static void mz_tls_free(MzNet *n) { (void)n; }
+static void mz_tls_destroy(MzNet *n) { (void)n; }
 static int mz_tls_fill(MzNet *n, MzPoll *p, const char *site, V *out) { (void)n; (void)p; (void)site; *out = mz_net_closed(); return -1; }
 static int mz_tls_write(MzNet *n, const char *data, int64_t len, const char *site, V *out) { (void)n; (void)data; (void)len; (void)site; *out = mz_net_closed(); return -1; }
 static void mz_tls_shutdown(MzNet *n, const char *site) { (void)n; (void)site; }

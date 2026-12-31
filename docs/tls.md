@@ -331,9 +331,14 @@ socket through two callbacks. When the socket would block, a callback parks the 
 scheduler (other tasks run meanwhile), exactly like the interpreter's `TaskIo`. A cancellation, a
 deadlock report or an actor handler's attempt to block must become a panic, and a panic in the C
 runtime is a `longjmp`, which must not cross the engine's frames. So the callback only records it
-and fails; the engine returns an error; the runtime then raises the panic. Two tasks using one
-TLS stream at once get `NetOther("the TLS stream is in use by another task")`, as in the
-interpreter.
+and fails; the engine returns an error; the runtime then raises the panic.
+
+**One reader and one writer at once.** Once the handshake is done no engine call waits: a read
+that would block returns to the runtime, which parks the task and calls again (the engine keeps
+what it has of a record), and what the engine writes goes to a buffer that is sent afterwards.
+So one task may read a stream while another writes it, as with a `TcpStream`. A second reader or
+a second writer gets `NetOther("the TLS stream is in use by another task")`, and `close()` does
+nothing while a task reads or writes. Both backends work this way.
 
 **Where it is not available.** On non-Unix hosts, or when the library could not be built (the
 build script then prints a warning; `MIZAN_NO_NATIVE_TLS=1` turns it off), native builds reject

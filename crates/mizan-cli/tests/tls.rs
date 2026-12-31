@@ -475,3 +475,87 @@ fn a_client_upgrades_an_open_connection() {
         assert_eq!(out.trim(), want, "{b:?}: exit {code}: {err}");
     }
 }
+
+const DUPLEX: &str = r#"import std.net.{Net, TcpStream}
+import std.tls.{TlsStream, TlsClientConfig, TlsServerConfig}
+import std.fs.{Path}
+
+fn pem(sys: System, name: String) -> String = match sys.fs.read_text(Path.from(name)) {
+  Ok(t) => t
+  Err(e) => e.message()
+}
+
+fn pump(c: TlsStream) -> Bool {
+  for _ in 0..<200 {
+    if c.write(Bytes.zeros(10000)).is_err() { return false }
+  }
+  true
+}
+
+fn drain(c: TlsStream) -> Int {
+  var total = 0
+  while total < 2000000 {
+    match c.read(65536) {
+      Ok(b) => {
+        if b.is_empty() { break }
+        total += b.len()
+      }
+      Err(_) => break
+    }
+  }
+  total
+}
+
+fn serve(l: TlsListener) -> Int {
+  match l.accept() {
+    Ok(c) => {
+      scope(deadline: 30.seconds) { t =>
+        let reader = t.spawn(fn() => drain(c))
+        let _sent = pump(c)
+        reader.join()
+      }
+    }
+    Err(_) => 0
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let tls = TlsServerConfig.new(pem(sys, name: "ec.pem"), key_pem: pem(sys, name: "ec.key"))
+  let config = TlsClientConfig.trusting(pem(sys, name: "ca.pem")).with_server_name("localhost")
+  let net = sys.net.only("127.0.0.1")
+  let l = match net.tls_listen("127.0.0.1:0", tls) {
+    Ok(l) => l
+    Err(e) => {
+      sys.out.print_line(e.message())
+      return
+    }
+  }
+  let port = l.port()
+  scope(deadline: 30.seconds) { s =>
+    let server = s.spawn(fn() => serve(l))
+    match net.tls_connect_with("127.0.0.1:${port}", config) {
+      Ok(c) => {
+        // The reader is waiting for the server before anything is written.
+        let reader = s.spawn(fn() => drain(c))
+        let writer = s.spawn(fn() => pump(c))
+        let _sent = writer.join()
+        sys.out.print_line("client got ${reader.join()}, server got ${server.join()}")
+      }
+      Err(e) => sys.out.print_line(e.message())
+    }
+  }
+}
+"#;
+
+#[test]
+fn one_task_reads_a_tls_stream_while_another_writes_it() {
+    let Some(p) = Pki::new("duplex") else { return };
+    let file = p.dir.join("duplex.mz");
+    std::fs::write(&file, DUPLEX).unwrap();
+    for b in loopback::backends() {
+        let mut c = loopback::command(b, &file);
+        c.current_dir(&p.dir);
+        let (code, out, err) = loopback::out(c);
+        assert_eq!(out.trim(), "client got 2000000, server got 2000000", "{b:?}: exit {code}: {err}");
+    }
+}

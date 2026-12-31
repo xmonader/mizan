@@ -334,29 +334,51 @@ pub fn split_addr(a: &str) -> Option<(String, u16)> {
 
 /// An established TLS session and its socket. Dropping it sends close_notify if the socket
 /// takes it at once.
+///
+/// One task may read while another writes. So the session is never held while a task is
+/// parked: the engine reads from the socket without waiting (it keeps what it has of a record),
+/// and what it writes goes to `out`, which is sent to the socket afterwards.
 pub struct TlsConn {
     pub tcp: TcpStream,
     pub sess: mizan_tls::Session,
+    /// Records not yet sent; the first `sent` bytes of it have been.
+    pub out: Vec<u8>,
+    pub sent: usize,
+    /// A task is in a read, in a write, or sending `out`.
+    pub reading: bool,
+    pub writing: bool,
+    pub flushing: bool,
 }
 
-/// Writes without waiting: for the close_notify sent when a stream is dropped.
-struct NoWait<'s>(&'s TcpStream);
+impl TlsConn {
+    pub fn new(tcp: TcpStream, sess: mizan_tls::Session) -> TlsConn {
+        TlsConn { tcp, sess, out: Vec::new(), sent: 0, reading: false, writing: false, flushing: false }
+    }
 
-impl mizan_tls::Io for NoWait<'_> {
+    pub fn busy(&self) -> bool {
+        self.reading || self.writing || self.flushing
+    }
+}
+
+/// Keeps what the engine writes.
+struct Keep<'s>(&'s mut Vec<u8>);
+
+impl mizan_tls::Io for Keep<'_> {
     type Error = ();
     fn read(&mut self, _: &mut [u8]) -> Result<usize, ()> {
         Err(())
     }
     fn write_all(&mut self, data: &[u8]) -> Result<(), ()> {
-        use std::io::Write;
-        let mut s = self.0;
-        s.write_all(data).map_err(|_| ())
+        self.0.extend_from_slice(data);
+        Ok(())
     }
 }
 
 impl Drop for TlsConn {
     fn drop(&mut self) {
-        let _ = self.sess.close(&mut NoWait(&self.tcp));
+        use std::io::Write;
+        let _ = self.sess.close(&mut Keep(&mut self.out));
+        let _ = (&self.tcp).write_all(&self.out[self.sent..]);
     }
 }
 

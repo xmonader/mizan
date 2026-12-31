@@ -8,6 +8,8 @@ the README.
 - `pkg/brotli`: Brotli decompression with a limit, and compression. `pkg/web`: `compress` sends Brotli to
   clients that take it, else gzip; it replaces `gzip`.
 - `mizan build` leaves no temporary files behind when it is interrupted.
+- Fixed: one task can read a TLS stream while another writes it; before, the second got "the TLS
+  stream is in use by another task".
 - In a native program a call that blocks its thread (a file on a slow disk, a FIFO, a full standard
   output, a name lookup, `Process.run`) stops only its own task; before, timers and other tasks could
   wait for it. The same for a foreign function marked `@blocking`, and for `sleep` in an actor handler.

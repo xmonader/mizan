@@ -74,6 +74,44 @@ impl<'a> Io for TaskIo<'_, 'a> {
     }
 }
 
+/// The socket as an established session sees it: reads that do not wait, and writes that are
+/// kept to be sent afterwards (`tls_flush`), so that no engine call parks a task.
+struct SessionIo<'s, 'a> {
+    tcp: &'s TcpStream,
+    out: &'s mut Vec<u8>,
+    poll: &'s Poll,
+    values: std::marker::PhantomData<Value<'a>>,
+}
+
+impl<'a> Io for SessionIo<'_, 'a> {
+    /// `None`: the read would block.
+    type Error = Option<Value<'a>>;
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Option<Value<'a>>> {
+        loop {
+            if self.poll.expired() {
+                return Err(Some(timed_out("read from a TLS stream")));
+            }
+            match (&*self.tcp).read(buf) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(None),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(Some(io_err("read", &e))),
+            }
+        }
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> Result<(), Option<Value<'a>>> {
+        self.out.extend_from_slice(data);
+        Ok(())
+    }
+}
+
+/// Another task is in the same kind of operation on the stream.
+fn busy<'a>() -> Value<'a> {
+    other("the TLS stream is in use by another task")
+}
+
 /// The NetError inside a `Result.Err` value.
 fn inner<'a>(v: Value<'a>) -> Value<'a> {
     match &v {
@@ -249,23 +287,15 @@ impl<'a> Interp<'a> {
             }
             (Obj::Tls(c, _), "sock_close") => {
                 if let Ok(mut g) = c.try_borrow_mut() {
-                    g.take();
+                    if !g.as_ref().is_some_and(|conn| conn.busy()) {
+                        g.take();
+                    }
                 }
                 Value::Unit
             }
             (Obj::Tls(c, _), "tcp_peer_addr") if o.addrs.get().is_none() => string(c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.peer_addr().ok())).map(|x| x.to_string()).unwrap_or_default()),
             (Obj::Tls(c, _), "tcp_shutdown") => {
-                if let Ok(mut g) = c.try_borrow_mut() {
-                    if let Some(conn) = g.as_mut() {
-                        let TlsConn { tcp, sess } = &mut **conn;
-                        let mut poll = Poll::new(o);
-                        let mut io = TaskIo { it: self, s: tcp, poll: &mut poll, span, what: "TLS close" };
-                        if let Err(TErr::Io(IoFail::Ctrl(c))) = sess.close(&mut io) {
-                            return Err(c);
-                        }
-                        let _ = tcp.shutdown(Shutdown::Write);
-                    }
-                }
+                self.tls_shutdown(c, o, span)?;
                 Value::Unit
             }
             (Obj::Tls(c, _), "tls_alpn" | "tls_server_name" | "tls_version" | "tls_cipher_suite") => {
@@ -292,7 +322,7 @@ impl<'a> Interp<'a> {
         };
         let failed = |m: String| tls_err("TlsClientFailed", vec![("peer", string(peer.clone())), ("message", string(m))]);
         Ok(match r {
-            Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn { tcp, sess }))), RefCell::new(Vec::new())))),
+            Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn::new(tcp, sess)))), RefCell::new(Vec::new())))),
             Err(TErr::Io(IoFail::Ctrl(c))) => return Err(c),
             Err(TErr::Io(IoFail::Net(v))) => failed(net_message(&inner(v))),
             Err(TErr::Tls(t)) => failed(t.to_string()),
@@ -358,7 +388,7 @@ impl<'a> Interp<'a> {
             mizan_tls::connect(&mut io, client, name)
         };
         Ok(match r {
-            Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn { tcp, sess }))), RefCell::new(Vec::new())))),
+            Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn::new(tcp, sess)))), RefCell::new(Vec::new())))),
             Err(TErr::Io(IoFail::Ctrl(c))) => return Err(c),
             Err(TErr::Io(IoFail::Net(v))) => tls_err("TlsNet", vec![("error", inner(v))]),
             Err(TErr::Tls(t)) => handshake_err(t),
@@ -366,34 +396,155 @@ impl<'a> Interp<'a> {
     }
 
     /// Read the next application data into the stream's buffer; `Ok(Ok(0))` after close_notify.
+    /// One task reads at a time; another may write meanwhile.
     pub(super) fn tls_fill(&mut self, c: &RefCell<Option<Box<TlsConn>>>, buf: &RefCell<Vec<u8>>, p: &mut Poll, span: Span) -> Step<'a, usize> {
-        let Ok(mut g) = c.try_borrow_mut() else { return Ok(Err(other("the TLS stream is in use by another task"))) };
-        let Some(conn) = g.as_mut() else { return Ok(Err(closed())) };
-        let TlsConn { tcp, sess } = &mut **conn;
-        let mut io = TaskIo { it: self, s: tcp, poll: p, span, what: "read from a TLS stream" };
-        match sess.read(&mut io) {
-            Ok(d) => {
-                buf.borrow_mut().extend_from_slice(&d);
-                Ok(Ok(d.len()))
+        match c.borrow_mut().as_mut() {
+            None => return Ok(Err(closed())),
+            Some(conn) if conn.reading => return Ok(Err(busy())),
+            Some(conn) => conn.reading = true,
+        }
+        let r = self.tls_read_records(c, buf, p, span);
+        if let Some(conn) = c.borrow_mut().as_mut() {
+            conn.reading = false;
+        }
+        r
+    }
+
+    fn tls_read_records(&mut self, c: &RefCell<Option<Box<TlsConn>>>, buf: &RefCell<Vec<u8>>, p: &mut Poll, span: Span) -> Step<'a, usize> {
+        loop {
+            let (r, fd, answer) = {
+                let mut g = c.borrow_mut();
+                let Some(conn) = g.as_mut() else { return Ok(Err(closed())) };
+                let TlsConn { tcp, sess, out, sent, .. } = &mut **conn;
+                let r = sess.read(&mut SessionIo { tcp, out, poll: p, values: Default::default() });
+                (r, iowait::fd(tcp), out.len() > *sent)
+            };
+            // What the engine answered (a key update, an alert) goes out now; if it cannot,
+            // the next write says why.
+            if answer {
+                let _ = self.tls_flush(c, p, span, false)?;
             }
-            Err(TErr::Io(IoFail::Ctrl(c))) => Err(c),
-            Err(TErr::Io(IoFail::Net(v))) => Ok(Err(v)),
-            Err(TErr::Tls(t)) => Ok(Err(stream_err(t))),
+            match r {
+                Ok(d) => {
+                    buf.borrow_mut().extend_from_slice(&d);
+                    return Ok(Ok(d.len()));
+                }
+                Err(TErr::Io(None)) => {
+                    if !self.io_pause("read from a TLS stream", fd, false, p, span)? {
+                        return Ok(Err(timed_out("read from a TLS stream")));
+                    }
+                }
+                Err(TErr::Io(Some(v))) => return Ok(Err(v)),
+                Err(TErr::Tls(t)) => return Ok(Err(stream_err(t))),
+            }
+        }
+    }
+
+    /// Send what the engine has written. One task sends at a time: another leaves its records
+    /// to it, or with `must`, waits until they are on their way.
+    fn tls_flush(&mut self, c: &RefCell<Option<Box<TlsConn>>>, p: &mut Poll, span: Span, must: bool) -> Step<'a, ()> {
+        const WHAT: &str = "write to a TLS stream";
+        loop {
+            let fd = {
+                let mut g = c.borrow_mut();
+                let Some(conn) = g.as_mut() else { return Ok(Err(closed())) };
+                if !conn.flushing {
+                    conn.flushing = true;
+                    break;
+                }
+                if !must {
+                    return Ok(Ok(()));
+                }
+                iowait::fd(&conn.tcp)
+            };
+            if !self.io_pause(WHAT, fd, true, p, span)? {
+                return Ok(Err(timed_out(WHAT)));
+            }
+        }
+        let r = self.tls_send(c, p, span);
+        if let Some(conn) = c.borrow_mut().as_mut() {
+            conn.flushing = false;
+        }
+        r
+    }
+
+    fn tls_send(&mut self, c: &RefCell<Option<Box<TlsConn>>>, p: &mut Poll, span: Span) -> Step<'a, ()> {
+        const WHAT: &str = "write to a TLS stream";
+        loop {
+            let fd = {
+                let mut g = c.borrow_mut();
+                let Some(conn) = g.as_mut() else { return Ok(Err(closed())) };
+                if conn.sent == conn.out.len() {
+                    conn.out = Vec::new();
+                    conn.sent = 0;
+                    return Ok(Ok(()));
+                }
+                if p.expired() {
+                    return Ok(Err(timed_out(WHAT)));
+                }
+                match (&conn.tcp).write(&conn.out[conn.sent..]) {
+                    Ok(0) => return Ok(Err(closed())),
+                    Ok(n) => {
+                        conn.sent += n;
+                        continue;
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => iowait::fd(&conn.tcp),
+                    Err(e) => return Ok(Err(io_err("write", &e))),
+                }
+            };
+            if !self.io_pause(WHAT, fd, true, p, span)? {
+                return Ok(Err(timed_out(WHAT)));
+            }
         }
     }
 
     pub(super) fn tls_write(&mut self, c: &RefCell<Option<Box<TlsConn>>>, o: &NetObj, data: &[u8], span: Span) -> Step<'a, ()> {
-        let Ok(mut g) = c.try_borrow_mut() else { return Ok(Err(other("the TLS stream is in use by another task"))) };
-        let Some(conn) = g.as_mut() else { return Ok(Err(closed())) };
-        let TlsConn { tcp, sess } = &mut **conn;
-        let mut poll = Poll::new(o);
-        let mut io = TaskIo { it: self, s: tcp, poll: &mut poll, span, what: "write to a TLS stream" };
-        match sess.write(&mut io, data) {
-            Ok(()) => Ok(Ok(())),
-            Err(TErr::Io(IoFail::Ctrl(c))) => Err(c),
-            Err(TErr::Io(IoFail::Net(v))) => Ok(Err(v)),
-            Err(TErr::Tls(t)) => Ok(Err(stream_err(t))),
+        match c.borrow_mut().as_mut() {
+            None => return Ok(Err(closed())),
+            Some(conn) if conn.writing => return Ok(Err(busy())),
+            Some(conn) => conn.writing = true,
         }
+        let mut poll = Poll::new(o);
+        let sealed = match c.borrow_mut().as_mut() {
+            None => Err(closed()),
+            Some(conn) => {
+                let TlsConn { tcp, sess, out, .. } = &mut **conn;
+                match sess.write(&mut SessionIo { tcp, out, poll: &poll, values: Default::default() }, data) {
+                    Ok(()) => Ok(()),
+                    Err(TErr::Io(v)) => Err(v.unwrap_or_else(closed)),
+                    Err(TErr::Tls(t)) => Err(stream_err(t)),
+                }
+            }
+        };
+        let r = match sealed {
+            Ok(()) => self.tls_flush(c, &mut poll, span, true),
+            Err(v) => Ok(Err(v)),
+        };
+        if let Some(conn) = c.borrow_mut().as_mut() {
+            conn.writing = false;
+        }
+        r
+    }
+
+    /// `shutdown()`: close_notify, then the write half of the socket. Nothing happens while
+    /// another task writes.
+    fn tls_shutdown(&mut self, c: &RefCell<Option<Box<TlsConn>>>, o: &NetObj, span: Span) -> R<()> {
+        let mut poll = Poll::new(o);
+        match c.borrow_mut().as_mut() {
+            Some(conn) if !conn.writing => {
+                let TlsConn { tcp, sess, out, .. } = &mut **conn;
+                let _ = sess.close(&mut SessionIo { tcp, out, poll: &poll, values: Default::default() });
+                conn.writing = true;
+            }
+            _ => return Ok(()),
+        }
+        let r = self.tls_flush(c, &mut poll, span, true);
+        if let Some(conn) = c.borrow_mut().as_mut() {
+            conn.writing = false;
+            let _ = conn.tcp.shutdown(Shutdown::Write);
+        }
+        r.map(|_| ())
     }
 }
 
