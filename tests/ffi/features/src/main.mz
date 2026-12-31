@@ -15,7 +15,7 @@ fn use_and_fail(ffi: Foreign) -> Result[Unit, String] {
 
 fn panics(ffi: Foreign) -> Int {
   match Counter.open(ffi, name: "p") {
-    Some(c) => c.add(1) / (c.add(-1))
+    Some(c) => c.add(1) / c.add(-1)
     None => 0
   }
 }
@@ -51,17 +51,15 @@ fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 1)
   let (ready, started) = channel[Int](capacity: 1)
   scope(deadline: 20.seconds) { s =>
-    let waiting = s.spawn_isolated(
-      fn() => {
-        match Counter.open(ffi, name: "w") {
-          Some(c) => {
-            ready.send(1)
-            wait_forever(c, never: rx)
-          }
-          None => 0
+    let waiting = s.spawn_isolated(fn() {
+      match Counter.open(ffi, name: "w") {
+        Some(c) => {
+          ready.send(1)
+          wait_forever(c, never: rx)
         }
-      },
-    )
+        None => 0
+      }
+    })
     let _ = started.recv()
     out.print_line("waiting, live ${live(ffi)}")
     s.cancel()
@@ -76,7 +74,9 @@ fn main(sys: System) -> Unit {
   let data = Bytes.from_list([0, 255, 0, 1]).or(Bytes.from_text("?"))
   out.print_line("checksum ${checksum(ffi, data: data, text: "a\u{0}é")}")
   out.print_line("empty ${checksum(ffi, data: Bytes.from_text(""), text: "")}")
-  out.print_line("nulls ${nulls(ffi, data: None, s: None)} ${nulls(ffi, data: Some(Bytes.from_text("")), s: Some(""))}")
+  out.print_line(
+    "nulls ${nulls(ffi, data: None, s: None)} ${nulls(ffi, data: Some(Bytes.from_text("")), s: Some(""))}",
+  )
   out.print_line("name ${name(ffi, which: 0).or("-")} ${name(ffi, which: 1).or("-")}")
   out.print_line("blob ${blob(ffi)} ${cstring(ffi).to_text_lossy()}")
   out.print_line("float ${scale(ffi, x: 1.5, y: 3.0)} ${scale(ffi, x: 0.1, y: 1.0)}")
