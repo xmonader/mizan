@@ -1,6 +1,9 @@
 //! The terminal is put back however a program ends, and while it is stopped: each program runs on
 //! a real pseudo terminal, driven by `terminal/drive.py`.
 
+// Pseudo terminals and `Out.set_screen` are Unix's.
+#![cfg(unix)]
+
 #[path = "support/tmp.rs"]
 mod tmp;
 
@@ -8,7 +11,6 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-#[cfg(unix)]
 fn the_terminal_is_given_back() {
     if Command::new("python3").arg("--version").output().is_err() {
         eprintln!("skipped: python3 is not installed");
@@ -38,7 +40,6 @@ fn the_terminal_is_given_back() {
 
 /// pkg/tui's log viewer, used as a person would at a terminal of 50 columns and then 100.
 #[test]
-#[cfg(unix)]
 fn the_log_viewer_works_on_a_terminal() {
     if Command::new("python3").arg("--version").output().is_err() {
         eprintln!("skipped: python3 is not installed");
