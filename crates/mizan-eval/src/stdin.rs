@@ -186,7 +186,7 @@ pub(super) mod raw {
         fn atexit(f: extern "C" fn()) -> i32;
         fn signal(signum: i32, handler: usize) -> usize;
         fn raise(signum: i32) -> i32;
-        fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+        fn write(fd: i32, buf: *const std::ffi::c_void, n: usize) -> isize;
     }
 
     const LINUX: bool = cfg!(any(target_os = "linux", target_os = "android"));
@@ -211,7 +211,7 @@ pub(super) mod raw {
     fn put(mut bytes: &[u8]) {
         while !bytes.is_empty() {
             // SAFETY: the buffer and its length are those of the slice.
-            let k = unsafe { write(1, bytes.as_ptr(), bytes.len()) };
+            let k = unsafe { write(1, bytes.as_ptr().cast(), bytes.len()) };
             if k <= 0 {
                 return;
             }
