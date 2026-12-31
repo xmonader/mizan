@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- Base64 encoding and decoding are three to four times as fast.
 - `std.regex` is five to six times as fast on searches through long texts and many lines.
 - `Bytes.from_latin1`. The bytes of a literal (`from_text`, `from_latin1`, `embed_bytes!`) are static
   data, made once and shared.

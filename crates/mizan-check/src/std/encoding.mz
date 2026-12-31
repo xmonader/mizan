@@ -73,15 +73,6 @@ fn en_unhex(text: String) -> Result[Bytes, EncodingError] {
   Ok(out)
 }
 
-// The character for the 6-bit value `n`; `url` selects the base64url alphabet.
-fn en_b64_char(n: Int, url: Bool) -> Int {
-  if n < 26 { return 65 + n }
-  if n < 52 { return 71 + n }
-  if n < 62 { return n - 4 }
-  if n == 62 { return if url { 45 } else { 43 } }
-  if url { 95 } else { 47 }
-}
-
 // The 6-bit value of a character, or -1 when it is not in the alphabet.
 fn en_b64_value(c: Int, url: Bool) -> Int {
   if c >= 65 and c <= 90 { return c - 65 }
@@ -93,34 +84,45 @@ fn en_b64_value(c: Int, url: Bool) -> Int {
 }
 
 fn en_b64(data: Bytes, url: Bool, pad: Bool) -> String {
-  var out = Bytes.empty()
+  let digits = if url {
+    Bytes.from_text("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+  } else {
+    Bytes.from_text("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+  }
   let n = data.len()
+  let rest = n % 3
+  var out = Bytes.zeros(n / 3 * 4 + if rest == 0 { 0 } else if pad { 4 } else { rest + 1 })
   var i = 0
+  var k = 0
+  // Three bytes at a time, their four characters written at once.
   while i + 3 <= n {
     let v = data[i] * 65536 + data[i + 1] * 256 + data[i + 2]
-    out.push(en_b64_char(v / 262144, url: url))
-    out.push(en_b64_char(v / 4096 % 64, url: url))
-    out.push(en_b64_char(v / 64 % 64, url: url))
-    out.push(en_b64_char(v % 64, url: url))
+    out.set_u32_le(
+      k,
+      digits[v.shift_right(18)] + digits[v.shift_right(12).bit_and(63)] * 256 + digits[v.shift_right(6).bit_and(63)] * 65536 + digits[v.bit_and(63)] * 16777216,
+    )
     i += 3
+    k += 4
   }
-  if n - i == 1 {
-    let v = data[i]
-    out.push(en_b64_char(v / 4, url: url))
-    out.push(en_b64_char(v % 4 * 16, url: url))
+  if rest > 0 {
+    let v = if rest == 1 { data[i] * 65536 } else { data[i] * 65536 + data[i + 1] * 256 }
+    out[k] = digits[v.shift_right(18)]
+    out[k + 1] = digits[v.shift_right(12).bit_and(63)]
+    if rest == 2 { out[k + 2] = digits[v.shift_right(6).bit_and(63)] }
     if pad {
-      out.push(61)
-      out.push(61)
+      if rest == 1 { out[k + 2] = 61 }
+      out[k + 3] = 61
     }
   }
-  if n - i == 2 {
-    let v = data[i] * 256 + data[i + 1]
-    out.push(en_b64_char(v / 1024, url: url))
-    out.push(en_b64_char(v / 16 % 64, url: url))
-    out.push(en_b64_char(v % 16 * 4, url: url))
-    if pad { out.push(61) }
-  }
   en_ascii(out)
+}
+
+// The 6-bit value of each byte as a base64 digit, 255 for a byte that is none.
+fn en_b64_values(url: Bool) -> Bytes {
+  if url {
+    return Bytes.from_latin1("\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{3e}\u{ff}\u{ff}\u{34}\u{35}\u{36}\u{37}\u{38}\u{39}\u{3a}\u{3b}\u{3c}\u{3d}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{9}\u{a}\u{b}\u{c}\u{d}\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{ff}\u{ff}\u{ff}\u{ff}\u{3f}\u{ff}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{20}\u{21}\u{22}\u{23}\u{24}\u{25}\u{26}\u{27}\u{28}\u{29}\u{2a}\u{2b}\u{2c}\u{2d}\u{2e}\u{2f}\u{30}\u{31}\u{32}\u{33}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}")
+  }
+  Bytes.from_latin1("\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{3e}\u{ff}\u{ff}\u{ff}\u{3f}\u{34}\u{35}\u{36}\u{37}\u{38}\u{39}\u{3a}\u{3b}\u{3c}\u{3d}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{9}\u{a}\u{b}\u{c}\u{d}\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{20}\u{21}\u{22}\u{23}\u{24}\u{25}\u{26}\u{27}\u{28}\u{29}\u{2a}\u{2b}\u{2c}\u{2d}\u{2e}\u{2f}\u{30}\u{31}\u{32}\u{33}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}\u{ff}")
 }
 
 // Where the `=` padding starts, after checking that it is what `pad` calls for.
@@ -152,11 +154,28 @@ fn en_b64_body(s: Bytes, pad: Bool) -> Result[Int, EncodingError] {
 // then padding and length, then trailing bits.
 fn en_unb64(text: String, url: Bool, pad: Bool) -> Result[Bytes, EncodingError] {
   let s = Bytes.from_text(text)
-  var out = Bytes.empty()
+  let n = s.len()
+  // Whole groups of four digits first; what is left, padding and mistakes, one by one.
+  let values = en_b64_values(url)
+  var all = Bytes.zeros(n / 4 * 3 + 1)
+  var i = 0
+  var k = 0
+  while i + 4 <= n {
+    let a = values[s[i]]
+    let b = values[s[i + 1]]
+    let c = values[s[i + 2]]
+    let d = values[s[i + 3]]
+    if a.bit_or(b).bit_or(c).bit_or(d) > 63 { break }
+    let v = a * 262144 + b * 4096 + c * 64 + d
+    // The fourth byte is written over by the next group.
+    all.set_u32_le(k, v.shift_right(16) + v.bit_and(65280) + v.bit_and(255) * 65536)
+    i += 4
+    k += 3
+  }
+  var out = all.slice(0, k)
   var acc = 0
   var bits = 0
-  var i = 0
-  while i < s.len() {
+  while i < n {
     let c = s[i]
     if c == 61 { break }
     let v = en_b64_value(c, url: url)
