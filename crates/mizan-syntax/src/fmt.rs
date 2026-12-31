@@ -491,7 +491,13 @@ impl Fmt<'_> {
             }
             M::Import(i) => {
                 let names: Vec<String> = i.names.iter().map(|n| n.alias.as_ref().map_or_else(|| n.name.clone(), |(a, _)| format!("{} as {a}", n.name))).collect();
-                format!("import {}.{{{}}}", i.path.join("."), names.join(", "))
+                let head = format!("import {}.{{", i.path.join("."));
+                let parts: Vec<(usize, usize)> = i.names.iter().map(|n| (n.span.start as usize, n.alias.as_ref().map_or(n.span, |a| a.1).end as usize)).collect();
+                let at = (self.find(i.span.start as usize, '{') + 1, i.span.end as usize);
+                if self.between(at, &parts) {
+                    return self.one_per_line(&head, "}", at, &parts, &mut |_, k| names[k].clone());
+                }
+                format!("{head}{}}}", names.join(", "))
             }
             M::Item(it) => self.item(it),
             M::Cdecl(it) => self.cdecl(it),
@@ -1252,7 +1258,68 @@ impl Fmt<'_> {
         self.list(&prefix, "(", ")", &items, col, false, (at.0 as usize, at.1 as usize))
     }
 
+    /// `a.b().c` with comments between its parts: each `.name` on its own line. `None` when there
+    /// are no such comments.
+    fn chain(&mut self, e: &Expr, col: usize) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut cur = e;
+        loop {
+            let (recv, start) = match &cur.kind {
+                ExprKind::MethodCall { recv, name_span, .. } | ExprKind::Field { recv, name_span, .. } => (recv, name_span.start),
+                ExprKind::Index { recv, .. } | ExprKind::Try(recv) => (recv, recv.span.end),
+                _ => break,
+            };
+            parts.push((cur, start as usize));
+            cur = recv;
+        }
+        parts.reverse();
+        let at = (cur.span.end as usize, e.span.end as usize);
+        let spans: Vec<(usize, usize)> = parts.iter().map(|(x, start)| (*start, x.span.end as usize)).collect();
+        if parts.is_empty() || !self.between(at, &spans) {
+            return None;
+        }
+        if self.flat {
+            return Some("\n".into());
+        }
+        let mut s = self.expr(cur, col, 10);
+        self.ind += 2;
+        let mut prev = at.0;
+        for (x, start) in parts {
+            let (name, args) = match &x.kind {
+                ExprKind::MethodCall { name, args, .. } => (name, Some(args)),
+                ExprKind::Field { name, .. } => (name, None),
+                // `[i]` and `?` stay behind what they belong to.
+                ExprKind::Index { index, .. } => {
+                    s += &format!("[{}]", self.expr(index, self.ind, 0));
+                    prev = x.span.end as usize;
+                    continue;
+                }
+                _ => {
+                    s += "?";
+                    prev = x.span.end as usize;
+                    continue;
+                }
+            };
+            s += &self.trailing_in(prev, start);
+            s += &format!("\n{}", self.comment_lines(at.0, start));
+            let step = format!(".{name}");
+            let step = match (args, &x.kind) {
+                (Some(args), ExprKind::MethodCall { name_span, .. }) => self.call(step, args, self.ind, (name_span.end, x.span.end)),
+                _ => step,
+            };
+            s += &format!("{}{step}", self.pad());
+            prev = x.span.end as usize;
+        }
+        self.ind -= 2;
+        Some(s)
+    }
+
     fn expr_inner(&mut self, e: &Expr, col: usize) -> String {
+        if matches!(e.kind, ExprKind::MethodCall { .. } | ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Try(_)) {
+            if let Some(s) = self.chain(e, col) {
+                return s;
+            }
+        }
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) => self.lit(e),
             ExprKind::Bool(b) => b.to_string(),
@@ -1664,6 +1731,31 @@ mod tests {
         let long = "a".repeat(60);
         let out = format(&format!("fn f() -> Int = {long}(\"{long}\", holds: fn(s) {{\n  // c\n  s\n}})\n")).unwrap();
         assert_eq!(out.matches("// c").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn comments_stay_in_chains_and_imports() {
+        let want = r#"import std.text.{ // text
+  words,
+  // for the names
+  lines as rows, // rows
+}
+
+fn f(xs: List[Int]) -> Int {
+  let y = xs // the input
+    .map(fn(x) => x + 1) // one more
+    // only the big ones
+    .filter(fn(x) => x > 2)[0]
+    // why
+    .abs()
+  g(xs.map(f)?.len())
+}
+"#;
+        assert_eq!(format(want).unwrap(), want);
+        assert_eq!(fp(want), fp(&format(want).unwrap()));
+        let src = "import std.text.{\n words,\n lines }\nfn f() -> Int = xs // a\n .len()\n";
+        let want = "import std.text.{words, lines}\n\nfn f() -> Int = xs // a\n  .len()\n";
+        assert_eq!(format(src).unwrap(), want);
     }
 
     #[test]
