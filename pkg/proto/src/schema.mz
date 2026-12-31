@@ -1,9 +1,14 @@
 // What `.proto` files declare: proto3, and of proto2 and editions what is in common use.
 //
 // ```
-// var schema = ProtoSchema()
-// schema.add("shop.proto", source: text)?
-// schema.link()?
+// import schema.{ProtoSchema}
+//
+// fn main(sys: System) -> Unit {
+//   var schema = ProtoSchema()
+//   let added = schema.add("a.proto", source: "message A {}")
+//   let linked = schema.link()
+//   assert added.is_ok() and linked.is_ok()
+// }
 // ```
 //
 // Options that say nothing about the wire or the JSON form are read and passed over, as are
