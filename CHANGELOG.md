@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.binary` and `@derive(Binary)`: a compact binary form of values that can gain fields later.
 - `Float64.to_bits` and `Float64.from_bits`.
 - `pkg/readline` edits lines on a terminal, with history, completion and multi-line input.
 - `sys.stdin` has `read_some` and `set_raw` (raw mode of a terminal), and `sys.out` has `width`.

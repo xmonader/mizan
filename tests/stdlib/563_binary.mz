@@ -1,0 +1,179 @@
+// std.binary: the form of each type, fields added later, and data that cannot be trusted.
+// expect-output: 0100 0 1 127 128 300 -1 -64 64
+// expect-output: round trips: true
+// expect-output: size: 52
+// expect-output: old data, new code: Ok(New(id: 7, name: "x", tags: [], note: None, level: 3))
+// expect-output: new data, old code: Ok(Old(id: 7, name: "x"))
+// expect-output: missing: missing field `name` at 2
+// expect-output: variant: an unknown variant of `Shape` at 2
+// expect-output: nested: nested more than 500 deep
+// expect-output: huge: a length beyond the end of the data at 9
+// expect-output: overlong: a number with zeros that are not needed
+// expect-output: 65 bits: a number of more than 64 bits
+// expect-output: int8: true
+// expect-output: left over: bytes are left over at 1
+// expect-output: cut short: 0 of 52 decode
+// expect-output: damaged: all answered
+import std.binary.{BinaryData, BinaryError, BinaryReader, BinaryWriter}
+
+@derive(Binary, Eq, Show)
+enum Shape {
+  Dot
+  Rect(w: Int, h: Int)
+}
+
+@derive(Binary, Eq, Show)
+record Page[T] {
+  items: List[T]
+  next: Option[Int]
+}
+
+@derive(Binary, Eq, Show)
+record All {
+  yes: Bool
+  small: Int8
+  wide: UInt64
+  x: Float64
+  text: String
+  raw: Bytes
+  shapes: List[Shape]
+  names: Map[String, Int]
+  page: Page[String]
+}
+
+@derive(Binary, Eq, Show)
+record Old {
+  id: Int
+  name: String
+}
+
+@derive(Binary, Eq, Show)
+record New {
+  id: Int
+  name: String
+  tags: List[String] = []
+  note: Option[String]
+  level: Int = 3
+}
+
+@derive(Binary)
+enum Chain {
+  Stop
+  Link(next: Chain)
+}
+
+fn hex(data: Bytes) -> String = "${data}"
+
+fn why[T: BinaryData](result: Result[T, BinaryError]) -> String = match result {
+  Ok(_) => "decoded"
+  Err(e) => e.message
+}
+
+fn place[T: BinaryData](result: Result[T, BinaryError]) -> String = match result {
+  Ok(_) => "decoded"
+  Err(e) => "${e.message} at ${e.offset}"
+}
+
+fn bytes(values: List[Int]) -> Bytes {
+  var out = Bytes.empty()
+  for v in values {
+    out.push(v)
+  }
+  out
+}
+
+// A number below `n`, the same in every backend (and on wasm, which has no `Rng`).
+fn draw(inout state: Int, n: Int) -> Int {
+  state = (state * 1103515245 + 12345) % 2147483648
+  state / 65536 % n
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  var w = BinaryWriter.new()
+  for n in [0, 1, 127, 128, 300] {
+    w.uint(n)
+  }
+  for n in [-1, -64, 64] {
+    w.int(n)
+  }
+  var r = BinaryReader.new(w.data)
+  var read: List[String] = []
+  for i in 0..<5 {
+    read.push("${r.uint().or(-99)}")
+  }
+  for i in 0..<3 {
+    read.push("${r.int().or(-99)}")
+  }
+  out.print_line("${hex(bytes([1, 0])).slice(6, 11).replace(" ", "")} ${read.join(" ")}")
+  let extremes = [Int.MIN, Int.MAX, -1, 0]
+  let floats = [0.0, -0.0, 1.5, 1.0 / 0.0]
+  let value = All(
+    yes: true,
+    small: -128,
+    wide: UInt64.MAX,
+    x: -2.5,
+    text: "héllo",
+    raw: Bytes.from_text("ab"),
+    shapes: [Dot, Rect(w: 3, h: -4)],
+    names: Map.from([("a", 1), ("b", 2)]),
+    page: Page(items: ["p"], next: Some(9)),
+  )
+  let data = value.to_binary()
+  let same = All.from_binary(data) == Ok(value) and List.from_binary(extremes.to_binary()) == Ok(
+    extremes,
+  ) and List.from_binary(floats.to_binary()) == Ok(floats)
+  out.print_line("round trips: ${same}")
+  out.print_line("size: ${data.len()}")
+  let old = Old(id: 7, name: "x")
+  out.print_line("old data, new code: ${New.from_binary(old.to_binary())}")
+  let new = New(id: 7, name: "x", tags: ["t"], note: Some("n"), level: 9)
+  out.print_line("new data, old code: ${Old.from_binary(new.to_binary())}")
+  out.print_line("missing: ${place(Old.from_binary(bytes([1, 14])))}")
+  out.print_line("variant: ${place(Shape.from_binary(bytes([9, 0])))}")
+  var deep = Chain.Stop.to_binary()
+  for i in 0..<600 {
+    var outer = BinaryWriter.new()
+    outer.uint(1)
+    outer.bytes(deep)
+    deep = outer.data
+  }
+  out.print_line("nested: ${why(Chain.from_binary(deep))}")
+  // A list that claims 2^62 elements.
+  let huge: Result[List[Int], BinaryError] = List.from_binary(
+    bytes([128, 128, 128, 128, 128, 128, 128, 128, 64, 0]),
+  )
+  out.print_line("huge: ${place(huge)}")
+  out.print_line("overlong: ${why(Int.from_binary(bytes([128, 0])))}")
+  out.print_line(
+    "65 bits: ${why(Int.from_binary(bytes([255, 255, 255, 255, 255, 255, 255, 255, 255, 2])))}",
+  )
+  out.print_line("int8: ${Int8.from_binary(bytes([128, 2])).is_err()}")
+  out.print_line("left over: ${place(Bool.from_binary(bytes([1, 0])))}")
+  var decoded = 0
+  for n in 0..<data.len() {
+    if All.from_binary(data.take(n)).is_ok() { decoded += 1 }
+  }
+  out.print_line("cut short: ${decoded} of ${data.len()} decode")
+  // Change, add and drop bytes: every result is a value or an error.
+  var seed = 7
+  var answered = 0
+  for i in 0..<3000 {
+    var damaged = data.to_list()
+    for j in 0..<1 + draw(inout seed, n: 4) {
+      let at = draw(inout seed, n: damaged.len())
+      match draw(inout seed, n: 3) {
+        0 => { damaged[at] = draw(inout seed, n: 256) }
+        1 => damaged.insert(at, draw(inout seed, n: 256))
+        _ => { let _ = damaged.remove(at) }
+      }
+    }
+    match All.from_binary(bytes(damaged)) {
+      Ok(back) => if All.from_binary(back.to_binary()) == Ok(back) or back.x != back.x {
+        answered += 1
+      }
+      Err(_) => { answered += 1 }
+    }
+  }
+  out.print_line("damaged: ${if answered == 3000 { "all answered" } else { "${answered}" }}")
+}

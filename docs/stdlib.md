@@ -408,6 +408,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.stats` | `Stats`: exact sums, mean, median, variance, standard deviation, quantiles | all |
 | `std.ini` | `Ini.parse(text) -> Result[Map[String, Map[String, String]], IniError]`, `Ini.stringify(file) -> Result[String, IniError]`: `[section]`, `key = value` or `key: value`, `;` and `#` comment lines; values as written; keys before the first section are in `""`; a repeated section or key is an error | all |
 | `std.watch` | `Watcher.new(fs, path:, recursive:)`, then `changes()` or `wait(limit)`: `Created`, `Modified`, `Removed` | native and interpreter |
+| `std.binary` | `@derive(Binary)` or `impl BinaryData`; `x.to_binary() -> Bytes`, `T.from_binary(data) -> Result[T, BinaryError]`; `BinaryWriter` and `BinaryReader` for other layouts | all |
 | `std.unicode` | `Unicode`: `nfc`, `nfd`, `nfkc`, `nfkd`, grapheme clusters, case folding | all |
 | `std.glob` | `Glob`: shell-style patterns; walking needs a file system | all |
 | `std.random` | `Random`: more draws from an `Rng`; not for secrets | all |
@@ -1268,3 +1269,48 @@ what it saw last, which gives the rules:
 (and looks every two seconds besides); on macOS and other systems, and on a fake, it looks every
 200 ms. Every look reads the whole tree that is watched, so watch the sources, not a directory of
 build outputs.
+
+## std.binary (*Mizan*, all backends)
+
+A compact binary form of values, for files and messages between Mizan programs.
+
+```mizan
+import std.binary.{BinaryData, BinaryError}
+
+@derive(Binary, Eq, Show)
+record User {
+  id: Int
+  name: String
+  admin: Bool = false
+}
+
+fn main(sys: System) -> Unit {
+  let data = User(id: 7, name: "ada").to_binary()
+  let back: Result[User, BinaryError] = User.from_binary(data)
+  sys.out.print_line("${data.len()} bytes: ${back}")
+}
+```
+
+| Value | Bytes |
+| --- | --- |
+| `Bool` | one |
+| `Int` and the sized integers | a varint, seven bits to a byte; signed ones zig-zag |
+| `Float64` | its 8 bytes, little-endian |
+| `String`, `Bytes` | the length, then the bytes |
+| `List[T]`, `Map[String, V]` | the count, then the elements, or keys and values |
+| `Option[T]` | 0, or 1 and the value |
+| a record | the length in bytes, then the fields in order |
+| an `enum` value | the variant's number from 0, then its fields as a record |
+
+The form does not describe itself: a reader has to know the type. It can still grow: add fields at
+the end of a record or variant, each with a default or an `Option`, and variants at the end of an
+`enum`. New code then reads old data, and old code skips what is new to it. Any other change is a
+different format.
+
+Reading data from outside is safe: a length is never believed beyond the bytes that are there,
+records and variants nest 500 deep at most, and every failure is an `Err` with the place. What is
+decoded takes memory in proportion to the input, so limit the size of what you accept.
+
+Compared with `@derive(Json)`, on 10,000 records of six fields in a native build: 460 KB against
+1.13 MB, writing about 20 times as fast and reading about 6 times as fast. JSON is the choice for
+other programs and for people.

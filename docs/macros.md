@@ -238,7 +238,8 @@ Names ending in `__` and digits are reserved for hygiene; passing one to a macro
 
 - `assert_eq!(a, b)` and `assert_ne!(a, b)` expand to an `assert` over two hygienic locals; a
   failure shows the use (`assertion failed: `assert_eq!(add(1, b: 2), 4)``) and both values.
-- `@derive(Eq, Show, Hash, Ord, Json)` on a record or enum, written as Mizan macros in
+- `@derive(Eq, Show, Hash, Ord, Json, Binary)` on a record or enum (`Binary` is the compact form of
+  [`std.binary`](stdlib.md#stdbinary-mizan-all-backends)), written as Mizan macros in
   `syntax.mz`. Each adds an `impl`:
 
 | Derive | Methods |

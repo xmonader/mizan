@@ -26,6 +26,10 @@ pub const SYNTAX_LIB: &str = include_str!("syntax.mz");
 /// program.
 const JSON_IMPORTS: [(&str, &str); 2] = [("Json", "DeriveJson"), ("JsonData", "DeriveJsonData")];
 
+/// The same for `Binary` and `std.binary`.
+const BINARY_IMPORTS: [(&str, &str); 3] = [("BinaryData", "DeriveBinaryData"), ("BinaryWriter", "DeriveBinaryWriter"), ("BinaryReader", "DeriveBinaryReader")];
+const BINARY_ERROR: (&str, &str) = ("BinaryError", "DeriveBinaryError");
+
 /// Install the expander into the checker's pipeline (`parse_program`, project loading).
 pub fn install() {
     mizan_check::set_expander(expand_module);
@@ -1389,7 +1393,9 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, im
     ex.expand_items(items, 0, &mut out);
     for (name, sp) in std::mem::take(&mut ex.runtimes) {
         if name == "json" {
-            import_json(m, sp);
+            import_runtime(m, sp, "json", &JSON_IMPORTS);
+        } else if name == "binary" {
+            import_runtime(m, sp, "binary", &[BINARY_IMPORTS[0], BINARY_IMPORTS[1], BINARY_IMPORTS[2], BINARY_ERROR]);
         } else {
             ex.diags.push(Diagnostic::new("M1105", sp, format!("unknown macro runtime `{name}`")));
         }
@@ -1399,11 +1405,11 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, im
     ex.diags
 }
 
-/// Import what derived JSON code uses, once.
-fn import_json(m: &mut Module, span: Span) {
-    if m.imports.iter().any(|i| i.names.iter().any(|n| n.local() == JSON_IMPORTS[0].1)) {
+/// Import what derived code uses of `std.<module>`, once.
+fn import_runtime(m: &mut Module, span: Span, module: &str, imports: &[(&str, &str)]) {
+    if m.imports.iter().any(|i| i.names.iter().any(|n| n.local() == imports[0].1)) {
         return;
     }
-    let names = JSON_IMPORTS.map(|(n, new)| ImportName { name: n.into(), span, alias: Some((new.into(), span)) });
-    m.imports.push(Import { path: vec!["std".into(), "json".into()], names: names.to_vec(), span });
+    let names = imports.iter().map(|&(n, new)| ImportName { name: n.into(), span, alias: Some((new.into(), span)) });
+    m.imports.push(Import { path: vec!["std".into(), module.into()], names: names.collect(), span });
 }

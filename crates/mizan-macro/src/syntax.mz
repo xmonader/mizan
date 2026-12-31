@@ -284,11 +284,13 @@ macro fn derive(d: Item, traits: Tokens) -> Items {
         out.push(__derive_hash(d))
       } else if name == "Ord" {
         out.push(__derive_ord(d))
+      } else if name == "Binary" {
+        out.push(__derive_binary(d))
       } else if name == "Json" {
         let keys = __json_keys(d, c: inout c)
         out.push(if code_len(keys.err) > 0 { keys.err } else { __derive_json(d, keys: keys.names) })
       } else {
-        return fail("cannot derive `" + name + "`; derivable: Eq, Show, Hash, Ord, Json")
+        return fail("cannot derive `" + name + "`; derivable: Eq, Show, Hash, Ord, Json, Binary")
       }
     }
   }
@@ -388,6 +390,128 @@ fn __derive_ord(d: Decl) -> Code {
     impl $g0 $t {
       fn variant_index(self) -> Int = match self {
         $ia
+      }
+    }
+  }
+}
+
+// ----- @derive(Binary) -----
+
+// `let p_a: A = input.field("a")?` for each field.
+fn __read_fields(fs: List[FieldInfo], prefix: String) -> Code {
+  var lines: List[Code] = []
+  for f in fs {
+    let local = ident(prefix + f.name)
+    let k = str_lit(f.name)
+    let ty = f.ty
+    let value = f.default
+    if code_len(value) == 0 {
+      lines.push(quote { let $local: $ty = input.field($k)? })
+    } else {
+      lines.push(quote { let $local: $ty = input.field_or($value)? })
+    }
+  }
+  on_lines(lines)
+}
+
+// Write the locals `prefix + name` of the fields into a block of their own.
+fn __write_fields(fs: List[FieldInfo], prefix: String) -> Code {
+  var lines: List[Code] = []
+  for f in fs {
+    let v = ident(prefix + f.name)
+    lines.push(quote { $v.write_binary(inout block) })
+  }
+  on_lines(lines)
+}
+
+fn __derive_binary(d: Decl) -> Code {
+  let t = __self_type(d)
+  let g = __generics(d, bound: "DeriveBinaryData")
+  let rt = require_runtime("binary")
+  var write = empty_code()
+  var read = empty_code()
+  if d.kind == "record" {
+    var gets: List[Code] = []
+    for f in d.fields {
+      let n = unhygienic(ident(f.name))
+      let local = ident("s_" + f.name)
+      gets.push(quote { let $local = self.$n })
+    }
+    let lines = on_lines(gets)
+    let fields = __write_fields(d.fields, prefix: "s_")
+    let lets = __read_fields(d.fields, prefix: "f_")
+    let ctor = ident(d.name)
+    let args = __ctor_args(d.fields, prefix: "f_")
+    write = quote {
+      $lines
+      var block = DeriveBinaryWriter.new()
+      $fields
+      out.bytes(block.data)
+    }
+    read = quote {
+      let outer = input.open()?
+      $lets
+      input.close(outer)
+      Ok($ctor($args))
+    }
+  } else {
+    var writes: List[Code] = []
+    var reads: List[Code] = []
+    var number = 0
+    for v in d.variants {
+      let vn = ident(v.name)
+      let index = int_lit(number)
+      number = number + 1
+      var binds: List[Code] = []
+      for f in v.fields {
+        let n = unhygienic(ident(f.name))
+        let local = ident("s_" + f.name)
+        binds.push(quote { $n: $local })
+      }
+      let fields = __write_fields(v.fields, prefix: "s_")
+      let pats = sep_by(binds, sep: ",")
+      let pattern = if v.fields.len() == 0 { vn } else { quote { $vn($pats) } }
+      writes.push(quote { $pattern => {
+        out.uint($index)
+        var block = DeriveBinaryWriter.new()
+        $fields
+        out.bytes(block.data)
+      } })
+      let lets = __read_fields(v.fields, prefix: "f_")
+      let args = __ctor_args(v.fields, prefix: "f_")
+      let made = if v.fields.len() == 0 { vn } else { quote { $vn($args) } }
+      reads.push(quote { $index => {
+        $lets
+        $made
+      } })
+    }
+    let write_arms = on_lines(writes)
+    let read_arms = on_lines(reads)
+    let unknown = str_lit("an unknown variant of `" + d.name + "`")
+    write = quote {
+      match self {
+        $write_arms
+      }
+    }
+    read = quote {
+      let number = input.uint()?
+      let outer = input.open()?
+      let value = match number {
+        $read_arms
+        _ => return Err(input.fail($unknown))
+      }
+      input.close(outer)
+      Ok(value)
+    }
+  }
+  quote {
+    $rt
+    impl $g DeriveBinaryData for $t {
+      fn write_binary(self, inout out: DeriveBinaryWriter) {
+        $write
+      }
+      fn read_binary(inout input: DeriveBinaryReader) -> Result[$t, DeriveBinaryError] {
+        $read
       }
     }
   }

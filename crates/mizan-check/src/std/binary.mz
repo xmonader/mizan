@@ -1,0 +1,423 @@
+// std.binary: a compact binary form of values, that can gain fields later.
+//
+// ```
+// import std.binary.{BinaryData, BinaryError}
+//
+// @derive(Binary, Eq, Show)
+// record Point { x: Int, y: Int, name: String }
+//
+// let p = Point(x: 3, y: -4, name: "a")
+// let bytes = p.to_binary()
+// assert bytes.len() == 5
+// assert Point.from_binary(bytes) == Ok(p)
+// ```
+//
+// The form is not self-describing: the reader must know the type. Integers are varints (signed
+// ones zig-zag, so small numbers of either sign are one byte), `Float64` is its 8 bytes, text,
+// bytes, lists and maps have their length first, and `Option` a byte that says whether there is
+// a value. A record is its length in bytes and then its fields in the order declared; an `enum`
+// value is the number of its variant, counted from 0, and then the same as a record of the
+// variant's fields.
+//
+// The lengths are what let a format change. Add fields only at the end of a record or a
+// variant, each with a default or of an `Option` type, and variants only at the end of an
+// `enum`. Then new code reads old data (a missing field takes its default) and old code reads
+// new data (it skips what it does not know). Removing, reordering or retyping is a different
+// format.
+//
+// Data from outside is safe to read: no length is believed beyond the bytes that are there,
+// records and variants nest 500 deep at most, and every failure is an `Err`.
+module std.binary
+
+// What is wrong, and at which byte.
+pub record BinaryError {
+  message: String
+  offset: Int
+}
+
+pub record BinaryWriter {
+  data: Bytes
+}
+
+pub record BinaryReader {
+  data: Bytes
+  at: Int
+  // Where the record or variant being read ends.
+  end: Int
+  depth: Int
+}
+
+// A type with a binary form. `@derive(Binary)` writes the `impl` for a record or an enum.
+pub trait BinaryData {
+  // Appends the value.
+  fn write_binary(self, inout out: BinaryWriter)
+
+  // Reads one value.
+  fn read_binary(inout input: BinaryReader) -> Result[Self, BinaryError]
+
+  // What a field that older data does not have reads as; `None` if it has to be there.
+  fn binary_absent() -> Option[Self] = None
+
+  // The value as bytes.
+  fn to_binary(self) -> Bytes {
+    var out = BinaryWriter.new()
+    self.write_binary(inout out)
+    out.data
+  }
+
+  // The value that `data` holds, all of it.
+  fn from_binary(data: Bytes) -> Result[Self, BinaryError] {
+    var input = BinaryReader.new(data)
+    let value = Self.read_binary(inout input)?
+    input.finish()?
+    Ok(value)
+  }
+}
+
+impl BinaryWriter {
+  pub fn new() -> BinaryWriter = BinaryWriter(data: Bytes.empty())
+
+  pub fn byte(inout self, b: Int) -> Unit {
+    self.data.push(b)
+  }
+
+  // The 64 bits of `n` as an unsigned number, seven to a byte, the lowest first.
+  pub fn uint(inout self, n: Int) -> Unit {
+    var rest = n
+    while rest < 0 or rest >= 128 {
+      self.data.push(rest.bit_and(127) + 128)
+      rest = rest.shift_right(7)
+    }
+    self.data.push(rest)
+  }
+
+  // Zig-zag: 0, -1, 1, -2, ... are 0, 1, 2, 3, ...
+  pub fn int(inout self, n: Int) -> Unit {
+    self.uint(n.shift_left(1).bit_xor(if n < 0 { -1 } else { 0 }))
+  }
+
+  pub fn float(inout self, x: Float64) -> Unit {
+    self.data.push_i64_le(x.to_bits())
+  }
+
+  // The length, then the bytes.
+  pub fn bytes(inout self, b: Bytes) -> Unit {
+    self.uint(b.len())
+    self.data.append(b)
+  }
+
+  pub fn string(inout self, s: String) -> Unit {
+    self.bytes(Bytes.from_text(s))
+  }
+}
+
+impl BinaryReader {
+  pub fn new(data: Bytes) -> BinaryReader = BinaryReader(data: data, at: 0, end: data.len(), depth: 0)
+
+  // An error at the place reached.
+  pub fn fail(self, message: String) -> BinaryError = BinaryError(message: message, offset: self.at)
+
+  // Whether the record or variant being read (or the data) has no more bytes.
+  pub fn done(self) -> Bool = self.at >= self.end
+
+  pub fn byte(inout self) -> Result[Int, BinaryError] {
+    if self.at >= self.end { return Err(self.fail("the data ends too soon")) }
+    let b = self.data[self.at]
+    self.at += 1
+    Ok(b)
+  }
+
+  // An unsigned number of up to 64 bits, written in the shortest way.
+  pub fn uint(inout self) -> Result[Int, BinaryError] {
+    var n = 0
+    var shift = 0
+    while true {
+      let b = self.byte()?
+      if shift == 63 and b > 1 { return Err(self.fail("a number of more than 64 bits")) }
+      n = n.bit_or(b.bit_and(127).shift_left(shift))
+      if b < 128 {
+        if b == 0 and shift > 0 { return Err(self.fail("a number with zeros that are not needed")) }
+        break
+      }
+      shift += 7
+    }
+    Ok(n)
+  }
+
+  pub fn int(inout self) -> Result[Int, BinaryError] {
+    let n = self.uint()?
+    Ok(n.shift_right(1).bit_xor(0 - n.bit_and(1)))
+  }
+
+  // A length or a count of things still to come, each a byte or more.
+  pub fn length(inout self) -> Result[Int, BinaryError] {
+    let n = self.uint()?
+    if n < 0 or n > self.end - self.at { return Err(self.fail("a length beyond the end of the data")) }
+    Ok(n)
+  }
+
+  pub fn float(inout self) -> Result[Float64, BinaryError] {
+    if self.end - self.at < 8 { return Err(self.fail("the data ends too soon")) }
+    let bits = self.data.i64_le(self.at).or(0)
+    self.at += 8
+    Ok(Float64.from_bits(bits))
+  }
+
+  pub fn bytes(inout self) -> Result[Bytes, BinaryError] {
+    let n = self.length()?
+    let out = self.data.slice(self.at, self.at + n)
+    self.at += n
+    Ok(out)
+  }
+
+  pub fn string(inout self) -> Result[String, BinaryError] {
+    let at = self.at
+    match self.bytes()?.to_text() {
+      Ok(s) => Ok(s)
+      Err(_) => Err(BinaryError(message: "text that is not UTF-8", offset: at))
+    }
+  }
+
+  // Starts a record or variant: its length. Gives where the one around it ends, for `close`.
+  pub fn open(inout self) -> Result[Int, BinaryError] {
+    let n = self.length()?
+    if self.depth >= 500 { return Err(self.fail("nested more than 500 deep")) }
+    let outer = self.end
+    self.end = self.at + n
+    self.depth += 1
+    Ok(outer)
+  }
+
+  // Skips what is left of the record or variant and goes back to the one around it.
+  pub fn close(inout self, outer: Int) -> Unit {
+    self.at = self.end
+    self.end = outer
+    self.depth -= 1
+  }
+
+  // The next field of the record being read; a field that older data does not have reads as
+  // its type says, or is an error.
+  pub fn field[T: BinaryData](inout self, name: String) -> Result[T, BinaryError] {
+    if not self.done() { return T.read_binary(inout self) }
+    match T.binary_absent() {
+      Some(value) => Ok(value)
+      None => Err(self.fail("missing field `${name}`"))
+    }
+  }
+
+  // As `field`, with `default` for a field that is not there.
+  pub fn field_or[T: BinaryData](inout self, default: T) -> Result[T, BinaryError] {
+    if self.done() { return Ok(default) }
+    T.read_binary(inout self)
+  }
+
+  // Nothing may be left.
+  pub fn finish(self) -> Result[Unit, BinaryError] {
+    if self.at < self.data.len() { return Err(self.fail("bytes are left over")) }
+    Ok(())
+  }
+}
+
+impl BinaryData for Bool {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.byte(if self { 1 } else { 0 })
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Bool, BinaryError] = match input.byte()? {
+    0 => Ok(false)
+    1 => Ok(true)
+    _ => Err(input.fail("not a Bool"))
+  }
+}
+
+impl BinaryData for Int {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(self)
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Int, BinaryError] = input.int()
+}
+
+impl BinaryData for Float64 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.float(self)
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Float64, BinaryError] = input.float()
+}
+
+impl BinaryData for String {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.string(self)
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[String, BinaryError] = input.string()
+}
+
+impl BinaryData for Bytes {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.bytes(self)
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Bytes, BinaryError] = input.bytes()
+}
+
+impl[T: BinaryData] BinaryData for List[T] {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.uint(self.len())
+    for x in self {
+      x.write_binary(inout out)
+    }
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[List[T], BinaryError] {
+    let n = input.length()?
+    var out: List[T] = []
+    for i in 0..<n {
+      out.push(T.read_binary(inout input)?)
+    }
+    Ok(out)
+  }
+}
+
+impl[T: BinaryData] BinaryData for Option[T] {
+  fn write_binary(self, inout out: BinaryWriter) {
+    match self {
+      Some(x) => {
+        out.byte(1)
+        x.write_binary(inout out)
+      }
+      None => out.byte(0)
+    }
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Option[T], BinaryError] = match input.byte()? {
+    0 => Ok(None)
+    1 => Ok(Some(T.read_binary(inout input)?))
+    _ => Err(input.fail("not an Option"))
+  }
+
+  fn binary_absent() -> Option[Option[T]] = Some(None)
+}
+
+// The entries in the order of the keys.
+impl[V: BinaryData] BinaryData for Map[String, V] {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.uint(self.len())
+    for (key, value) in self {
+      out.string(key)
+      value.write_binary(inout out)
+    }
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Map[String, V], BinaryError] {
+    let n = input.length()?
+    var out: Map[String, V] = Map.empty()
+    for i in 0..<n {
+      let key = input.string()?
+      if out.contains_key(key) { return Err(input.fail("a key twice")) }
+      out[key] = V.read_binary(inout input)?
+    }
+    Ok(out)
+  }
+}
+
+impl BinaryData for Int8 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(Int.from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Int8, BinaryError] {
+    let n = input.int()?
+    match Int8.try_from(n) {
+      Ok(x) => Ok(x)
+      Err(message) => Err(input.fail(message))
+    }
+  }
+}
+
+impl BinaryData for Int16 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(Int.from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Int16, BinaryError] {
+    let n = input.int()?
+    match Int16.try_from(n) {
+      Ok(x) => Ok(x)
+      Err(message) => Err(input.fail(message))
+    }
+  }
+}
+
+impl BinaryData for Int32 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(Int.from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Int32, BinaryError] {
+    let n = input.int()?
+    match Int32.try_from(n) {
+      Ok(x) => Ok(x)
+      Err(message) => Err(input.fail(message))
+    }
+  }
+}
+
+impl BinaryData for UInt8 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(Int.from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[UInt8, BinaryError] {
+    let n = input.int()?
+    match UInt8.try_from(n) {
+      Ok(x) => Ok(x)
+      Err(message) => Err(input.fail(message))
+    }
+  }
+}
+
+impl BinaryData for UInt16 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(Int.from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[UInt16, BinaryError] {
+    let n = input.int()?
+    match UInt16.try_from(n) {
+      Ok(x) => Ok(x)
+      Err(message) => Err(input.fail(message))
+    }
+  }
+}
+
+impl BinaryData for UInt32 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(Int.from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[UInt32, BinaryError] {
+    let n = input.int()?
+    match UInt32.try_from(n) {
+      Ok(x) => Ok(x)
+      Err(message) => Err(input.fail(message))
+    }
+  }
+}
+
+impl BinaryData for Int64 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.int(Int.from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[Int64, BinaryError] = Ok(Int64.from(input.int()?))
+}
+
+impl BinaryData for UInt64 {
+  fn write_binary(self, inout out: BinaryWriter) {
+    out.uint(Int.wrapping_from(self))
+  }
+
+  fn read_binary(inout input: BinaryReader) -> Result[UInt64, BinaryError] = Ok(UInt64.wrapping_from(input.uint()?))
+}
