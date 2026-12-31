@@ -1,0 +1,152 @@
+// smtp.dkim: DomainKeys Identified Mail signatures (RFC 6376, and RFC 8463 for Ed25519), with
+// the `relaxed/relaxed` canonical form.
+module dkim
+
+import error.{SmtpError, SmtpHeader}
+import std.crypto.{PrivateKey, Sha256, SignatureAlgorithm, KeyKind}
+import std.encoding.{Base64}
+import std.time.{Instant}
+
+// The key of a domain: its public half is published as `selector._domainkey.domain`.
+pub record DkimKey {
+  pub domain: String
+  pub selector: String
+  // RSA or Ed25519.
+  pub key: PrivateKey
+}
+
+// The headers that are signed when the message has them.
+fn signed_headers() -> List[String] = [
+  "from",
+  "reply-to",
+  "to",
+  "cc",
+  "subject",
+  "date",
+  "message-id",
+  "mime-version",
+  "content-type",
+  "content-transfer-encoding",
+  "in-reply-to",
+  "references",
+]
+
+fn is_blank(c: String) -> Bool = c == " " or c == "\t"
+
+// Runs of spaces and tabs made one space.
+fn single_spaces(text: String) -> String {
+  var out = text.replace("\t", " ")
+  while out.contains("  ") {
+    out = out.replace("  ", " ")
+  }
+  out
+}
+
+fn canonical_header(name: String, value: String) -> String = name.to_lower().trim() + ":" + single_spaces(
+  value,
+).trim()
+
+fn without_trailing_space(line: String) -> String {
+  var end = line.len()
+  while end > 0 and is_blank(line.slice(end - 1, end)) {
+    end -= 1
+  }
+  line.slice(0, end)
+}
+
+fn canonical_body(body: String) -> String {
+  var lines = body.split("\r\n").map(fn(l) => single_spaces(without_trailing_space(l)))
+  var count = lines.len()
+  while count > 0 and lines[count - 1].is_empty() {
+    count -= 1
+  }
+  if count == 0 { return "" }
+  lines.take(count).join("\r\n") + "\r\n"
+}
+
+fn is_name(text: String) -> Bool = not text.is_empty() and text.len() <= 253 and text.codes().all(
+  fn(c) => c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 45 or c == 46 or c == 95,
+)
+
+fn folded(text: String) -> String {
+  var parts: List[String] = []
+  var from = 0
+  while from < text.len() {
+    parts.push(text.slice(from, (from + 72).min(text.len())))
+    from += 72
+  }
+  parts.join("\r\n ")
+}
+
+// `message` (with CRLF line ends) behind a `DKIM-Signature` header for it.
+pub fn dkim_sign(message: Bytes, key: DkimKey, at: Instant) -> Result[Bytes, SmtpError] {
+  if not is_name(key.domain) or not is_name(key.selector) {
+    return Err(SmtpHeader(message: "not a DKIM domain or selector"))
+  }
+  let text = match message.to_text() {
+    Ok(t) => t
+    Err(_) => return Err(SmtpHeader(message: "a message to sign is UTF-8"))
+  }
+  let split = match text.index_of("\r\n\r\n") {
+    Some(i) => i
+    None => return Err(SmtpHeader(message: "the message has no body to sign"))
+  }
+  var names: List[String] = []
+  var values: List[String] = []
+  for line in text.slice(0, split).split("\r\n") {
+    if line.starts_with(" ") or line.starts_with("\t") {
+      if values.is_empty() { return Err(SmtpHeader(message: "a header starts with a space")) }
+      let last = values.len() - 1
+      values[last] = values[last] + line
+    } else {
+      let colon = match line.index_of(":") {
+        Some(i) => i
+        None => return Err(SmtpHeader(message: "a header line without a colon"))
+      }
+      names.push(line.slice(0, colon).to_lower())
+      values.push(line.slice(colon + 1, line.len()))
+    }
+  }
+  var listed: List[String] = []
+  var data = ""
+  for wanted in signed_headers() {
+    // A verifier reads a repeated header from the last one up.
+    var found: Option[String] = None
+    for i in 0..<names.len() {
+      if names[i] == wanted { found = Some(values[i]) }
+    }
+    match found {
+      Some(value) => {
+        listed.push(wanted)
+        data = data + canonical_header(wanted, value: value) + "\r\n"
+      }
+      None => {}
+    }
+  }
+  if not listed.contains("from") { return Err(SmtpHeader(message: "no From header to sign")) }
+  // Named once more than it is there, so that a second From cannot be added.
+  listed.push("from")
+  let (algorithm, ed) = match key.key.kind() {
+    RsaKey => ("rsa-sha256", false)
+    Ed25519Key => ("ed25519-sha256", true)
+    _ => return Err(SmtpHeader(message: "DKIM signs with RSA or Ed25519 keys"))
+  }
+  let body = canonical_body(text.slice(split + 4, text.len()))
+  let value = "v=1; a=${algorithm}; c=relaxed/relaxed; d=${key.domain};\r\n s=${key.selector}; t=${at.unix_millis / 1000};\r\n h=${listed.join(
+    ":",
+  )};\r\n bh=${Base64.encode(Sha256.hash(Bytes.from_text(body)))};\r\n b="
+  data = data + canonical_header("DKIM-Signature", value: value.replace("\r\n", ""))
+  // Ed25519 signs the hash of the headers; RSA the headers, hashing them itself.
+  let signed = if ed {
+    key.key.sign(Ed25519Signature, message: Sha256.hash(Bytes.from_text(data)))
+  } else {
+    key.key.sign(RsaPkcs1Sha256, message: Bytes.from_text(data))
+  }
+  let signature = match signed {
+    Ok(s) => s
+    Err(e) => return Err(SmtpHeader(message: e.message()))
+  }
+  var out = Bytes.from_text("DKIM-Signature: ${value}\r\n ${folded(Base64.encode(signature))}\r\n")
+  out.append(message)
+  Ok(out)
+}

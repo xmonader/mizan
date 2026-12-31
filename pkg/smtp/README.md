@@ -64,9 +64,17 @@ tokens are `Secret[String]`. `SmtpError.is_temporary()` says whether trying agai
 - No error repeats what was sent while signing in.
 - At most 100 recipients, about 39 MB of content, 100 lines of 4 KB in an answer.
 
+## DKIM
+
+`SmtpConfig(dkim: Some(DkimKey(domain: "example.com", selector: "mail", key: key)))` makes `send`
+sign each message (RFC 6376, `relaxed/relaxed`) with an RSA key (`rsa-sha256`) or an Ed25519 one
+(`ed25519-sha256`, which fewer receivers check). `smtp.dkim.dkim_sign(message, key:, at:)` signs
+bytes for `send_raw`. Publish the public key in DNS as a TXT record at
+`selector._domainkey.domain`.
+
 ## Not supported
 
-Receiving mail; DKIM signing; CRAM-MD5 and other AUTH methods; pipelining; quoted local parts;
+Receiving mail; CRAM-MD5 and other AUTH methods; pipelining; quoted local parts;
 domain names outside ASCII on a server without SMTPUTF8; inline images (`cid:`); partial
 delivery (one refused recipient fails the whole message).
 

@@ -8,7 +8,9 @@ import smtp.error.{SmtpError, SmtpAddress, SmtpHeader, SmtpInsecure, SmtpTlsFail
 import smtp.mime.{Email, Mailbox, Attachment, render, mail_date}
 import std.fs.{Path}
 import std.net.{Net, NetError, TcpListener, TcpStream}
+import std.crypto.{PrivateKey}
 import std.secret.{Secret}
+import smtp.dkim.{DkimKey}
 import std.tls.{TlsClientConfig}
 import std.time.{Instant}
 
@@ -227,6 +229,15 @@ fn protocol(sys: System) {
   check(out, name: "SMTPUTF8 is needed for such an address", ok: wide == "address")
 }
 
+// With a sixth argument, the file of the key that the message is signed with.
+fn dkim_key(sys: System, args: List[String]) -> Result[Option[DkimKey], SmtpError] {
+  if args.len() < 6 { return Ok(None) }
+  match PrivateKey.from_pem(Secret.new(sys.fs.read_text(Path.from(args[5])).or(""))) {
+    Ok(key) => Ok(Some(DkimKey(domain: "example.com", selector: "test-1", key: key)))
+    Err(e) => Err(SmtpHeader(message: e.message()))
+  }
+}
+
 fn tool(sys: System, args: List[String]) -> Result[String, SmtpError] {
   let ca = sys.fs.read_text(Path.from(args[2])).or("")
   let secret = Secret.new(args[4])
@@ -250,6 +261,7 @@ fn tool(sys: System, args: List[String]) -> Result[String, SmtpError] {
     security: security,
     auth: auth,
     tls: Some(TlsClientConfig.trusting(ca)),
+    dkim: dkim_key(sys, args: args)?,
   )
   let email = Email(
     sender: Mailbox(address: "ada@example.com", name: "Ada Lovelace, \"the first\""),

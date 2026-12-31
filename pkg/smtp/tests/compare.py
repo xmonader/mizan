@@ -6,7 +6,11 @@ attachments, a wrong certificate and the STARTTLS injection attack.
 usage: compare.py PROGRAM     (the built pkg/smtp/tests; `openssl` makes the certificates)
 Listens on localhost only."""
 
-import base64, email, email.header, email.policy, os, socket, ssl, subprocess, sys, tempfile, threading
+import base64, email, email.header, email.policy, hashlib, os, re, socket, ssl, subprocess, sys, tempfile, threading
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
 SECRET = "pässword with spaces"
 
@@ -124,8 +128,52 @@ def check(name, ok):
     print(("ok " if ok else "FAIL ") + name, flush=True)
 
 
-def run(program, server, mode, ca, user, secret=SECRET):
-    out = subprocess.run([program, str(server.port), mode, ca, user, secret],
+def relaxed_header(name, value):
+    return name.lower().strip() + b":" + re.sub(rb"[ \t]+", b" ", value.replace(b"\r\n", b"")).strip()
+
+
+def relaxed_body(body):
+    lines = [re.sub(rb"[ \t]+", b" ", line.rstrip(b" \t")) for line in body.split(b"\r\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    return b"".join(line + b"\r\n" for line in lines)
+
+
+def dkim_verifies(data, public):
+    """RFC 6376 with relaxed/relaxed, written here from the RFC: no DKIM library is at hand."""
+    head, body = data.split(b"\r\n\r\n", 1)
+    headers = [h.split(b":", 1) for h in re.split(rb"\r\n(?![ \t])", head)]
+    name, value = headers[0]
+    if name != b"DKIM-Signature":
+        return False
+    tags = dict((k.strip(), re.sub(rb"\s", b"", v)) for k, v in (t.split(b"=", 1) for t in value.split(b";")))
+    if (tags[b"d"], tags[b"s"], tags[b"c"]) != (b"example.com", b"test-1", b"relaxed/relaxed"):
+        return False
+    if base64.b64decode(tags[b"bh"]) != hashlib.sha256(relaxed_body(body)).digest():
+        return False
+    left, signed = headers[1:], b""
+    listed = tags[b"h"].split(b":")
+    if listed.count(b"from") != 2:
+        return False
+    for wanted in listed:
+        for i in range(len(left) - 1, -1, -1):
+            if left[i][0].lower() == wanted:
+                signed += relaxed_header(*left.pop(i)) + b"\r\n"
+                break
+    signed += relaxed_header(name, re.sub(rb"(;\s*b=)[^;]*$", rb"\1", value))
+    signature = base64.b64decode(tags[b"b"])
+    try:
+        if tags[b"a"] == b"rsa-sha256":
+            public.verify(signature, signed, padding.PKCS1v15(), hashes.SHA256())
+        else:
+            public.verify(signature, hashlib.sha256(signed).digest())
+    except InvalidSignature:
+        return False
+    return True
+
+
+def run(program, server, mode, ca, user, secret=SECRET, extra=()):
+    out = subprocess.run([program, str(server.port), mode, ca, user, secret, *extra],
                          capture_output=True, text=True, timeout=60)
     server.thread.join()
     return out.stdout + out.stderr
@@ -178,6 +226,19 @@ def main():
         check("envelope", [e.split(" ")[1] for e in server.envelope]
               == ["FROM:<ada@example.com>", "TO:<bob@example.org>", "TO:<carol@example.org>", "TO:<dave@example.org>"])
         check_message(server.message)
+
+        for kind, private in [("RSA", rsa.generate_private_key(public_exponent=65537, key_size=2048)),
+                              ("Ed25519", ed25519.Ed25519PrivateKey.generate())]:
+            path = os.path.join(directory, kind + ".dkim")
+            with open(path, "wb") as f:
+                f.write(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()))
+            server = Server(context, "tls", "PLAIN")
+            out = run(program, server, "tls", cert, "ada", extra=[path])
+            sent = server.message or b""
+            check(f"DKIM {kind} verifies", out.startswith("sent:") and dkim_verifies(sent, private.public_key()))
+            check(f"DKIM {kind} notices a change", not dkim_verifies(sent.replace(b"X-Test", b"X-Tesu").replace(
+                b"Subject: ", b"Subject: x", 1), private.public_key()))
 
         for auth, user in [("PLAIN", "ada"), ("LOGIN", "ada"), ("XOAUTH2", "oauth:ada")]:
             server = Server(context, "tls", auth)

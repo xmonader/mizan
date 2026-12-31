@@ -5,10 +5,10 @@ use std::process::Command;
 
 #[test]
 fn smtp_agrees_with_python() {
-    let python = Command::new("python3").args(["-I", "-c", "import ssl"]).output().is_ok_and(|o| o.status.success());
+    let python = Command::new("python3").args(["-I", "-c", "import ssl, cryptography"]).output().is_ok_and(|o| o.status.success());
     let openssl = Command::new("openssl").arg("version").output().is_ok_and(|o| o.status.success());
     if !cfg!(unix) || !python || !openssl {
-        eprintln!("note: needs Unix, python3 with ssl and openssl, skipped");
+        eprintln!("note: needs Unix, python3 with ssl and cryptography, and openssl, skipped");
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -5,5 +5,5 @@ version = 1
 name = "smtp"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:f959982c08f530c7e4f87b60581be4af10e3cd3598b330a5a34743ec3d95f996"
+hash = "sha256:2392cd1170c2aca64dc1282d341694f09d219d00911437971c4f7b046a6130dc"
 dependencies = []

@@ -2,6 +2,7 @@
 // the start (RFC 8314) and AUTH (RFC 4954). Credentials are never sent without TLS.
 module client
 
+import dkim.{DkimKey, dkim_sign}
 import error.{SmtpError, SmtpAddress, SmtpTooLarge, SmtpInsecure, SmtpConnect, SmtpTlsFailed, SmtpAuthFailed, SmtpRejected, SmtpProtocol}
 import mime.{Email, check_address, recipients, render}
 import std.encoding.{Base64}
@@ -39,6 +40,8 @@ pub record SmtpConfig {
   pub client_name: String = "localhost"
   // For connecting and for each command with its answer.
   pub timeout: Duration = 30.seconds
+  // `send` signs each message for this domain.
+  pub dkim: Option[DkimKey] = None
 }
 
 enum Wire {
@@ -56,6 +59,7 @@ pub record SmtpClient {
   clock: Clock
   random: SecureRandom
   timeout: Duration
+  dkim: Option[DkimKey]
   // What the server said it can do, by keyword in capitals.
   features: Map[String, String]
 }
@@ -172,6 +176,7 @@ impl SmtpClient {
       clock: clock,
       random: random,
       timeout: config.timeout,
+      dkim: config.dkim,
       features: Map.empty(),
     )
     let greeting = read_reply(wire)?
@@ -272,7 +277,11 @@ impl SmtpClient {
   // is sent. Returns what the server said on taking the message.
   pub fn send(self, email: Email) -> Result[String, SmtpError] {
     let to = recipients(email)?
-    let data = render(email, at: self.clock.now(), unique: self.random.token_hex(16))?
+    var data = render(email, at: self.clock.now(), unique: self.random.token_hex(16))?
+    match self.dkim {
+      Some(key) => { data = dkim_sign(data, key: key, at: self.clock.now())? }
+      None => {}
+    }
     self.send_raw(email.sender.address, to: to, data: data)
   }
 
