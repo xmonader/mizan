@@ -314,8 +314,8 @@ fn prototype(sig: &CSig) -> String {
     let mut ps: Vec<String> = sig.params[..fixed].iter().map(|p| {
         let t = match &p.shape {
             CShape::Plain => CType::of(Some(&p.ty)).map_or("?", name),
-            CShape::ByValue(s) | CShape::Result(s) => &s.name,
-            CShape::Callback(c) | CShape::Kept(c) => &c.name,
+            CShape::ByValue(s) | CShape::Result(s) => &s.c_name,
+            CShape::Callback(c) | CShape::Kept(c) => crate::names::plain(&c.name),
         };
         if p.source == CSource::Out { format!("{t} *") } else { t.to_string() }
     }).collect();

@@ -86,14 +86,16 @@ pub fn structs(ffi: Foreign, out: Out) -> Unit {
   )
   let lo = b.lo_ptr()
   let corner = b.corners_ptr(1)
-  out.print_line("nested ${Point_x(lo)} ${Point_y(lo)} ${Point_x(corner)} ${Point_y(corner)}")
+  out.print_line(
+    "nested ${Point.x_at(lo)} ${Point.y_at(lo)} ${Point.x_at(corner)} ${Point.y_at(corner)}",
+  )
   out.print_line(
     "name ${b.name_ptr().copy_cstr().to_text().or("?")} ${b.name(0)} sum ${mzs_sum(b.ptr())}",
   )
   b.set_count(1)
   b.set_codes(0, v: 7)
   b.set_name(0, v: 66)
-  Point_set_y(corner, v: 1000)
+  Point.set_y_at(corner, v: 1000)
   out.print_line("set ${b.count()} ${b.codes(0)} ${b.name(0)} sum ${mzs_sum(b.ptr())}")
   // The struct owns the buffers that its fields point to.
   b.set_input_bytes(Bytes.from_text("HAL"))
@@ -162,23 +164,27 @@ pub fn callbacks(ffi: Foreign, out: Out) -> Unit {
   let values = [(3, 1), (1, 2), (2, 3)]
   for i in 0..<3 {
     let (x, y) = values.get(i).or((0, 0))
-    Point_set_x(ps.p_ptr(i), v: x)
-    Point_set_y(ps.p_ptr(i), v: y)
+    Point.set_x_at(ps.p_ptr(i), v: x)
+    Point.set_y_at(ps.p_ptr(i), v: y)
   }
   let first = ps.p_ptr(0)
   // A closure that captures: descending order.
   let sign = 0 - 1
-  mzs_sort(first, n: 3, cmp: fn(a, b) => sign * (Point_x(a) - Point_x(b)))
-  out.print_line("sorted ${Point_x(ps.p_ptr(0))} ${Point_x(ps.p_ptr(1))} ${Point_x(ps.p_ptr(2))}")
+  mzs_sort(first, n: 3, cmp: fn(a, b) => sign * (Point.x_at(a) - Point.x_at(b)))
+  out.print_line(
+    "sorted ${Point.x_at(ps.p_ptr(0))} ${Point.x_at(ps.p_ptr(1))} ${Point.x_at(ps.p_ptr(2))}",
+  )
   // A callback that itself calls C with a callback of the same type.
   mzs_sort(first, n: 3, cmp: fn(a, b) {
     var inner = Three.new()
-    Point_set_x(inner.p_ptr(0), v: 2)
-    Point_set_x(inner.p_ptr(1), v: 1)
-    mzs_sort(inner.p_ptr(0), n: 2, cmp: fn(c, d) => Point_x(c) - Point_x(d))
-    Point_x(a) - Point_x(b) + Point_x(inner.p_ptr(0)) - 1
+    Point.set_x_at(inner.p_ptr(0), v: 2)
+    Point.set_x_at(inner.p_ptr(1), v: 1)
+    mzs_sort(inner.p_ptr(0), n: 2, cmp: fn(c, d) => Point.x_at(c) - Point.x_at(d))
+    Point.x_at(a) - Point.x_at(b) + Point.x_at(inner.p_ptr(0)) - 1
   })
-  out.print_line("again ${Point_x(ps.p_ptr(0))} ${Point_x(ps.p_ptr(1))} ${Point_x(ps.p_ptr(2))}")
+  out.print_line(
+    "again ${Point.x_at(ps.p_ptr(0))} ${Point.x_at(ps.p_ptr(1))} ${Point.x_at(ps.p_ptr(2))}",
+  )
   let scale = 1.5
   let total = mzs_fold(
     fn(state, x) => x * scale,
@@ -215,7 +221,7 @@ pub fn panics(ffi: Foreign, out: Out) -> Unit {
   var ps = Three.new()
   mzs_sort(ps.p_ptr(0), n: 3, cmp: fn(a, b) {
     out.print_line("comparing")
-    10 / (Point_x(a) - Point_x(b))
+    10 / (Point.x_at(a) - Point.x_at(b))
   })
   out.print_line("not reached")
 }

@@ -1,8 +1,10 @@
 module main
 
+import other.{same_names}
 import lib.{by_value, callbacks, invoke, panics, register, structs}
 
 fn main(sys: System) {
+  same_names(sys.foreign, out: sys.out)
   structs(sys.foreign, out: sys.out)
   by_value(sys.foreign, out: sys.out)
   callbacks(sys.foreign, out: sys.out)

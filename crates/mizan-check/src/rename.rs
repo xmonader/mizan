@@ -408,6 +408,9 @@ impl Ren<'_> {
         if let Some(r) = &mut f.ret {
             self.ty(r);
         }
+        if let Some(sig) = &mut f.cabi {
+            sig.params.iter_mut().map(|p| &mut p.ty).chain(sig.ret.as_mut()).for_each(|t| self.ty(t));
+        }
         for e in f.requires.iter_mut().chain(f.ensures.iter_mut()).chain(f.decreases.iter_mut()).chain(f.body.iter_mut()) {
             self.expr(e);
         }
@@ -424,6 +427,11 @@ impl Ren<'_> {
                 self.global(&mut r.name);
                 self.generics(&mut r.generics);
                 r.fields.iter_mut().for_each(|f| self.ty(&mut f.ty));
+                match r.c.as_deref_mut() {
+                    Some(CDecl::Struct(s)) => s.fields.iter_mut().for_each(|f| self.ty(&mut f.ty)),
+                    Some(CDecl::Callback(c)) => c.params.iter_mut().map(|p| &mut p.ty).chain(c.ret.as_mut()).for_each(|t| self.ty(t)),
+                    None => {}
+                }
                 r.fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|e| self.expr(e));
                 self.locals.push(r.fields.iter().map(|f| f.name.clone()).chain(["self".to_string()]).collect());
                 r.invariants.iter_mut().chain(r.drop.iter_mut()).for_each(|e| self.expr(e));

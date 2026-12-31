@@ -12,9 +12,21 @@ use std::fmt::Write as _;
 /// The most callback parameters of one foreign function, as in the interpreter.
 pub(crate) const SLOTS: usize = 4;
 
-/// The C name of struct `s`.
+/// The C name of struct `s`. It stands for the C type and what is declared of it, so two modules
+/// that declare one struct alike share the type, as a C function that both declare requires.
 pub(crate) fn struct_name(s: &CStruct) -> String {
-    format!("mz_cs_{}", ident(&s.name))
+    // FNV-1a.
+    let hash = shape(s).bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("mz_cs_{hash:016x}")
+}
+
+fn shape(s: &CStruct) -> String {
+    let mut out = s.c_name.clone();
+    for f in &s.fields {
+        let ty = f.nested.as_ref().map_or_else(|| CType::of(Some(&f.ty)).map_or("void *", CType::c_name).to_string(), |n| shape(n));
+        let _ = write!(out, ";{ty}[{:?}]", f.len);
+    }
+    out
 }
 
 fn guarded(out: &mut String, name: &str, body: &str) {

@@ -1,0 +1,25 @@
+// A second module with a struct of the same name as one of `lib`: each has its own.
+@trusted
+module other
+
+foreign "C" lib "mzs" header "mzs.h" {
+  struct Point = "mzs_point" {
+    x: CInt
+    y: CInt
+  }
+  struct Args = "struct { mzs_point ends[2]; }" {
+    ends: Point[2]
+  }
+  fn mzs_add(a: Point, b: Point) -> Point
+}
+
+pub fn same_names(ffi: Foreign, out: Out) -> Unit {
+  let ends = Args.new()
+  Point.set_x_at(ends.ends_ptr(0), v: 40)
+  Point.set_y_at(Args.ends_ptr_at(ends.ptr(), i: 1), v: 2)
+  var first = Point.new()
+  first.set_x(Point.x_at(ends.ends_ptr(0)))
+  first.set_y(Point.y_at(ends.ends_ptr(1)))
+  let sum = mzs_add(first, b: first)
+  out.print_line("other ${sum.x()} ${sum.y()}")
+}

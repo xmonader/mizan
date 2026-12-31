@@ -1,3 +1,4 @@
+other 80 4
 fields 107 2.5 0.5 123456 65534 65535 0
 nested -1 -2 11 21
 name boxed 98 sum 254696

@@ -36,7 +36,7 @@ pub(crate) fn expand(mods: &mut [Module], next_id: &mut u32, diags: &mut Vec<Dia
                 },
                 ItemKind::Fn(f) => {
                     if let Some(lib) = &f.foreign {
-                        symbols.insert(f.name.clone(), (lib.clone(), f.c_symbol().to_string()));
+                        symbols.insert(crate::names::plain(&f.name).to_string(), (lib.clone(), f.c_symbol().to_string()));
                     }
                 }
                 _ => {}
@@ -57,7 +57,7 @@ pub(crate) fn expand(mods: &mut [Module], next_id: &mut u32, diags: &mut Vec<Dia
         .map(|(n, mut c)| {
             check_callback(&c, diags);
             if let Some((Some(f), x)) = c.user_data.clone() {
-                match symbols.get(&f) {
+                match symbols.get(crate::names::plain(&f)) {
                     Some((lib, sym)) => {
                         c.user_data = Some((Some(sym.clone()), x));
                         c.getter_lib.clone_from(lib);
@@ -286,6 +286,10 @@ impl Gen<'_> {
                 op(&format!("_set_{x}"), &format!("(p: {ptr}{index}, v: {c})"), MemKind::Set(i));
                 methods += &format!("  fn {x}(self{at}) -> {m} = Zs_{x}(self.c_mem{pass})\n");
                 methods += &format!("  fn set_{x}(inout self{at}, v: {m}) -> Unit = Zs_set_{x}(self.c_mem{pass}, v: v)\n");
+                // The same through a pointer that C gave.
+                let at = if f.len.is_some() { ", i: Int" } else { "" };
+                methods += &format!("  fn {x}_at(p: {ptr}{at}) -> {m} = Zs_{x}(p{pass})\n");
+                methods += &format!("  fn set_{x}_at(p: {ptr}{at}, v: {m}) -> Unit = Zs_set_{x}(p{pass}, v: v)\n");
             }
             if f.nested.is_some() || f.len.is_some() {
                 let target = match &f.nested {
@@ -295,6 +299,7 @@ impl Gen<'_> {
                 op(&format!("_{x}_ptr"), &format!("(p: {ptr}{index}) -> {target}"), MemKind::Addr(i));
                 let at = if f.len.is_some() { ", i: Int = 0" } else { "" };
                 methods += &format!("  fn {x}_ptr(self{at}) -> {target} = Zs_{x}_ptr(self.c_mem{pass})\n");
+                methods += &format!("  fn {x}_ptr_at(p: {ptr}{at}) -> {target} = Zs_{x}_ptr(p{pass})\n");
             }
             if f.len.is_none() && is_byte_pointer(&f.ty) {
                 op(&format!("__set_bytes_{x}"), &format!("(p: {ptr}, data: CBytes, n: CSize = len(data))"), MemKind::SetBytes(i));
