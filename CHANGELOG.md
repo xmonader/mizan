@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- Base64 encodes a long input about twice as fast again.
 - `std.csv` writes nearly twice as fast.
 - Fixed: in `std.regex` a repeated part that prefers to match nothing, such as `(a*?)+`, no longer
   lets a longer way win.
