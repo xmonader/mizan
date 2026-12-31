@@ -115,6 +115,7 @@ mizan pkg lock                        # resolve dependencies, write mizan.lock (
 mizan doc --std                       # API documentation as HTML, or in the terminal (docs/doc.md)
 mizan test --coverage shop            # which lines and branches the tests ran (docs/coverage.md)
 mizan profile prog.mz                 # where the time goes, per function (docs/profile.md)
+mizan help build                      # every command and its options (docs/cli.md)
 mizan audit                           # trusted modules, foreign functions, capabilities per dependency
 mizan --help                          # every command and flag
 ```

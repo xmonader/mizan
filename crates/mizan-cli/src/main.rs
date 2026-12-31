@@ -9,70 +9,10 @@ use std::process::ExitCode;
 
 mod audit;
 mod build;
+mod cli;
 mod coverage;
 mod doc;
 mod repl;
-
-const USAGE: &str = "usage:
-  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [program args...]
-                                          check, then run `main`
-  mizan profile [-o dir] <file.mz|project> [program args...]
-                                          like run, then report the time spent in each function
-                                          (docs/profile.md)
-  mizan check <file.mz|project> [--format json]   type-check only
-  mizan expand <file.mz|project>                  print the program after macro expansion
-  mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
-                                                  for the Lean reference checker (proof/RefMain.lean)
-  mizan test <file.mz|project> [--format json] [--trust-proofs] [--elide-proved-checks]
-             [--coverage] [--coverage-out dir]
-                                          run `test` blocks and property-check trait laws; --coverage
-                                          reports the lines and branches that ran (docs/coverage.md)
-  mizan repl                              interactive session (reads stdin; :help for commands)
-  mizan lsp                               run the language server (LSP over stdin/stdout)
-  mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
-                                          prove @total/@proved code with an SMT solver (Z3 or cvc5)
-  mizan fmt <file.mz|dir> [--check]       format in the canonical style; --check lists unformatted files
-  mizan doc [project|file.mz ...] [--std] [-o dir] [--json | --check | --missing | --show name]
-                                          documentation from doc comments and signatures, as HTML in
-                                          .mizan-cache/doc; --check compiles and runs their samples,
-                                          --show prints one declaration (docs/doc.md)
-  mizan audit [project]                   list trusted packages and modules, foreign functions with their
-                                          assumed contracts, and capabilities per dependency
-  mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
-  mizan build <file.mz|project> [-o out] [--release] [-g] [--trust-proofs] [--elide-proved-checks]
-              [--backend c|llvm] [--target native|wasm32-wasi] [-O0|-O1|-O2|-O3]
-              [--emit-c] [--emit-llvm] [--lib] [--cc compiler] [--schedule parallel|deterministic]
-                                          compile to an executable (C backend by default, docs/native.md;
-                                          LLVM, docs/llvm.md) or a wasm module (docs/wasm.md);
-                                          --lib builds a C library (docs/ffi.md); tasks run in parallel
-                                          unless --schedule deterministic or MIZAN_SCHEDULE says otherwise
-                                          (docs/parallel.md)
-  mizan pkg lock [dir] [--accept-new-key] resolve dependencies and write mizan.lock (keeps locked versions)
-  mizan pkg update [dir] [--accept-new-key]
-                                          re-resolve registry dependencies to the newest versions that fit
-  mizan pkg add <name> (--path P | --git URL --rev R [--dir D] | --registry URL --version REQ) [--allow K,..] [dir]
-                                          add a dependency to mizan.toml and relock
-  mizan pkg tree [dir]                    print the dependency tree
-  mizan pkg vendor [dir]                  copy dependencies into vendor/ (builds then use them)
-  mizan pkg diff-api <old-dir> <new-dir>  classify public API changes as breaking or compatible
-  mizan pkg check-version <old-dir> <new-dir>
-                                          fail unless the version bump matches the API change
-  mizan pkg keygen [--key-dir D]          make an Ed25519 signing key (default ~/.mizan/keys)
-  mizan pkg publish [dir] [--registry URL] [--key-dir D]
-                                          check, test, semver-gate, sign and publish the package
-  mizan pkg yank <name> <version> [--registry URL] [--key-dir D]
-  mizan pkg transfer <name> (--to ed25519:HEX | --new-key-dir D) [--registry URL] [--key-dir D]
-  mizan registry serve --root DIR [--addr 127.0.0.1:PORT]
-                                          serve a package registry with a transparency log (docs/registry.md)
-
-A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
-
---trust-proofs drops the run-time `ensures` checks of functions that an earlier `mizan prove` proved
-(read from the proof cache; see docs/verify.md). --elide-proved-checks omits every run-time check
-that the proof cache shows proved for this exact source: overflow, bounds, refinements, asserts,
-loop invariants and measures, `requires`/`ensures` and record invariants (docs/verify.md).
-
-Diagnostics go to stderr; with `--format json` they are printed to stdout as JSON lines.";
 
 const LAW_CASES: usize = 200;
 const LAW_SEED: u64 = 0x4D49_5A41_4E00_0001;
@@ -87,127 +27,73 @@ fn main() -> ExitCode {
 
 fn real_main() -> u8 {
     mizan_macro::install();
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() == 2 && args[0] == "expand" {
-        return expand(&args[1]);
-    }
-    if (args.len() == 2 || args.len() == 3) && args[0] == "core" {
-        return core(&args[1], args.get(2).map(String::as_str).unwrap_or("main"));
-    }
-    if args.first().map(|a| a == "fmt").unwrap_or(false) {
-        return fmt(&args[1..]);
-    }
-    if args.first().map(|a| a == "audit").unwrap_or(false) {
-        return audit::main(&args[1..]);
-    }
-    if args.first().map(|a| a == "doc").unwrap_or(false) {
-        return doc::main(&args[1..]);
-    }
-    if args.first().map(|a| a == "build").unwrap_or(false) {
-        return build::build(&args[1..]);
-    }
-    if args.len() == 1 && args[0] == "repl" {
-        return repl::run();
-    }
-    if args.len() == 1 && args[0] == "lsp" {
-        return u8::from(mizan_lsp::run_stdio() != 0);
-    }
-    if args.first().map(|a| a == "registry").unwrap_or(false) {
-        return pkg::registry_main(&args[1..]);
-    }
-    if args.first().map(|a| a == "pkg").unwrap_or(false) {
-        return pkg::main(&args[1..]);
-    }
-    if args.len() == 2 && args[0] == "new" {
-        return new_project(&args[1]);
-    }
-    // `mizan profile` is `mizan run` with a clock; its own option comes before the file.
-    let mut profile_out = None;
-    if args.first().map(|a| a == "profile").unwrap_or(false) {
-        args[0] = "run".into();
-        let mut dir = None;
-        if args.get(1).is_some_and(|a| a == "-o") {
-            if args.len() < 3 {
-                eprintln!("error: `-o` needs a directory");
-                return 1;
-            }
-            dir = Some(std::path::PathBuf::from(args.remove(2)));
-            args.remove(1);
-        }
-        profile_out = Some(dir.unwrap_or_else(|| {
-            let base = args.get(1).map(std::path::Path::new).filter(|p| p.is_dir()).unwrap_or(std::path::Path::new("."));
-            base.join(".mizan-cache").join("profile")
-        }));
-    }
-    let trust = match args.iter().position(|a| a == "--trust-proofs") {
-        Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
-            args.remove(i);
-            true
-        }
-        _ => false,
-    };
-    let elide = match args.iter().position(|a| a == ELIDE_FLAG) {
-        Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
-            args.remove(i);
-            true
-        }
-        _ => false,
-    };
-    if args.len() < 2 || !matches!(args[0].as_str(), "run" | "check" | "test" | "prove") {
-        if args.first().map(|a| a == "--help" || a == "-h").unwrap_or(false) {
-            println!("{USAGE}");
-            return 0;
-        }
-        eprintln!("{USAGE}");
-        return 1;
-    }
-    let cmd = args.remove(0);
-    let file = args.remove(0);
-    let mut coverage_out = None;
-    if cmd == "test" {
-        if let Some(i) = args.iter().position(|a| a == "--coverage-out") {
-            if i + 1 >= args.len() {
-                eprintln!("error: `--coverage-out` needs a directory");
-                return 1;
-            }
-            coverage_out = Some(std::path::PathBuf::from(args.remove(i + 1)));
-            args.remove(i);
-        }
-        if let Some(i) = args.iter().position(|a| a == "--coverage") {
-            args.remove(i);
-            let base = if std::path::Path::new(&file).is_dir() { std::path::Path::new(&file) } else { std::path::Path::new(".") };
-            coverage_out.get_or_insert_with(|| base.join(".mizan-cache").join("coverage"));
-        }
-    }
-    let mut json = false;
-    if cmd != "run" {
-        if let Some(i) = args.iter().position(|a| a == "--format") {
-            json = args.get(i + 1).map(|f| f == "json").unwrap_or(false);
-            args.drain(i..(i + 2).min(args.len()));
-        }
-    }
-    let mut rlimit = mizan_verify::DEFAULT_RLIMIT;
-    let mut cache = true;
-    if cmd == "prove" {
-        if let Some(i) = args.iter().position(|a| a == "--no-cache") {
-            cache = false;
-            args.remove(i);
-        }
-        if let Some(i) = args.iter().position(|a| a == "--rlimit") {
-            match args.get(i + 1).and_then(|n| n.replace('_', "").parse::<u64>().ok()) {
-                Some(n) if n > 0 => rlimit = n,
-                _ => {
-                    eprintln!("error: `--rlimit` needs a positive number of solver steps");
-                    return 1;
-                }
-            }
-            args.drain(i..i + 2);
-        }
-        if let Some(a) = args.first() {
-            eprintln!("error: unexpected argument `{a}`\n{USAGE}");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let parsed = match cli::parse(&args) {
+        Ok(p) => p,
+        Err(cli::Stop::Print(text)) => return print(&text),
+        Err(cli::Stop::Fail(text)) => {
+            eprintln!("{text}");
             return 1;
         }
+    };
+    let cmd = parsed.command.name;
+    let word = |i: usize| parsed.operands.get(i).map(String::as_str).unwrap_or_default();
+    match cmd {
+        "expand" => return expand(word(0)),
+        "core" => return core(word(0), parsed.operands.get(1).map(String::as_str).unwrap_or("main")),
+        "fmt" => return fmt(&parsed.operands, parsed.has("--check")),
+        "audit" => return audit::main(&parsed.argv()),
+        "doc" => return doc::main(&parsed.argv()),
+        "build" => return build::build(&parsed.argv()),
+        "repl" => return repl::run(),
+        "lsp" => return u8::from(mizan_lsp::run_stdio() != 0),
+        "new" => return new_project(word(0)),
+        "help" => return help(&parsed),
+        "completion" => {
+            return match cli::completion(word(0)) {
+                Some(script) => print(&script),
+                None => {
+                    eprintln!("error: unknown shell `{}` (bash, zsh or fish)", word(0));
+                    1
+                }
+            };
+        }
+        "registry serve" => return pkg::registry_main(&std::iter::once("serve".to_string()).chain(parsed.argv()).collect::<Vec<_>>()),
+        _ => {}
     }
+    if let Some(sub) = cmd.strip_prefix("pkg ") {
+        return pkg::main(&std::iter::once(sub.to_string()).chain(parsed.argv()).collect::<Vec<_>>());
+    }
+    // What is left runs the interpreter or the prover on one file or project.
+    let file = word(0).to_string();
+    let trust = parsed.has("--trust-proofs");
+    let elide = parsed.has(ELIDE_FLAG);
+    let json = match parsed.value("--format") {
+        None | Some("text") => false,
+        Some("json") => true,
+        Some(f) => {
+            eprintln!("error: unknown format `{f}` (text or json)");
+            return 1;
+        }
+    };
+    // Where reports go unless an option says: with the project, else here.
+    let cache = |name: &str| {
+        let base = if std::path::Path::new(&file).is_dir() { std::path::Path::new(&file) } else { std::path::Path::new(".") };
+        base.join(".mizan-cache").join(name)
+    };
+    let coverage_out = parsed.value("--coverage-out").map(std::path::PathBuf::from).or_else(|| parsed.has("--coverage").then(|| cache("coverage")));
+    let profile_out = (cmd == "profile").then(|| parsed.value("-o").map(std::path::PathBuf::from).unwrap_or_else(|| cache("profile")));
+    let cmd = if cmd == "profile" { "run" } else { cmd };
+    let rlimit = match parsed.value("--rlimit").map(|n| n.replace('_', "").parse::<u64>()) {
+        None => mizan_verify::DEFAULT_RLIMIT,
+        Some(Ok(n)) if n > 0 => n,
+        Some(_) => {
+            eprintln!("error: `--rlimit` needs a positive number of solver steps");
+            return 1;
+        }
+    };
+    let use_cache = !parsed.has("--no-cache");
+    let args = parsed.rest.clone();
     let mut sm = SourceMap::default();
     let is_project = std::path::Path::new(&file).is_dir();
     let (mods, info, diags) = if is_project {
@@ -244,7 +130,7 @@ fn real_main() -> u8 {
         }
     }
     if cmd == "prove" {
-        return prove(&mods, &info, &sm, &file, rlimit, cache, json);
+        return prove(&mods, &info, &sm, &file, rlimit, use_cache, json);
     }
     let mut info = info;
     let mut erased = mizan_check::erase_ghost(&mods);
@@ -258,7 +144,7 @@ fn real_main() -> u8 {
     let mods = erased;
     // A terminal shows each line at once; elsewhere output is flushed before a wait and at the end.
     let out: Box<dyn Write> = if std::io::stdout().is_terminal() { Box::new(std::io::stdout()) } else { Box::new(BufWriter::new(std::io::stdout())) };
-    match cmd.as_str() {
+    match cmd {
         "check" => {
             println!("{file}: ok");
             0
@@ -355,7 +241,9 @@ fn real_main() -> u8 {
             let _ = o.flush();
             if let Some((c, dir)) = &measured {
                 match coverage::report(c, &sm, dir) {
-                    Ok(index) => println!("report: {} (and lcov.info beside it)", index.display()),
+                    Ok(index) => {
+                        print(&format!("report: {} (and lcov.info beside it)", index.display()));
+                    }
                     Err(e) => {
                         eprintln!("error: {e}");
                         return 1;
@@ -531,21 +419,31 @@ fn mz_files(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-fn fmt(args: &[String]) -> u8 {
-    let check = args.iter().any(|a| a == "--check");
-    let paths: Vec<&String> = args.iter().filter(|a| *a != "--check").collect();
-    if paths.is_empty() || paths.iter().any(|p| p.starts_with("--")) {
-        eprintln!("{USAGE}");
-        return 1;
+fn print(text: &str) -> u8 {
+    // A reader that has seen enough (`| head`) is not an error.
+    let _ = writeln!(std::io::stdout(), "{text}");
+    0
+}
+
+fn help(parsed: &cli::Parsed) -> u8 {
+    if parsed.has("--markdown") {
+        return print(cli::markdown().trim_end());
     }
-    let mut files = Vec::new();
-    for p in &paths {
-        let path = std::path::Path::new(p.as_str());
-        if !path.exists() {
-            eprintln!("error: `{p}` does not exist");
-            return 1;
+    let words: Vec<String> = std::iter::once("--help".to_string()).chain(parsed.operands.iter().cloned()).collect();
+    match cli::parse(&words) {
+        Err(cli::Stop::Print(text)) => print(&text),
+        Err(cli::Stop::Fail(text)) => {
+            eprintln!("{text}");
+            1
         }
-        mz_files(path, &mut files);
+        Ok(_) => 0,
+    }
+}
+
+fn fmt(paths: &[String], check: bool) -> u8 {
+    let mut files = Vec::new();
+    for p in paths {
+        mz_files(std::path::Path::new(p), &mut files);
     }
     let (mut bad, mut changed, mut failed) = (Vec::new(), 0, false);
     for f in &files {

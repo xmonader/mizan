@@ -5,6 +5,11 @@ the README.
 
 ## Unreleased
 
+- The command line ([docs/cli.md](docs/cli.md)): options may stand before or after the path, a command
+  without a path uses the project around the current directory, `mizan help <command>` explains each
+  one, unknown commands and options come with a suggestion, and there are `--version` and
+  `mizan completion bash|zsh|fish`. For `run` and `profile`, `--` ends mizan's options and is not
+  passed to the program.
 - `mizan build` makes a fast development build unless `--release` or `-O1` to `-O3` is given: the runtime
   is compiled once and cached, the program without optimization on several cores. `-O0` now has an
   effect with the C backend ([docs/native.md](docs/native.md)).
