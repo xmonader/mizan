@@ -1,0 +1,157 @@
+// jsonrpc.framing: where one message ends in a stream of bytes.
+module framing
+
+pub enum RpcFraming {
+  // One message on each line (as MCP's stdio transport).
+  RpcLines
+  // `Content-Length: n`, an empty line, then `n` bytes (as the Language Server Protocol).
+  RpcHeaders
+}
+
+pub record RpcFrameError {
+  pub message: String
+}
+
+// Cuts a stream into messages. After an `Err` the stream cannot be read further.
+pub record RpcDecoder {
+  framing: RpcFraming
+  max_bytes: Int
+  buf: Bytes
+  // Where the unread part of `buf` begins, and how far it was searched for a line end.
+  start: Int
+  searched: Int
+  // The length announced by the headers, when they are read.
+  body: Option[Int]
+}
+
+const RF_MAX_HEADERS: Int = 4096
+
+// The bytes of one message on the wire. In `RpcLines` the text must have no line break, which
+// JSON written by `stringify` never has.
+pub fn frame(framing: RpcFraming, text: String) -> Bytes {
+  let body = Bytes.from_text(text)
+  match framing {
+    RpcLines => Bytes.from_text(text + "\n")
+    RpcHeaders => Bytes.from_text("Content-Length: ${body.len()}\r\n\r\n").concat(body)
+  }
+}
+
+fn rf_fail[T](message: String) -> Result[T, RpcFrameError] = Err(RpcFrameError(message: message))
+
+fn rf_text(data: Bytes) -> Result[String, RpcFrameError] {
+  match data.to_text() {
+    Ok(s) => Ok(s)
+    Err(e) => rf_fail(e)
+  }
+}
+
+fn rf_length(headers: String) -> Result[Int, RpcFrameError] {
+  var length: Option[Int] = None
+  for line in headers.split("\r\n") {
+    let colon = match line.index_of(":") {
+      Some(i) => i
+      None => return rf_fail("a header without `:`")
+    }
+    if line.slice(0, colon).to_lower() != "content-length" { continue }
+    let value = line.slice(colon + 1, line.len()).trim()
+    let digits = not value.is_empty() and value.len() <= 12 and value.codes().all(
+      fn(c) => c >= 48 and c <= 57,
+    )
+    if not digits or length.is_some() { return rf_fail("a bad Content-Length") }
+    match Int.parse(value) {
+      Ok(n) => { length = Some(n) }
+      Err(e) => return rf_fail(e)
+    }
+  }
+  match length {
+    Some(n) => Ok(n)
+    None => rf_fail("no Content-Length")
+  }
+}
+
+impl RpcDecoder {
+  pub fn new(framing: RpcFraming, max_bytes: Int = 1048576) -> RpcDecoder = RpcDecoder(
+    framing: framing,
+    max_bytes: max_bytes,
+    buf: Bytes.empty(),
+    start: 0,
+    searched: 0,
+    body: None,
+  )
+
+  // Takes the next bytes of the stream. Read the messages with `next`.
+  pub fn push(inout self, data: Bytes) -> Unit {
+    if self.start > 0 {
+      self.buf = self.buf.skip(self.start)
+      self.searched -= self.start
+      self.start = 0
+    }
+    self.buf.append(data)
+  }
+
+  // The next whole message, or `None` until more bytes arrive.
+  pub fn next(inout self) -> Result[Option[String], RpcFrameError] {
+    match self.framing {
+      RpcLines => self.next_line()
+      RpcHeaders => self.next_body()
+    }
+  }
+
+  // Whether part of a message is waiting: at the end of a stream, one that was cut off.
+  pub fn is_partial(self) -> Bool = self.start < self.buf.len() or self.body.is_some()
+
+  fn next_line(inout self) -> Result[Option[String], RpcFrameError] {
+    while true {
+      var at = self.searched.max(self.start)
+      while at < self.buf.len() and self.buf[at] != 10 {
+        at += 1
+      }
+      // A line end of two bytes does not count against the limit.
+      if at - self.start > self.max_bytes + 1 {
+        return rf_fail("a line longer than ${self.max_bytes} bytes")
+      }
+      if at == self.buf.len() {
+        self.searched = at
+        return Ok(None)
+      }
+      var end = at
+      if end > self.start and self.buf[end - 1] == 13 { end -= 1 }
+      let line = self.buf.slice(self.start, end)
+      self.start = at + 1
+      self.searched = self.start
+      if line.len() > self.max_bytes {
+        return rf_fail("a line longer than ${self.max_bytes} bytes")
+      }
+      // Empty lines between messages are skipped.
+      if not line.is_empty() { return Ok(Some(rf_text(line)?)) }
+    }
+    Ok(None)
+  }
+
+  fn next_body(inout self) -> Result[Option[String], RpcFrameError] {
+    if self.body.is_none() {
+      let window = self.buf.slice(self.start, self.buf.len().min(self.start + RF_MAX_HEADERS))
+      match window.index_of(Bytes.from_text("\r\n\r\n")) {
+        Some(end) => {
+          let length = rf_length(rf_text(window.take(end))?)?
+          if length > self.max_bytes {
+            return rf_fail("a message longer than ${self.max_bytes} bytes")
+          }
+          self.body = Some(length)
+          self.start += end + 4
+        }
+        None => {
+          if window.len() >= RF_MAX_HEADERS { return rf_fail("headers too long") }
+          return Ok(None)
+        }
+      }
+    }
+    let length = self.body.or(0)
+    if self.buf.len() - self.start < length { return Ok(None) }
+    let data = self.buf.slice(self.start, self.start + length)
+    self.start += length
+    self.searched = self.start
+    self.body = None
+    Ok(Some(rf_text(data)?))
+  }
+}

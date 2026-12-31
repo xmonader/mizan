@@ -1,0 +1,37 @@
+// A calculator that speaks JSON-RPC on its standard input and output, one message a line:
+//
+//   echo '{"jsonrpc":"2.0","id":1,"method":"add","params":[2,3]}' | mizan run pkg/jsonrpc/examples/calc
+module main
+
+import jsonrpc.message.{RpcError}
+import jsonrpc.framing.{RpcFraming}
+import jsonrpc.server.{RpcServer, param}
+import jsonrpc.transport.{RpcTransport, stdio_transport}
+import std.json.{Json}
+
+fn number(params: Option[Json], name: String, at: Int) -> Result[Float64, RpcError] {
+  match param(params, name: name, at: at).and_then(fn(v) => v.as_float()) {
+    Some(x) => Ok(x)
+    None => Err(RpcError.invalid_params("`${name}` must be a number"))
+  }
+}
+
+fn calculator() -> RpcServer = RpcServer.new().method(
+  "add",
+  handler: fn(p) => Ok(JsonNum(n: number(p, name: "a", at: 0)? + number(p, name: "b", at: 1)?)),
+).method("divide", handler: fn(
+  p,
+) {
+  let a = number(p, name: "a", at: 0)?
+  let b = number(p, name: "b", at: 1)?
+  if b == 0.0 { return Err(RpcError.invalid_params("cannot divide by zero")) }
+  Ok(JsonNum(n: a / b))
+})
+
+fn main(sys: System) {
+  var wire = stdio_transport(sys.stdin, output: sys.out, framing: RpcLines)
+  match calculator().serve(inout wire) {
+    Ok(_) => ()
+    Err(e) => sys.err.print_line(e.message)
+  }
+}

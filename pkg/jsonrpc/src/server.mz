@@ -1,0 +1,140 @@
+// jsonrpc.server: methods, and the answers to what arrives.
+module server
+
+import std.json.{Json}
+import message.{RpcError, RpcId, RpcItem, RpcIncoming, RpcLimits, RpcMessage, read_message}
+import transport.{RpcTransport, RpcTransportError}
+import std.http.{Request, Response}
+
+// A method: the params as sent (an array, an object or nothing), and the result or an error.
+pub type RpcMethod = fn(Option[Json]) -> Result[Json, RpcError]
+
+pub record RpcServer {
+  methods: Map[String, RpcMethod]
+  limits: RpcLimits
+}
+
+// The param called `name`, or number `at` when they are given by position.
+pub fn param(params: Option[Json], name: String, at: Int) -> Option[Json] {
+  match params? {
+    JsonArr(items: items) => items.get(at)
+    JsonObj(fields: fields) => {
+      for f in fields {
+        if f.0 == name { return Some(f.1) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+// The answer of one method, in a task of its own, so that a panic is an error and no more.
+fn rs_call(handler: RpcMethod, params: Option[Json]) -> Result[Json, RpcError] {
+  let outcome = scope(deadline: none) { s =>
+    s.spawn_isolated(fn() => handler(params)).join()
+  }
+  match outcome {
+    Ok(r) => r
+    // What went wrong is on stderr, and not for the caller.
+    Err(_) => Err(RpcError.internal("the method failed"))
+  }
+}
+
+impl RpcServer {
+  pub fn new(limits: RpcLimits = RpcLimits()) -> RpcServer = RpcServer(
+    methods: Map.empty(),
+    limits: limits,
+  )
+
+  // The server with a method more. Notifications call methods too; their results are dropped.
+  pub fn method(self, name: String, handler: RpcMethod) -> RpcServer
+    requires not name.starts_with("rpc.")
+  {
+    var methods = self.methods
+    methods[name] = handler
+    self with { methods: methods }
+  }
+
+  // The answer to one message, `None` for a notification or a response.
+  pub fn answer(self, item: RpcItem) -> Option[RpcMessage] {
+    match item {
+      RpcInvalid(id: id, error: error) => Some(RpcFailure(id: id, error: error))
+      RpcValid(message: message) => match message {
+        RpcRequest(id: id, method: method, params: params) => match self.methods.get(method) {
+          Some(h) => match rs_call(h, params: params) {
+            Ok(result) => Some(RpcResult(id: id, result: result))
+            Err(e) => Some(RpcFailure(id: id, error: e))
+          }
+          None => Some(RpcFailure(id: id, error: RpcError.method_not_found(method)))
+        }
+        RpcNotification(method: method, params: params) => {
+          match self.methods.get(method) {
+            Some(h) => { let _ = rs_call(h, params: params) }
+            None => ()
+          }
+          None
+        }
+        _ => None
+      }
+    }
+  }
+
+  // The whole protocol for one text: what to send back, if anything.
+  pub fn handle(self, text: String) -> Option[String] {
+    match read_message(text, limits: self.limits) {
+      RpcSingle(item: item) => Some(self.answer(item)?.to_text())
+      RpcBatch(items: items) => {
+        var answers: List[Json] = []
+        for item in items {
+          match self.answer(item) {
+            Some(a) => answers.push(a.to_json())
+            None => ()
+          }
+        }
+        if answers.is_empty() { None } else { Some(JsonArr(items: answers).stringify()) }
+      }
+    }
+  }
+
+  // Answers what arrives on `transport`, one message at a time, until the other side ends. A
+  // stream that cannot be cut into messages is answered with a parse error and left.
+  pub fn serve[T: RpcTransport](self, inout transport: T) -> Result[Unit, RpcTransportError] {
+    while true {
+      let text = match transport.receive() {
+        Ok(Some(t)) => t
+        Ok(None) => break
+        Err(e) => {
+          let _ = transport.send(
+            RpcMessage.RpcFailure(id: RpcNull, error: RpcError.parse_error(e.message)).to_text(),
+          )
+          return Err(e)
+        }
+      }
+      match self.handle(text) {
+        Some(reply) => transport.send(reply)?
+        None => ()
+      }
+    }
+    Ok(())
+  }
+
+  // For `std.http` and pkg/web: a POST of `application/json` is answered with 200, or 204 when
+  // there is nothing to say. Asking for the content type keeps a web page of another site from
+  // calling without a preflight; check `Origin` and who is calling as for any route.
+  pub fn http_handler(self) -> fn(Request) -> Response = fn(req) {
+    if req.method != "POST" { return Response.empty(405).with_header("allow", value: "POST") }
+    let kind = req.header("content-type").or("").split(";")[0].trim().to_lower()
+    if kind != "application/json" { return Response.empty(415) }
+    let text = match req.body.to_text() {
+      Ok(t) => t
+      Err(e) => return Response.text(400, body: e)
+    }
+    match self.handle(text) {
+      Some(reply) => Response.bytes(200, body: Bytes.from_text(reply)).with_header(
+        "content-type",
+        value: "application/json",
+      )
+      None => Response.empty(204)
+    }
+  }
+}

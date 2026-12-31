@@ -1,0 +1,201 @@
+// jsonrpc.transport: what carries messages. A transport sends and receives whole messages as text.
+module transport
+
+import framing.{RpcFraming, RpcDecoder, frame}
+import std.http.{HttpClient, HttpCall}
+import std.net.{Net, NetError, TcpStream}
+import std.process.{Child, ProcessError}
+
+pub record RpcTransportError {
+  pub message: String
+}
+
+pub trait RpcTransport {
+  fn send(inout self, text: String) -> Result[Unit, RpcTransportError]
+  // The next message, waiting for it; `None` when the other side has ended.
+  fn receive(inout self) -> Result[Option[String], RpcTransportError]
+}
+
+fn rt_fail[T](message: String) -> Result[T, RpcTransportError] = Err(
+  RpcTransportError(message: message),
+)
+
+fn rt_next(inout decoder: RpcDecoder) -> Result[Option[String], RpcTransportError] {
+  match decoder.next() {
+    Ok(m) => Ok(m)
+    Err(e) => rt_fail(e.message)
+  }
+}
+
+// The end of a stream: nothing more, or a message cut off.
+fn rt_end(decoder: RpcDecoder) -> Result[Option[String], RpcTransportError] {
+  if decoder.is_partial() { return rt_fail("the stream ended inside a message") }
+  Ok(None)
+}
+
+// Standard input and output: the program is what another one starts. Nothing else may be printed
+// to `output`; log to `sys.err`.
+pub record RpcStdio {
+  input: In
+  output: Out
+  framing: RpcFraming
+  decoder: RpcDecoder
+}
+
+pub fn stdio_transport(input: In, output: Out, framing: RpcFraming, max_bytes: Int = 1048576) -> RpcStdio = RpcStdio(
+  input: input,
+  output: output,
+  framing: framing,
+  decoder: RpcDecoder.new(framing, max_bytes: max_bytes),
+)
+
+impl RpcTransport for RpcStdio {
+  fn send(inout self, text: String) -> Result[Unit, RpcTransportError] {
+    self.output.write_bytes(frame(self.framing, text: text))
+    match self.output.flush() {
+      Ok(_) => Ok(())
+      Err(e) => rt_fail("${e}")
+    }
+  }
+
+  fn receive(inout self) -> Result[Option[String], RpcTransportError] {
+    while true {
+      match rt_next(inout self.decoder)? {
+        Some(m) => return Ok(Some(m))
+        None => ()
+      }
+      match self.input.read_some() {
+        Ok(data) => {
+          if data.is_empty() { return rt_end(self.decoder) }
+          self.decoder.push(data)
+        }
+        Err(e) => return rt_fail("${e}")
+      }
+    }
+    Ok(None)
+  }
+}
+
+// A TCP (or Unix domain) connection. Set its timeout to bound the waiting.
+pub record RpcStream {
+  stream: TcpStream
+  framing: RpcFraming
+  decoder: RpcDecoder
+}
+
+pub fn stream_transport(stream: TcpStream, framing: RpcFraming, max_bytes: Int = 1048576) -> RpcStream = RpcStream(
+  stream: stream,
+  framing: framing,
+  decoder: RpcDecoder.new(framing, max_bytes: max_bytes),
+)
+
+impl RpcTransport for RpcStream {
+  fn send(inout self, text: String) -> Result[Unit, RpcTransportError] {
+    match self.stream.write(frame(self.framing, text: text)) {
+      Ok(_) => Ok(())
+      Err(e) => rt_fail(e.message())
+    }
+  }
+
+  fn receive(inout self) -> Result[Option[String], RpcTransportError] {
+    while true {
+      match rt_next(inout self.decoder)? {
+        Some(m) => return Ok(Some(m))
+        None => ()
+      }
+      match self.stream.read(65536) {
+        Ok(data) => {
+          if data.is_empty() { return rt_end(self.decoder) }
+          self.decoder.push(data)
+        }
+        Err(e) => return rt_fail(e.message())
+      }
+    }
+    Ok(None)
+  }
+}
+
+// A program started with `std.process`, spoken to on its input and output. It ends when the
+// transport goes away. Start the program with `stdin_pipe()`.
+pub resource record RpcChild {
+  child: Child
+  framing: RpcFraming
+  decoder: RpcDecoder
+}
+
+pub fn child_transport(sink child: Child, framing: RpcFraming, max_bytes: Int = 1048576) -> RpcChild = RpcChild(
+  child: child,
+  framing: framing,
+  decoder: RpcDecoder.new(framing, max_bytes: max_bytes),
+)
+
+impl RpcTransport for RpcChild {
+  fn send(inout self, text: String) -> Result[Unit, RpcTransportError] {
+    match self.child.write(frame(self.framing, text: text)) {
+      Ok(_) => Ok(())
+      Err(e) => rt_fail(e.message())
+    }
+  }
+
+  fn receive(inout self) -> Result[Option[String], RpcTransportError] {
+    while true {
+      match rt_next(inout self.decoder)? {
+        Some(m) => return Ok(Some(m))
+        None => ()
+      }
+      match self.child.read(65536) {
+        Ok(data) => {
+          if data.is_empty() { return rt_end(self.decoder) }
+          self.decoder.push(data)
+        }
+        Err(e) => return rt_fail(e.message())
+      }
+    }
+    Ok(None)
+  }
+}
+
+// HTTP: each message is a POST, and the response body, when there is one, is received next.
+pub record RpcHttp {
+  net: Net
+  url: String
+  client: HttpClient
+  answers: List[String]
+}
+
+pub fn http_transport(net: Net, url: String, client: HttpClient) -> RpcHttp = RpcHttp(
+  net: net,
+  url: url,
+  client: client,
+  answers: [],
+)
+
+impl RpcTransport for RpcHttp {
+  fn send(inout self, text: String) -> Result[Unit, RpcTransportError] {
+    let call = HttpCall.post(self.url).with_body(
+      Bytes.from_text(text),
+      content_type: "application/json",
+    )
+    match self.client.send(self.net, call: call) {
+      Ok(r) => {
+        if r.status == 204 or r.status == 202 { return Ok(()) }
+        if r.status != 200 { return rt_fail("HTTP status ${r.status}") }
+        match r.body_text() {
+          Ok(body) => {
+            self.answers.push(body)
+            Ok(())
+          }
+          Err(e) => rt_fail(e.message())
+        }
+      }
+      Err(e) => rt_fail(e.message())
+    }
+  }
+
+  fn receive(inout self) -> Result[Option[String], RpcTransportError] {
+    if self.answers.is_empty() { return Ok(None) }
+    let first = self.answers[0]
+    self.answers = self.answers.skip(1)
+    Ok(Some(first))
+  }
+}

@@ -1,0 +1,264 @@
+// jsonrpc.message: the messages of JSON-RPC 2.0, read with limits and written.
+module message
+
+import std.json.{Json}
+
+// The id of a request: text, a number or null, sent back as it came.
+pub enum RpcId {
+  RpcInt(n: Int)
+  RpcText(s: String)
+  // A number that is not a whole 64-bit one; the specification advises against it.
+  RpcNumber(x: Float64)
+  RpcNull
+}
+
+impl RpcId {
+  pub fn to_json(self) -> Json = match self {
+    RpcInt(n: n) => JsonInt(n: n)
+    RpcText(s: s) => JsonStr(s: s)
+    RpcNumber(x: x) => JsonNum(n: x)
+    RpcNull => JsonNull
+  }
+
+  // `None` for what cannot be an id.
+  pub fn from_json(value: Json) -> Option[RpcId] = match value {
+    JsonInt(n: n) => Some(RpcInt(n: n))
+    JsonStr(s: s) => Some(RpcText(s: s))
+    JsonNum(n: x) => Some(RpcNumber(x: x))
+    JsonNull => Some(RpcNull)
+    _ => None
+  }
+}
+
+// An error as it goes over the wire. -32768 to -32000 are reserved by the protocol.
+pub record RpcError {
+  pub code: Int
+  pub message: String
+  pub data: Option[Json] = None
+}
+
+impl RpcError {
+  pub fn parse_error(detail: String) -> RpcError = RpcError(
+    code: -32700,
+    message: "Parse error: ${detail}",
+  )
+
+  pub fn invalid_request(detail: String) -> RpcError = RpcError(
+    code: -32600,
+    message: "Invalid Request: ${detail}",
+  )
+
+  pub fn method_not_found(method: String) -> RpcError = RpcError(
+    code: -32601,
+    message: "Method not found: ${method}",
+  )
+
+  pub fn invalid_params(detail: String) -> RpcError = RpcError(
+    code: -32602,
+    message: "Invalid params: ${detail}",
+  )
+
+  pub fn internal(detail: String) -> RpcError = RpcError(
+    code: -32603,
+    message: "Internal error: ${detail}",
+  )
+}
+
+pub enum RpcMessage {
+  RpcRequest(id: RpcId, method: String, params: Option[Json])
+  RpcNotification(method: String, params: Option[Json])
+  RpcResult(id: RpcId, result: Json)
+  RpcFailure(id: RpcId, error: RpcError)
+}
+
+impl RpcMessage {
+  pub fn to_json(self) -> Json {
+    var fields: List[(String, Json)] = [("jsonrpc", JsonStr(s: "2.0"))]
+    match self {
+      RpcRequest(id: id, method: method, params: params) => {
+        fields.push(("id", id.to_json()))
+        fields.push(("method", JsonStr(s: method)))
+        match params {
+          Some(p) => fields.push(("params", p))
+          None => ()
+        }
+      }
+      RpcNotification(method: method, params: params) => {
+        fields.push(("method", JsonStr(s: method)))
+        match params {
+          Some(p) => fields.push(("params", p))
+          None => ()
+        }
+      }
+      RpcResult(id: id, result: result) => {
+        fields.push(("id", id.to_json()))
+        fields.push(("result", result))
+      }
+      RpcFailure(id: id, error: error) => {
+        fields.push(("id", id.to_json()))
+        var body: List[(String, Json)] = [
+          ("code", JsonInt(n: error.code)),
+          ("message", JsonStr(s: error.message)),
+        ]
+        match error.data {
+          Some(d) => body.push(("data", d))
+          None => ()
+        }
+        fields.push(("error", JsonObj(fields: body)))
+      }
+    }
+    JsonObj(fields: fields)
+  }
+
+  // One line of JSON, without a line break.
+  pub fn to_text(self) -> String = self.to_json().stringify()
+}
+
+// What one message may be made of.
+pub record RpcLimits {
+  // Bytes of one message or batch.
+  pub max_bytes: Int = 1048576
+  // Arrays and objects inside one another.
+  pub max_depth: Int = 64
+  // Messages in one batch.
+  pub max_batch: Int = 100
+}
+
+// A message, or why it is not one and the id to answer under.
+pub enum RpcItem {
+  RpcValid(message: RpcMessage)
+  RpcInvalid(id: RpcId, error: RpcError)
+}
+
+pub enum RpcIncoming {
+  RpcSingle(item: RpcItem)
+  RpcBatch(items: List[RpcItem])
+}
+
+// Whether arrays and objects nest deeper than `max`, found without parsing.
+fn rm_too_deep(text: Bytes, max: Int) -> Bool {
+  var depth = 0
+  var quoted = false
+  var escaped = false
+  for b in text {
+    if quoted {
+      if escaped {
+        escaped = false
+      } else if b == 92 {
+        escaped = true
+      } else if b == 34 {
+        quoted = false
+      }
+    } else if b == 34 {
+      quoted = true
+    } else if b == 91 or b == 123 {
+      depth += 1
+      if depth > max { return true }
+    } else if b == 93 or b == 125 {
+      depth -= 1
+    }
+  }
+  false
+}
+
+fn rm_bad(id: RpcId, detail: String) -> RpcItem = RpcInvalid(
+  id: id,
+  error: RpcError.invalid_request(detail),
+)
+
+fn rm_error(value: Json) -> Option[RpcError] {
+  let code = value.get("code")?.as_int()?
+  let message = value.get("message")?.as_string()?
+  Some(RpcError(code: code, message: message, data: value.get("data")))
+}
+
+// What one JSON value is.
+pub fn read_item(value: Json) -> RpcItem {
+  let fields = match value {
+    JsonObj(fields: f) => f
+    _ => return rm_bad(RpcNull, detail: "not an object")
+  }
+  var names: Set[String] = Set.empty()
+  for f in fields {
+    if names.contains(f.0) { return rm_bad(RpcNull, detail: "a member twice") }
+    names.insert(f.0)
+  }
+  var id: Option[RpcId] = None
+  match value.get("id") {
+    Some(v) => {
+      id = RpcId.from_json(v)
+      if id.is_none() { return rm_bad(RpcNull, detail: "the id is not text, a number or null") }
+    }
+    None => ()
+  }
+  let reply_to = id.or(RpcNull)
+  if value.get("jsonrpc") != Some(JsonStr(s: "2.0")) {
+    return rm_bad(reply_to, detail: "`jsonrpc` is not \"2.0\"")
+  }
+  let method = value.get("method")
+  let result = value.get("result")
+  let error = value.get("error")
+  match method {
+    Some(m) => {
+      let name = match m.as_string() {
+        Some(s) => s
+        None => return rm_bad(reply_to, detail: "the method is not text")
+      }
+      if result.is_some() or error.is_some() {
+        return rm_bad(reply_to, detail: "a request with a result")
+      }
+      let params = value.get("params")
+      match params {
+        Some(p) => match p {
+          JsonArr(items: _) => ()
+          JsonObj(fields: _) => ()
+          _ => return rm_bad(reply_to, detail: "params is not an array or an object")
+        }
+        None => ()
+      }
+      match id {
+        Some(i) => RpcValid(message: RpcRequest(id: i, method: name, params: params))
+        None => RpcValid(message: RpcNotification(method: name, params: params))
+      }
+    }
+    None => {
+      if id.is_none() { return rm_bad(RpcNull, detail: "no method and no id") }
+      match (result, error) {
+        (Some(r), None) => RpcValid(message: RpcResult(id: reply_to, result: r))
+        (None, Some(e)) => match rm_error(e) {
+          Some(err) => RpcValid(message: RpcFailure(id: reply_to, error: err))
+          None => rm_bad(reply_to, detail: "the error has no code and message")
+        }
+        _ => rm_bad(reply_to, detail: "neither a method, nor one of result and error")
+      }
+    }
+  }
+}
+
+fn rm_single(error: RpcError) -> RpcIncoming = RpcSingle(
+  item: RpcInvalid(id: RpcNull, error: error),
+)
+
+// Reads one message or batch.
+pub fn read_message(text: String, limits: RpcLimits) -> RpcIncoming {
+  let bytes = Bytes.from_text(text)
+  if bytes.len() > limits.max_bytes {
+    return rm_single(RpcError.invalid_request("larger than ${limits.max_bytes} bytes"))
+  }
+  if rm_too_deep(bytes, max: limits.max_depth) {
+    return rm_single(RpcError.invalid_request("nested deeper than ${limits.max_depth}"))
+  }
+  match Json.parse(text) {
+    Err(e) => rm_single(RpcError.parse_error(e.message))
+    Ok(value) => match value {
+      JsonArr(items: items) => {
+        if items.is_empty() { return rm_single(RpcError.invalid_request("an empty batch")) }
+        if items.len() > limits.max_batch {
+          return rm_single(RpcError.invalid_request("more than ${limits.max_batch} in a batch"))
+        }
+        RpcBatch(items: items.map(fn(x) => read_item(x)))
+      }
+      _ => RpcSingle(item: read_item(value))
+    }
+  }
+}

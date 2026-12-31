@@ -1,0 +1,6 @@
+[package]
+name = "jsonrpc_tests"
+version = "0.1.0"
+
+[dependencies]
+jsonrpc = { path = "..", allow = ["In", "Out", "Net", "Spawn"] }

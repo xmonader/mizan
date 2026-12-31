@@ -588,6 +588,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [bench](pkg/bench) | Micro-benchmarks: warm-up, a batch size found automatically, median and spread, outliers, throughput, a table or JSON, and comparison with a saved run |
 | [cache](pkg/cache) | A bounded cache with W-TinyLFU eviction, time to live and idle, and a form shared by tasks that loads a missing key once |
 | [html](pkg/html) | HTML as browsers read it, CSS selectors and a sanitiser for HTML from strangers |
+| [jsonrpc](pkg/jsonrpc) | JSON-RPC 2.0 server and client over standard input, TCP, a child program or HTTP, with line and `Content-Length` framing |
 | [jwt](pkg/jwt) | JSON Web Tokens (RFC 7519, RFC 7515 compact form): HS256 and HS512 are signed and verified; RS256, ES256 and EdDSA are verified only |
 | [kv](pkg/kv) | An embedded, transactional, ordered key-value store in one file, written in Mizan |
 | [magic](pkg/magic) | File type detection with libmagic, the library behind the `file` command (Linux only) |

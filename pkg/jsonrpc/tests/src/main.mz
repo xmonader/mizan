@@ -1,0 +1,435 @@
+// The tests of pkg/jsonrpc: `mizan run pkg/jsonrpc/tests` (after `mizan pkg lock`). The requests
+// of `spec` are the examples of https://www.jsonrpc.org/specification.
+module main
+
+import check.{Checks}
+import jsonrpc.message.{RpcError, RpcId, RpcItem, RpcIncoming, RpcLimits, RpcMessage, read_message}
+import jsonrpc.framing.{RpcFraming, RpcDecoder, frame}
+import jsonrpc.server.{RpcServer, param}
+import jsonrpc.client.{RpcClient, RpcCallError}
+import jsonrpc.transport.{RpcTransport, stream_transport, child_transport, http_transport}
+import std.http.{HttpServer, HttpClient, HttpCall}
+import std.json.{Json}
+import std.net.{Net, NetError, TcpListener}
+import std.process.{Process, Command, ProcessError}
+import std.rand.{Rng}
+
+fn number(params: Option[Json], name: String, at: Int) -> Result[Int, RpcError] {
+  match param(params, name: name, at: at) {
+    Some(v) => match v.as_int() {
+      Some(n) => Ok(n)
+      None => Err(RpcError.invalid_params("`${name}` is not a whole number"))
+    }
+    None => Err(RpcError.invalid_params("`${name}` is missing"))
+  }
+}
+
+fn service() -> RpcServer = RpcServer.new(RpcLimits(max_bytes: 2000, max_depth: 8, max_batch: 10)).method(
+  "subtract",
+  handler: fn(p) => Ok(
+    JsonInt(n: number(p, name: "minuend", at: 0)? - number(p, name: "subtrahend", at: 1)?),
+  ),
+).method(
+  "sum",
+  handler: fn(p) {
+    var total = 0
+    for x in p.and_then(fn(j) => j.as_list()).or([]) {
+      total += x.as_int().or(0)
+    }
+    Ok(JsonInt(n: total))
+  },
+).method(
+  "get_data",
+  handler: fn(p) => Ok(JsonArr(items: [JsonStr(s: "hello"), JsonInt(n: 5)])),
+).method(
+  "echo",
+  handler: fn(p) => Ok(p.or(JsonNull)),
+).method(
+  "crash",
+  handler: fn(p) {
+    let none: List[Json] = []
+    Ok(none[0])
+  },
+).method(
+  "custom",
+  handler: fn(p) => Err(RpcError(code: 7, message: "no luck", data: Some(JsonStr(s: "why")))),
+)
+
+fn brief(value: Json) -> String {
+  let id = value.get("id").or(JsonStr(s: "?")).stringify()
+  match value.get("error") {
+    Some(e) => "${id}!${e.get("code").or(JsonNull).stringify()}"
+    None => "${id}=${value.get("result").or(JsonNull).stringify()}"
+  }
+}
+
+// The answer to `text` in short: `id=result` or `id!code`, a batch in brackets, `-` for none.
+fn ask(server: RpcServer, text: String) -> String {
+  match server.handle(text) {
+    None => "-"
+    Some(reply) => match Json.parse(reply) {
+      Ok(JsonArr(items: xs)) => "[" + xs.map(fn(x) => brief(x)).join(" ") + "]"
+      Ok(x) => brief(x)
+      Err(e) => "bad reply"
+    }
+  }
+}
+
+fn spec(inout t: Checks) {
+  let s = service()
+  let cases = [
+    ("{\"jsonrpc\": \"2.0\", \"method\": \"subtract\", \"params\": [42, 23], \"id\": 1}", "1=19"),
+    ("{\"jsonrpc\": \"2.0\", \"method\": \"subtract\", \"params\": [23, 42], \"id\": 2}", "2=-19"),
+    (
+      "{\"jsonrpc\": \"2.0\", \"method\": \"subtract\", \"params\": {\"subtrahend\": 23, \"minuend\": 42}, \"id\": 3}",
+      "3=19",
+    ),
+    ("{\"jsonrpc\": \"2.0\", \"method\": \"update\", \"params\": [1,2,3,4,5]}", "-"),
+    ("{\"jsonrpc\": \"2.0\", \"method\": \"foobar\"}", "-"),
+    ("{\"jsonrpc\": \"2.0\", \"method\": \"foobar\", \"id\": \"1\"}", "\"1\"!-32601"),
+    ("{\"jsonrpc\": \"2.0\", \"method\": \"foobar, \"params\": \"bar\", \"baz]", "null!-32700"),
+    ("{\"jsonrpc\": \"2.0\", \"method\": 1, \"params\": \"bar\"}", "null!-32600"),
+    (
+      "[{\"jsonrpc\": \"2.0\", \"method\": \"sum\", \"params\": [1,2,4], \"id\": \"1\"},{\"jsonrpc\": \"2.0\", \"method\"]",
+      "null!-32700",
+    ),
+    ("[]", "null!-32600"),
+    ("[1]", "[null!-32600]"),
+    ("[1,2,3]", "[null!-32600 null!-32600 null!-32600]"),
+    (
+      "[{\"jsonrpc\": \"2.0\", \"method\": \"sum\", \"params\": [1,2,4], \"id\": \"1\"},{\"jsonrpc\": \"2.0\", \"method\": \"notify_hello\", \"params\": [7]},{\"jsonrpc\": \"2.0\", \"method\": \"subtract\", \"params\": [42,23], \"id\": \"2\"},{\"foo\": \"boo\"},{\"jsonrpc\": \"2.0\", \"method\": \"foo.get\", \"params\": {\"name\": \"myself\"}, \"id\": \"5\"},{\"jsonrpc\": \"2.0\", \"method\": \"get_data\", \"id\": \"9\"}]",
+      "[\"1\"=7 \"2\"=19 null!-32600 \"5\"!-32601 \"9\"=[\"hello\",5]]",
+    ),
+    (
+      "[{\"jsonrpc\": \"2.0\", \"method\": \"notify_sum\", \"params\": [1,2,4]},{\"jsonrpc\": \"2.0\", \"method\": \"notify_hello\", \"params\": [7]}]",
+      "-",
+    ),
+    // Ids keep their type.
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":null}", "null=null"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":\"\"}", "\"\"=null"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":-7}", "-7=null"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":1.5}", "1.5=null"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":true}", "null!-32600"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":[1]}", "null!-32600"),
+    // Not the protocol.
+    ("{\"jsonrpc\":\"1.0\",\"method\":\"echo\",\"id\":1}", "1!-32600"),
+    ("{\"method\":\"echo\",\"id\":1}", "1!-32600"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":3,\"id\":1}", "1!-32600"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"method\":\"sum\",\"id\":1}", "null!-32600"),
+    ("{\"jsonrpc\":\"2.0\",\"result\":1,\"id\":1}", "-"),
+    ("{\"jsonrpc\":\"2.0\",\"result\":1,\"error\":{},\"id\":1}", "1!-32600"),
+    ("7", "null!-32600"),
+    ("", "null!-32700"),
+    // Errors of methods, and a panic.
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"subtract\",\"params\":[1],\"id\":1}", "1!-32602"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"custom\",\"id\":1}", "1!7"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"crash\",\"id\":1}", "1!-32603"),
+    ("{\"jsonrpc\":\"2.0\",\"method\":\"rpc.discover\",\"id\":1}", "1!-32601"),
+    // Limits.
+    ("[".repeat(100000), "null!-32600"),
+    (
+      "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":[[[[[[[1]]]]]]],\"id\":1}",
+      "1=[[[[[[[1]]]]]]]",
+    ),
+    (
+      "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":[[[[[[[[1]]]]]]]],\"id\":1}",
+      "null!-32600",
+    ),
+    (
+      "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":[\"[[[[[[[[[[\\\"{{\"],\"id\":1}",
+      "1=[\"[[[[[[[[[[\\\"{{\"]",
+    ),
+    ("\"" + "x".repeat(3000) + "\"", "null!-32600"),
+    ("[1,1,1,1,1,1,1,1,1,1,1]", "null!-32600"),
+  ]
+  for c in cases {
+    t.eq(ask(s, text: c.0), want: c.1, what: c.0.slice(0, c.0.len().min(100)))
+  }
+}
+
+// What a decoder makes of `stream` when it arrives in pieces of up to `step` bytes.
+fn decode(framing: RpcFraming, stream: Bytes, rng: Rng, step: Int) -> String {
+  var d = RpcDecoder.new(framing, max_bytes: 100)
+  var out = ""
+  var at = 0
+  while true {
+    match d.next() {
+      Ok(Some(m)) => { out += "<${m}>" }
+      Ok(None) => {
+        if at >= stream.len() { break }
+        let n = rng.int_in(1, step).min(stream.len() - at)
+        d.push(stream.slice(at, at + n))
+        at += n
+      }
+      Err(e) => return out + " error"
+    }
+  }
+  if d.is_partial() { out + " partial" } else { out }
+}
+
+fn framing(inout t: Checks) {
+  let rng = Rng.seeded(5)
+  let lines = Bytes.from_text("{\"a\":1}\r\n\n[2]\n{\"é\":3}\n")
+  t.eq(
+    decode(RpcLines, stream: lines, rng: rng, step: 1000),
+    want: "<{\"a\":1}><[2]><{\"é\":3}>",
+    what: "lines",
+  )
+  t.eq(
+    decode(RpcLines, stream: Bytes.from_text("1\n2"), rng: rng, step: 1000),
+    want: "<1> partial",
+    what: "cut line",
+  )
+  t.eq(
+    decode(RpcLines, stream: Bytes.from_text("x".repeat(101) + "\n"), rng: rng, step: 7),
+    want: " error",
+    what: "long line",
+  )
+  t.eq(
+    decode(RpcLines, stream: Bytes.from_text("x".repeat(100) + "\r\n"), rng: rng, step: 7),
+    want: "<" + "x".repeat(100) + ">",
+    what: "line at the limit",
+  )
+  var both = frame(RpcHeaders, text: "{\"é\":1}")
+  both.append(
+    Bytes.from_text(
+      "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-length:2\r\n\r\n[]",
+    ),
+  )
+  t.eq(
+    decode(RpcHeaders, stream: both, rng: rng, step: 1000),
+    want: "<{\"é\":1}><[]>",
+    what: "headers",
+  )
+  for step in [1, 2, 5, 13] {
+    t.eq(
+      decode(RpcHeaders, stream: both, rng: rng, step: step),
+      want: "<{\"é\":1}><[]>",
+      what: "headers in pieces of ${step}",
+    )
+    t.eq(
+      decode(RpcLines, stream: lines, rng: rng, step: step),
+      want: "<{\"a\":1}><[2]><{\"é\":3}>",
+      what: "lines in pieces of ${step}",
+    )
+  }
+  for bad in [
+    "Content-Length: 101\r\n\r\n",
+    "Content-Length: -1\r\n\r\n",
+    "Content-Length: 1e3\r\n\r\n",
+    "Content-Length: 99999999999999999999\r\n\r\n",
+    "Content-Length: 1\r\nContent-Length: 1\r\n\r\nx",
+    "Content-Type: x\r\n\r\n",
+    "nonsense\r\n\r\n",
+    "a".repeat(5000),
+  ] {
+    t.eq(
+      decode(RpcHeaders, stream: Bytes.from_text(bad), rng: rng, step: 100),
+      want: " error",
+      what: "bad headers ${bad.slice(0, bad.len().min(40))}",
+    )
+  }
+}
+
+// Damaged input: an answer or an error, never a panic, and the same however it is cut.
+fn damaged(inout t: Checks) {
+  let s = service()
+  let rng = Rng.seeded(9)
+  let base = Bytes.from_text(
+    "[{\"jsonrpc\":\"2.0\",\"method\":\"sum\",\"params\":[1,2],\"id\":1},{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":{\"a\":\"b\\u00e9\"}}]",
+  )
+  let odd = [0, 10, 13, 34, 44, 48, 58, 91, 92, 93, 123, 125, 195, 255]
+  var replies = 0
+  var alike = 0
+  for round in 0..<1500 {
+    var data = base
+    for _ in 0..<rng.int_in(1, 4) {
+      data[rng.int_in(0, data.len() - 1)] = odd[rng.int_in(0, odd.len() - 1)]
+    }
+    if s.handle(data.to_text_lossy()).is_some() { replies += 1 }
+    let framing = if round % 2 == 0 { RpcHeaders } else { RpcLines }
+    var stream = if round % 2 == 0 {
+      Bytes.from_text("Content-Length: ${data.len()}\r\n\r\n").concat(data)
+    } else {
+      data
+    }
+    stream[rng.int_in(0, stream.len() - 1)] = odd[rng.int_in(0, odd.len() - 1)]
+    if decode(framing, stream: stream, rng: Rng.seeded(1), step: 1000) == decode(
+      framing,
+      stream: stream,
+      rng: rng,
+      step: 9,
+    ) {
+      alike += 1
+    }
+  }
+  t.that(replies > 1000, what: "replies ${replies}")
+  t.eq(alike, want: 1500, what: "cut alike")
+}
+
+fn result(r: Result[Json, RpcCallError]) -> String = match r {
+  Ok(v) => v.stringify()
+  Err(e) => e.message()
+}
+
+fn tcp_calls(before: Checks, net: Net, framing: RpcFraming) -> Checks {
+  var t = before
+  match net.connect("127.0.0.1:1") {
+    Ok(c) => {
+      var wire = stream_transport(c, framing: framing)
+      var client = RpcClient.new()
+      t.eq(
+        result(
+          client.call(
+            inout wire,
+            method: "subtract",
+            params: Some(JsonArr(items: [JsonInt(n: 9), JsonInt(n: 4)])),
+          ),
+        ),
+        want: "5",
+        what: "call",
+      )
+      t.that(client.notify(inout wire, method: "update").is_ok(), what: "notify")
+      t.eq(
+        result(client.call(inout wire, method: "nothing")),
+        want: "Method not found: nothing (-32601)",
+        what: "unknown",
+      )
+      match client.batch(
+        inout wire,
+        calls: [
+          ("sum", Some(JsonArr(items: [JsonInt(n: 1), JsonInt(n: 2)]))),
+          ("custom", None),
+          ("get_data", None),
+        ],
+      ) {
+        Ok(rs) => t.eq(
+          rs.map(
+            fn(r) => match r {
+              Ok(v) => v.stringify()
+              Err(e) => "${e.code} ${e.data}"
+            },
+          ).join(
+            "; ",
+          ),
+          want: "3; 7 Some(JsonStr(s: \"why\")); [\"hello\",5]",
+          what: "batch",
+        )
+        Err(e) => t.that(false, what: e.message())
+      }
+      c.close()
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+// One server and one client over a connection, in both framings.
+fn over_tcp(before: Checks, framing: RpcFraming) -> Checks {
+  var t = before
+  let net = Net.fake()
+  match net.listen("127.0.0.1:1") {
+    Ok(listener) => {
+      let start = t
+      t = scope(deadline: 30.seconds) { tasks =>
+        let server = tasks.spawn(fn() {
+          match listener.accept() {
+            Ok(c) => {
+              var wire = stream_transport(c, framing: framing)
+              service().serve(inout wire).is_ok()
+            }
+            Err(_) => false
+          }
+        })
+        var after = tcp_calls(start, net: net, framing: framing)
+        after.that(server.join(), what: "the server ends when the client closes")
+        after
+      }
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+fn http_calls(before: Checks, net: Net) -> Checks {
+  var t = before
+  var wire = http_transport(net, url: "http://127.0.0.1/rpc", client: HttpClient.new())
+  var client = RpcClient.new()
+  t.eq(
+    result(client.call(inout wire, method: "echo", params: Some(JsonArr(items: [JsonStr(s: "x")])))),
+    want: "[\"x\"]",
+    what: "http call",
+  )
+  t.that(client.notify(inout wire, method: "update").is_ok(), what: "http notify")
+  let url = "http://127.0.0.1/rpc"
+  let plain = HttpCall.post(url).with_body(Bytes.from_text("{}"), content_type: "text/plain")
+  t.eq(
+    HttpClient.new().send(net, call: plain).map(fn(r) => r.status).or(0),
+    want: 415,
+    what: "other content type",
+  )
+  t.eq(
+    HttpClient.new().send(net, call: HttpCall.get(url)).map(fn(r) => r.status).or(0),
+    want: 405,
+    what: "GET",
+  )
+  t
+}
+
+fn over_http(before: Checks) -> Checks {
+  var t = before
+  let net = Net.fake()
+  match net.listen("127.0.0.1:80") {
+    Ok(listener) => {
+      let start = t
+      t = scope(deadline: 30.seconds) { tasks =>
+        let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+        let server = tasks.spawn(
+          fn() => HttpServer.new().with_stop(stop_rx, limit: 1.seconds).serve(
+            listener,
+            handler: service().http_handler(),
+          ).is_ok(),
+        )
+        let after = http_calls(start, net: net)
+        stop_tx.send(true)
+        let _ = server.join()
+        after
+      }
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+// A program spoken to over its pipes: a shell that says what a server would.
+fn over_child(before: Checks, process: Process) -> Checks {
+  var t = before
+  let script = "read a; echo '{\"jsonrpc\":\"2.0\",\"method\":\"ready\"}'; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"ok\"}'; read b"
+  match Command.new(process, program: "sh").args(["-c", script]).stdin_pipe().timeout(20.seconds).spawn() {
+    Ok(child) => {
+      var wire = child_transport(child, framing: RpcLines)
+      var client = RpcClient.new()
+      t.eq(result(client.call(inout wire, method: "hello")), want: "\"ok\"", what: "child call")
+      t.eq(client.notices.len(), want: 1, what: "the notification is kept")
+      t.eq(
+        result(client.call(inout wire, method: "again")),
+        want: "the connection failed: ended before the answer",
+        what: "child ended",
+      )
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  spec(inout t)
+  framing(inout t)
+  damaged(inout t)
+  t = over_tcp(t, framing: RpcLines)
+  t = over_tcp(t, framing: RpcHeaders)
+  t = over_http(t)
+  t = over_child(t, process: sys.process)
+  t.done("jsonrpc")
+}

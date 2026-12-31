@@ -1,0 +1,168 @@
+// jsonrpc.client: calls over any transport.
+module client
+
+import std.json.{Json}
+import message.{RpcError, RpcId, RpcItem, RpcIncoming, RpcLimits, RpcMessage, read_message}
+import transport.{RpcTransport, RpcTransportError}
+
+pub enum RpcCallError {
+  // The other side answered with this error.
+  RpcRemote(error: RpcError)
+  // The transport failed, or the other side ended before it answered.
+  RpcBroken(reason: String)
+  // What arrived is not the protocol.
+  RpcNonsense(reason: String)
+}
+
+impl RpcCallError {
+  pub fn message(self) -> String = match self {
+    RpcRemote(error: e) => "${e.message} (${e.code})"
+    RpcBroken(reason: r) => "the connection failed: ${r}"
+    RpcNonsense(reason: r) => "not JSON-RPC: ${r}"
+  }
+}
+
+// The caller's side: the ids, and what arrived that was not an answer. The transport stays
+// yours and is lent to each call.
+pub record RpcClient {
+  next_id: Int
+  limits: RpcLimits
+  // Notifications from the other side, oldest first; at most 1000 are kept.
+  pub notices: List[RpcMessage]
+}
+
+// How many other messages may come before an answer.
+const RC_PATIENCE: Int = 10000
+
+fn rc_params_ok(params: Option[Json]) -> Bool = match params {
+  Some(p) => match p {
+    JsonArr(items: _) => true
+    JsonObj(fields: _) => true
+    _ => false
+  }
+  None => true
+}
+
+impl RpcClient {
+  pub fn new(limits: RpcLimits = RpcLimits()) -> RpcClient = RpcClient(
+    next_id: 1,
+    limits: limits,
+    notices: [],
+  )
+
+  // Calls `method` and waits for its answer. `params` is an array or an object.
+  pub fn call[T: RpcTransport](
+    inout self,
+    inout transport: T,
+    method: String,
+    params: Option[Json] = None,
+  ) -> Result[Json, RpcCallError]
+    requires rc_params_ok(params)
+  {
+    let id = self.next_id
+    self.next_id += 1
+    let request = RpcMessage.RpcRequest(id: RpcInt(n: id), method: method, params: params)
+    match transport.send(request.to_text()) {
+      Ok(_) => ()
+      Err(e) => return Err(RpcBroken(reason: e.message))
+    }
+    var answers = self.collect(inout transport, first: id, count: 1)?
+    match answers.remove(0) {
+      Ok(value) => Ok(value)
+      Err(e) => Err(RpcRemote(error: e))
+    }
+  }
+
+  // Sends a notification: nothing answers it.
+  pub fn notify[T: RpcTransport](
+    self,
+    inout transport: T,
+    method: String,
+    params: Option[Json] = None,
+  ) -> Result[Unit, RpcCallError]
+    requires rc_params_ok(params)
+  {
+    match transport.send(RpcMessage.RpcNotification(method: method, params: params).to_text()) {
+      Ok(_) => Ok(())
+      Err(e) => Err(RpcBroken(reason: e.message))
+    }
+  }
+
+  // Sends the calls as one batch; the answers are in the order of the calls.
+  pub fn batch[T: RpcTransport](inout self, inout transport: T, calls: List[(String, Option[Json])]) -> Result[List[Result[Json, RpcError]], RpcCallError]
+    requires calls.len() > 0
+    requires calls.all(fn(c) => rc_params_ok(c.1))
+  {
+    let first = self.next_id
+    var requests: List[Json] = []
+    for c in calls {
+      requests.push(
+        RpcMessage.RpcRequest(id: RpcInt(n: self.next_id), method: c.0, params: c.1).to_json(),
+      )
+      self.next_id += 1
+    }
+    match transport.send(JsonArr(items: requests).stringify()) {
+      Ok(_) => ()
+      Err(e) => return Err(RpcBroken(reason: e.message))
+    }
+    self.collect(inout transport, first: first, count: calls.len())
+  }
+
+  // Reads until the answers to the ids `first ..< first + count` are all there.
+  fn collect[T: RpcTransport](inout self, inout transport: T, first: Int, count: Int) -> Result[List[Result[Json, RpcError]], RpcCallError] {
+    var found: Map[Int, Result[Json, RpcError]] = Map.empty()
+    var others = 0
+    while found.len() < count {
+      let text = match transport.receive() {
+        Ok(Some(t)) => t
+        Ok(None) => return Err(RpcBroken(reason: "ended before the answer"))
+        Err(e) => return Err(RpcBroken(reason: e.message))
+      }
+      let items = match read_message(text, limits: self.limits) {
+        RpcSingle(item: item) => [item]
+        RpcBatch(items: list) => list
+      }
+      for item in items {
+        match item {
+          RpcInvalid(id: _, error: error) => return Err(RpcNonsense(reason: error.message))
+          RpcValid(message: message) => match message {
+            RpcResult(id: id, result: result) => match id {
+              RpcInt(n: n) => if n >= first and n < first + count { found[n] = Ok(result) }
+              _ => ()
+            }
+            RpcFailure(id: id, error: error) => match id {
+              RpcInt(n: n) => if n >= first and n < first + count { found[n] = Err(error) }
+              // It could not tell which request was wrong.
+              RpcNull => return Err(RpcRemote(error: error))
+              _ => ()
+            }
+            RpcNotification(..) => {
+              others += 1
+              if self.notices.len() < 1000 { self.notices.push(message) }
+            }
+            RpcRequest(id: id, method: method, params: _) => {
+              others += 1
+              // This side offers no methods.
+              let refusal = RpcMessage.RpcFailure(id: id, error: RpcError.method_not_found(method))
+              let _ = transport.send(refusal.to_text())
+            }
+          }
+        }
+      }
+      if found.len() < count {
+        others += 1
+        if others > RC_PATIENCE {
+          return Err(RpcNonsense(reason: "no answer among ${others} messages"))
+        }
+      }
+    }
+    var out: List[Result[Json, RpcError]] = []
+    for i in 0..<count {
+      match found.get(first + i) {
+        Some(r) => out.push(r)
+        None => return Err(RpcNonsense(reason: "an answer is missing"))
+      }
+    }
+    Ok(out)
+  }
+}
