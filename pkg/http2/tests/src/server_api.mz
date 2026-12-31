@@ -1,0 +1,136 @@
+// The handler that the tests talk to.
+module server_api
+
+import std.http.{Response, HttpHeaders}
+import http2.server.{Http2Exchange, Http2Handler}
+
+// What handlers have done, for the tests to wait on.
+actor Seen {
+  var ended: Int = 0
+  var started: Int = 0
+
+  on ended_one() {
+    ended += 1
+  }
+
+  on started_one() {
+    started += 1
+  }
+
+  on ended_count() -> Int {
+    ended
+  }
+
+  on take_started() -> Bool {
+    if started == 0 {
+      false
+    } else {
+      started -= 1
+      true
+    }
+  }
+}
+
+pub record Marks {
+  start: fn() -> Unit
+  end: fn() -> Unit
+  ended: fn() -> Int
+  take: fn() -> Bool
+}
+
+pub fn marks(s: Scope) -> Marks {
+  let seen = s.start(Seen())
+  Marks(
+    start: fn() => seen.send(started_one()),
+    end: fn() => seen.send(ended_one()),
+    ended: fn() => seen.ask(ended_count()).or(0),
+    take: fn() => seen.ask(take_started()).or(false),
+  )
+}
+
+impl Marks {
+  pub fn count(self) -> Int {
+    let ended = self.ended
+    ended()
+  }
+
+  pub fn wait_started(self, clock: Clock) -> Unit {
+    let take = self.take
+    var turns = 0
+    while not take() and turns < 500 {
+      clock.sleep(10.millis)
+      turns += 1
+    }
+  }
+}
+
+// Runs `end` when the handler's task is over, also when it is cancelled.
+resource record Ending {
+  end: fn() -> Unit
+  drop {
+    end()
+  }
+}
+
+pub record Api {
+  pub clock: Clock
+  pub seen: Marks
+}
+
+fn upper(inout exchange: Http2Exchange) {
+  if exchange.start(200, headers: HttpHeaders.empty()).is_err() { return }
+  loop {
+    match exchange.read() {
+      Ok(Some(chunk)) => {
+        let up = Bytes.from_text(chunk.to_text().or("?").to_upper())
+        if exchange.write(up).is_err() { return }
+      }
+      Ok(None) => break
+      Err(_) => return
+    }
+  }
+  let sum = exchange.trailers.get("x-sum").or("-")
+  let _end = exchange.finish(HttpHeaders(items: [("x-sum", sum)]))
+}
+
+impl Http2Handler for Api {
+  fn handle(self, inout exchange: Http2Exchange) {
+    let path = exchange.request.path
+    let mark = self.seen.start
+    if path == "/upper" {
+      upper(inout exchange)
+    } else if path == "/hang" {
+      let _ending = Ending(end: self.seen.end)
+      mark()
+      self.clock.sleep(30.seconds)
+    } else if path == "/panic" {
+      let none: List[Int] = []
+      let _boom = none[1]
+    } else if path == "/silent" {
+      return
+    } else if path == "/bad-header" {
+      let headers = HttpHeaders(items: [("x-a", "b\r\nx-b: c")])
+      let sent = exchange.respond(Response(status: 200, headers: headers, body: Bytes.empty()))
+      if sent.is_ok() { return }
+    } else if path == "/cut" {
+      let _begun = exchange.start(200, headers: HttpHeaders.empty())
+      let _wrote = exchange.write(Bytes.from_text("part"))
+    } else if path == "/slow" {
+      mark()
+      self.clock.sleep(600.millis)
+      let _sent = exchange.respond(Response.text(200, body: "slow"))
+    } else {
+      match exchange.body() {
+        Ok(body) => {
+          let response = if path == "/echo-all" {
+            Response(status: 200, headers: HttpHeaders.empty(), body: body)
+          } else {
+            Response.text(200, body: "${exchange.request.method} ${path} ${body.len()}")
+          }
+          let _sent = exchange.respond(response)
+        }
+        Err(e) => { let _sent = exchange.respond(Response.text(413, body: e.message())) }
+      }
+    }
+  }
+}

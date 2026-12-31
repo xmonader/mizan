@@ -1,0 +1,20 @@
+// The tests of pkg/http2: HPACK against blocks of the Python library `hpack`, a server and a
+// client over `Net.fake()`, each attack against its limit with hand-made frames, and damaged
+// input.
+//
+//   mizan pkg lock pkg/http2/tests && mizan run pkg/http2/tests
+module main
+
+import check.{Checks}
+import codec.{codec}
+import behaviour.{behaviour}
+import attacks.{attacks, damage}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  codec(inout t)
+  behaviour(inout t, clock: sys.clock)
+  attacks(inout t, clock: sys.clock)
+  damage(inout t, clock: sys.clock)
+  t.done("http2")
+}

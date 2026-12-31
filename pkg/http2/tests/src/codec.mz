@@ -1,0 +1,123 @@
+// HPACK and the rules for header fields.
+module codec
+
+import check.{Checks}
+import vectors.{vectors}
+import http2.hpack.{hpack_decoder, hpack_encode}
+import http2.headers.{h2_request_head, h2_outgoing}
+import std.encoding.{Hex}
+import std.http.{HttpHeaders}
+
+fn decoded(t: Checks, hex: String) -> String {
+  var d = hpack_decoder()
+  match d.decode(Hex.decode(hex).or(Bytes.empty())) {
+    Ok(b) => "${b.headers.len()}${if b.too_large { " too large" } else { "" }}"
+    Err(e) => e.message
+  }
+}
+
+// The head of a request with `more` after the required fields, or why not.
+fn request(more: List[(String, String)]) -> String {
+  var fields = [
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "a.example"),
+  ]
+  fields.append(more)
+  match h2_request_head(fields) {
+    Ok(_) => "ok"
+    Err(why) => why
+  }
+}
+
+pub fn codec(inout t: Checks) -> Unit {
+  // Blocks of another implementation, with its dynamic table and its Huffman code.
+  var run = 0
+  for blocks in vectors() {
+    var d = hpack_decoder()
+    var n = 0
+    for block in blocks {
+      let got = d.decode(Hex.decode(block.0).or(Bytes.empty()))
+      match got {
+        Ok(b) => t.that(b.headers == block.1, what: "block ${run}.${n}")
+        Err(e) => t.that(false, what: "block ${run}.${n}: ${e.message}")
+      }
+      // What we write ourselves says the same.
+      var own = hpack_decoder()
+      match own.decode(hpack_encode(block.1)) {
+        Ok(b) => t.that(b.headers == block.1, what: "round trip ${run}.${n}")
+        Err(e) => t.that(false, what: "round trip ${run}.${n}: ${e.message}")
+      }
+      n += 1
+    }
+    run += 1
+  }
+  t.eq(decoded(t, hex: "80"), want: "no entry 0 in the table", what: "index 0")
+  t.eq(decoded(t, hex: "ff00"), want: "no entry 127 in the table", what: "index beyond")
+  t.eq(decoded(t, hex: "ffffffffffff0f"), want: "an integer that is too long", what: "long integer")
+  t.eq(decoded(t, hex: "007f"), want: "a header block ends too soon", what: "cut integer")
+  t.eq(decoded(t, hex: "000a61"), want: "a string longer than the header block", what: "cut string")
+  t.eq(decoded(t, hex: "3fe21f"), want: "a table larger than we allow", what: "table size")
+  t.eq(decoded(t, hex: "8220"), want: "a table size update after a field", what: "late update")
+  t.eq(decoded(t, hex: "008100"), want: "bad padding of a Huffman string", what: "zero padding")
+  t.eq(
+    decoded(t, hex: "0084ffffffff0161"),
+    want: "the end symbol inside a Huffman string",
+    what: "EOS",
+  )
+  t.eq(decoded(t, hex: "000161" + "01ff"), want: "a header that is not UTF-8", what: "not UTF-8")
+
+  t.eq(request([]), want: "ok", what: "plain request")
+  t.eq(request([("x-a", "b\r\nx-b: c")]), want: "a bad value of `x-a`", what: "CR LF in a value")
+  t.eq(request([("x-a", " b")]), want: "a bad value of `x-a`", what: "blank around a value")
+  t.eq(request([("x-a\r\n", "b")]), want: "a bad header name", what: "CR LF in a name")
+  t.eq(request([("X-A", "b")]), want: "a bad header name", what: "capital letters")
+  t.eq(request([("x a", "b")]), want: "a bad header name", what: "space in a name")
+  t.eq(
+    request([("transfer-encoding", "chunked")]),
+    want: "`transfer-encoding` belongs to one HTTP/1.1 connection",
+    what: "transfer-encoding",
+  )
+  t.eq(
+    request([("connection", "close")]),
+    want: "`connection` belongs to one HTTP/1.1 connection",
+    what: "connection",
+  )
+  t.eq(request([("te", "gzip")]), want: "`te` may only say trailers", what: "te")
+  t.eq(
+    request([("content-length", "1"), ("content-length", "1")]),
+    want: "two content-length fields",
+    what: "two lengths",
+  )
+  t.eq(request([("content-length", "+1")]), want: "a bad content-length", what: "signed length")
+  t.eq(
+    request([("host", "other.example")]),
+    want: "`host` and `:authority` differ",
+    what: "two hosts",
+  )
+  t.eq(request([(":path", "/x")]), want: "`:path` twice", what: "two paths")
+  t.eq(request([(":status", "200")]), want: "an unknown pseudo-header", what: "status in a request")
+  t.eq(
+    request([("a", "b"), (":method", "GET")]),
+    want: "a pseudo-header after a header",
+    what: "late pseudo-header",
+  )
+  for path in ["/a b", "/a\r\nHost: x", "a", ""] {
+    let got = h2_request_head([(":method", "GET"), (":scheme", "http"), (":path", path)])
+    t.that(got.is_err(), what: "path `${path}`")
+  }
+  for method in ["GET /x HTTP/1.1", "", "CONNECT"] {
+    let got = h2_request_head([(":method", method), (":scheme", "http"), (":path", "/")])
+    t.that(got.is_err(), what: "method `${method}`")
+  }
+  t.that(
+    h2_outgoing(HttpHeaders(items: [("x-a", "b\nc")])).is_err(),
+    what: "a line break does not go out",
+  )
+  t.eq(
+    h2_outgoing(HttpHeaders(items: [("Connection", "close"), ("X-A", "b")])).or([]),
+    want: [("x-a", "b")],
+    what: "outgoing names",
+  )
+}

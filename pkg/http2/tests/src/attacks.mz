@@ -1,0 +1,475 @@
+// Each attack on HTTP/2 against its limit, frame by frame, and damaged input.
+module attacks
+
+import check.{Checks}
+import server_api.{Api, marks}
+import std.net.{Net, TcpStream}
+import http2.server.{http2_server}
+import http2.client.{http2_client}
+import http2.types.{Http2Limits}
+import http2.frame.{H2_DATA, H2_HEADERS, H2_PRIORITY, H2_RST_STREAM, H2_SETTINGS, H2_PING, H2_GOAWAY, H2_WINDOW_UPDATE, H2_CONTINUATION, H2_END_STREAM, H2_ACK, H2_END_HEADERS, H2_PREFACE, h2_code_name, h2_put_frame, h2_u32}
+import http2.hpack.{HpackDecoder, hpack_decoder, hpack_encode}
+
+fn word(n: Int) -> Bytes {
+  var out = Bytes.empty()
+  for shift in [24, 16, 8, 0] {
+    out.push(n.shift_right(shift).bit_and(255))
+  }
+  out
+}
+
+fn frame(inout out: Bytes, kind: Int, flags: Int, stream: Int, payload: Bytes) {
+  h2_put_frame(inout out, kind: kind, flags: flags, stream: stream, payload: payload)
+}
+
+fn hello() -> Bytes {
+  var out = Bytes.from_text(H2_PREFACE)
+  frame(inout out, kind: H2_SETTINGS, flags: 0, stream: 0, payload: Bytes.empty())
+  out
+}
+
+fn fields(method: String, path: String) -> List[(String, String)] = [
+  (":method", method),
+  (":scheme", "http"),
+  (":path", path),
+  (":authority", "test"),
+]
+
+fn headers(inout out: Bytes, stream: Int, list: List[(String, String)], end: Bool) {
+  let flags = if end { H2_END_HEADERS + H2_END_STREAM } else { H2_END_HEADERS }
+  frame(inout out, kind: H2_HEADERS, flags: flags, stream: stream, payload: hpack_encode(list))
+}
+
+fn get(inout out: Bytes, stream: Int, path: String) {
+  headers(inout out, stream: stream, list: fields("GET", path: path), end: true)
+}
+
+// Send `bytes` and tell what the server says until it closes the connection, answers the stream
+// `until`, or goes quiet.
+fn talk(net: Net, port: Int, bytes: Bytes, until: Int) -> List[String] {
+  var said: List[String] = []
+  let c = match net.connect("127.0.0.1:${port}") {
+    Ok(c) => c
+    Err(e) => return [e.message()]
+  }
+  c.set_timeout(3.seconds)
+  // The server may close before it has taken everything.
+  let _sent = c.write(bytes)
+  var decoder = hpack_decoder()
+  loop {
+    let head = match c.read_exact(9) {
+      Ok(h) => h
+      Err(_) => break
+    }
+    let n = head[0] * 65536 + head[1] * 256 + head[2]
+    var body = Bytes.empty()
+    if n > 0 {
+      match c.read_exact(n) {
+        Ok(b) => { body = b }
+        Err(_) => break
+      }
+    }
+    let kind = head[3]
+    let stream = h2_u32(head, at: 5)
+    if kind == H2_GOAWAY {
+      said.push("goaway ${h2_code_name(h2_u32(body, at: 4))}")
+      break
+    }
+    if kind == H2_RST_STREAM {
+      said.push("rst ${stream} ${h2_code_name(h2_u32(body, at: 0))}")
+      if stream == until { break }
+    }
+    if kind == H2_HEADERS {
+      match decoder.decode(body) {
+        Ok(block) => for f in block.headers {
+          if f.0 == ":status" { said.push("status ${stream} ${f.1}") }
+        }
+        Err(e) => said.push(e.message)
+      }
+    }
+    if (kind == H2_HEADERS or kind == H2_DATA) and head[4].bit_and(H2_END_STREAM) != 0 and stream == until {
+      break
+    }
+  }
+  c.close()
+  said
+}
+
+fn last(said: List[String]) -> String = if said.is_empty() {
+  "nothing"
+} else {
+  said[said.len() - 1]
+}
+
+fn outcome(net: Net, port: Int, bytes: Bytes) -> String = last(
+  talk(net, port: port, bytes: bytes, until: -1),
+)
+
+// `count` copies of one frame after a greeting.
+fn flood(count: Int, kind: Int, flags: Int, stream: Int, payload: Bytes) -> Bytes {
+  var out = hello()
+  for _ in 0..<count {
+    frame(inout out, kind: kind, flags: flags, stream: stream, payload: payload)
+  }
+  out
+}
+
+fn limits() -> Http2Limits = Http2Limits(
+  max_streams: 4,
+  stream_window: 20000,
+  connection_window: 70000,
+  max_resets: 50,
+  max_control_frames: 100,
+  header_timeout: 400.millis,
+  io_timeout: 400.millis,
+  idle_timeout: 1.seconds,
+)
+
+fn floods(inout t: Checks, net: Net, port: Int) {
+  let calm = "goaway ENHANCE_YOUR_CALM"
+
+  // Rapid reset (CVE-2023-44487): open and reset, again and again.
+  var reset = hello()
+  for i in 0..<300 {
+    get(inout reset, stream: 2 * i + 1, path: "/hang")
+    frame(inout reset, kind: H2_RST_STREAM, flags: 0, stream: 2 * i + 1, payload: word(8))
+  }
+  t.eq(outcome(net, port: port, bytes: reset), want: calm, what: "rapid reset")
+
+  // The same with resets that the server has to send itself.
+  var bad = hello()
+  for i in 0..<300 {
+    var list = fields("GET", path: "/")
+    list.push(("connection", "close"))
+    headers(inout bad, stream: 2 * i + 1, list: list, end: true)
+  }
+  t.eq(outcome(net, port: port, bytes: bad), want: calm, what: "malformed requests without end")
+
+  var tail = hello()
+  frame(
+    inout tail,
+    kind: H2_HEADERS,
+    flags: 0,
+    stream: 1,
+    payload: hpack_encode(fields("GET", path: "/")),
+  )
+  for _ in 0..<200 {
+    frame(inout tail, kind: H2_CONTINUATION, flags: 0, stream: 1, payload: Bytes.empty())
+  }
+  t.eq(outcome(net, port: port, bytes: tail), want: calm, what: "CONTINUATION flood")
+
+  var long = hello()
+  frame(inout long, kind: H2_HEADERS, flags: 0, stream: 1, payload: Bytes.zeros(16000))
+  for _ in 0..<5 {
+    frame(inout long, kind: H2_CONTINUATION, flags: 0, stream: 1, payload: Bytes.zeros(16000))
+  }
+  t.eq(outcome(net, port: port, bytes: long), want: calm, what: "a header block without end")
+
+  let eight = Bytes.zeros(8)
+  t.eq(
+    outcome(net, port: port, bytes: flood(2000, kind: H2_PING, flags: 0, stream: 0, payload: eight)),
+    want: calm,
+    what: "PING flood",
+  )
+  t.eq(
+    outcome(
+      net,
+      port: port,
+      bytes: flood(2000, kind: H2_SETTINGS, flags: 0, stream: 0, payload: Bytes.empty()),
+    ),
+    want: calm,
+    what: "SETTINGS flood",
+  )
+  var order = word(0)
+  order.push(16)
+  t.eq(
+    outcome(
+      net,
+      port: port,
+      bytes: flood(2000, kind: H2_PRIORITY, flags: 0, stream: 3, payload: order),
+    ),
+    want: calm,
+    what: "PRIORITY flood",
+  )
+  t.eq(
+    outcome(
+      net,
+      port: port,
+      bytes: flood(2000, kind: 200, flags: 0, stream: 0, payload: Bytes.empty()),
+    ),
+    want: calm,
+    what: "unknown frames",
+  )
+  t.eq(
+    outcome(
+      net,
+      port: port,
+      bytes: flood(2000, kind: H2_WINDOW_UPDATE, flags: 0, stream: 0, payload: word(1)),
+    ),
+    want: calm,
+    what: "windows opened byte by byte",
+  )
+
+  var empty = hello()
+  headers(inout empty, stream: 1, list: fields("POST", path: "/hang"), end: false)
+  for _ in 0..<2000 {
+    frame(inout empty, kind: H2_DATA, flags: 0, stream: 1, payload: Bytes.empty())
+  }
+  t.eq(outcome(net, port: port, bytes: empty), want: calm, what: "empty DATA frames")
+}
+
+fn bounds(inout t: Checks, net: Net, port: Int) {
+  // An HPACK bomb: one long value in the table, then named a thousand times.
+  var block = Bytes.empty()
+  block.push(64)
+  block.push(1)
+  block.push(120)
+  block.push(127)
+  block.push(161)
+  block.push(30)
+  block.append(Bytes.from_text("v".repeat(4000)))
+  for _ in 0..<1000 {
+    block.push(190)
+  }
+  var bomb = hello()
+  var list = hpack_encode(fields("GET", path: "/"))
+  list.append(block)
+  frame(
+    inout bomb,
+    kind: H2_HEADERS,
+    flags: H2_END_HEADERS + H2_END_STREAM,
+    stream: 1,
+    payload: list,
+  )
+  get(inout bomb, stream: 3, path: "/next")
+  let said = talk(net, port: port, bytes: bomb, until: 3)
+  t.that(said.contains("status 1 431"), what: "HPACK bomb: ${said.join(", ")}")
+  t.that(said.contains("status 3 200"), what: "the connection goes on: ${said.join(", ")}")
+
+  var many = hello()
+  for i in 0..<6 {
+    get(inout many, stream: 2 * i + 1, path: "/hang")
+  }
+  t.eq(
+    last(talk(net, port: port, bytes: many, until: 11)),
+    want: "rst 11 REFUSED_STREAM",
+    what: "streams at once",
+  )
+
+  var over = hello()
+  headers(inout over, stream: 1, list: fields("POST", path: "/hang"), end: false)
+  for _ in 0..<3 {
+    frame(inout over, kind: H2_DATA, flags: 0, stream: 1, payload: Bytes.zeros(8000))
+  }
+  t.eq(
+    last(talk(net, port: port, bytes: over, until: 1)),
+    want: "rst 1 FLOW_CONTROL_ERROR",
+    what: "beyond the window",
+  )
+
+  var huge = hello()
+  frame(inout huge, kind: H2_PING, flags: 0, stream: 0, payload: Bytes.zeros(16385))
+  t.eq(
+    outcome(net, port: port, bytes: huge),
+    want: "goaway FRAME_SIZE_ERROR",
+    what: "a frame too large",
+  )
+
+  // A window of nothing: the response cannot be sent.
+  var shut = Bytes.from_text(H2_PREFACE)
+  var zero = Bytes.empty()
+  zero.push(0)
+  zero.push(4)
+  zero.append(word(0))
+  frame(inout shut, kind: H2_SETTINGS, flags: 0, stream: 0, payload: zero)
+  get(inout shut, stream: 1, path: "/a")
+  t.eq(
+    last(talk(net, port: port, bytes: shut, until: 1)),
+    want: "rst 1 CANCEL",
+    what: "a window that stays closed",
+  )
+
+  var half = hello()
+  frame(
+    inout half,
+    kind: H2_HEADERS,
+    flags: 0,
+    stream: 1,
+    payload: hpack_encode(fields("GET", path: "/")),
+  )
+  t.eq(
+    outcome(net, port: port, bytes: half),
+    want: "goaway ENHANCE_YOUR_CALM",
+    what: "slow headers",
+  )
+
+  t.eq(
+    outcome(net, port: port, bytes: Bytes.from_text(H2_PREFACE)),
+    want: "goaway PROTOCOL_ERROR",
+    what: "no SETTINGS",
+  )
+  t.eq(
+    outcome(net, port: port, bytes: Bytes.from_text("GET / HTTP/1.1\r\nHost: a\r\n\r\n")),
+    want: "goaway PROTOCOL_ERROR",
+    what: "HTTP/1.1",
+  )
+  t.eq(
+    outcome(net, port: port, bytes: hello()),
+    want: "goaway NO_ERROR",
+    what: "an idle connection is closed",
+  )
+}
+
+// Requests that would read as something else if they went on to an HTTP/1.1 server.
+fn smuggling(inout t: Checks, net: Net, port: Int) {
+  let cases = [
+    ("CR LF", [("x-a", "b\r\n\r\nGET /admin HTTP/1.1")]),
+    ("NUL", [("x-a", "b\u{0}c")]),
+    ("chunked", [("transfer-encoding", "chunked")]),
+    ("two lengths", [("content-length", "0"), ("content-length", "5")]),
+    ("a length without data", [("content-length", "5")]),
+    ("two hosts", [("host", "elsewhere")]),
+    ("upgrade", [("upgrade", "h2c")]),
+  ]
+  for c in cases {
+    var out = hello()
+    var list = fields("GET", path: "/")
+    list.append(c.1)
+    headers(inout out, stream: 1, list: list, end: true)
+    t.eq(last(talk(net, port: port, bytes: out, until: 1)), want: "rst 1 PROTOCOL_ERROR", what: c.0)
+  }
+  // More data than was announced.
+  var more = hello()
+  var list = fields("POST", path: "/")
+  list.push(("content-length", "2"))
+  headers(inout more, stream: 1, list: list, end: false)
+  frame(inout more, kind: H2_DATA, flags: H2_END_STREAM, stream: 1, payload: Bytes.zeros(3))
+  t.eq(
+    last(talk(net, port: port, bytes: more, until: 1)),
+    want: "rst 1 PROTOCOL_ERROR",
+    what: "a longer body",
+  )
+}
+
+// Run `body` against a server with short limits.
+fn against(inout t: Checks, clock: Clock, body: fn(Net, Int, Checks) -> Checks) {
+  let net = Net.fake()
+  let listener = match net.listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => {
+      t.that(false, what: e.message())
+      return
+    }
+  }
+  let port = listener.port()
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  let checks = t
+  t = scope(deadline: 120.seconds) { s =>
+    let seen = marks(s)
+    let server = http2_server().with_limits(limits()).with_stop(stopped, grace: 100.millis)
+    let serving = s.spawn(
+      fn() => server.serve_stream(listener, clock: clock, handler: Api(clock: clock, seen: seen)).is_ok(),
+    )
+    var done = body(net, port, checks)
+    // After all of it the server still serves.
+    match http2_client().connect(s, net: net, url: "http://127.0.0.1:${port}", clock: clock) {
+      Ok(conn) => {
+        let got = conn.get("/alive")
+        done.that(got.map(fn(r) => r.status).or(0) == 200, what: "still serving")
+        conn.close()
+      }
+      Err(e) => done.that(false, what: e.message())
+    }
+    stop.send(true)
+    done.that(serving.join(), what: "the server ends")
+    done
+  }
+  listener.close()
+}
+
+pub fn attacks(inout t: Checks, clock: Clock) -> Unit {
+  against(inout t, clock: clock, body: fn(net, port, checks) {
+    var t = checks
+    floods(inout t, net: net, port: port)
+    bounds(inout t, net: net, port: port)
+    smuggling(inout t, net: net, port: port)
+    t
+  })
+}
+
+record Random {
+  state: Int
+}
+
+impl Random {
+  fn below(inout self, n: Int) -> Int {
+    self.state = (self.state * 1103515245 + 12345).bit_and(2147483647)
+    self.state.shift_right(16) % n
+  }
+}
+
+// A conversation with every kind of frame, then changed at random.
+fn talkative() -> Bytes {
+  var out = hello()
+  var list = fields("POST", path: "/x?a=1")
+  list.push(("content-type", "text/plain"))
+  headers(inout out, stream: 1, list: list, end: false)
+  frame(inout out, kind: H2_DATA, flags: 0, stream: 1, payload: Bytes.from_text("some data"))
+  frame(inout out, kind: H2_PING, flags: 0, stream: 0, payload: Bytes.zeros(8))
+  frame(inout out, kind: H2_WINDOW_UPDATE, flags: 0, stream: 1, payload: word(5000))
+  headers(inout out, stream: 1, list: [("x-t", "1")], end: true)
+  get(inout out, stream: 3, path: "/y")
+  frame(inout out, kind: H2_RST_STREAM, flags: 0, stream: 3, payload: word(8))
+  frame(inout out, kind: H2_SETTINGS, flags: H2_ACK, stream: 0, payload: Bytes.empty())
+  out
+}
+
+fn damaged(inout random: Random, good: Bytes) -> Bytes {
+  var out = Bytes.empty()
+  let changes = 1 + random.below(4)
+  var at: List[Int] = []
+  for _ in 0..<changes {
+    // The preface stays whole: without it nothing else is looked at.
+    at.push(24 + random.below(good.len() - 24))
+  }
+  let cut = if random.below(5) == 0 { 24 + random.below(good.len() - 24) } else { good.len() }
+  for i in 0..<cut {
+    out.push(if at.contains(i) { random.below(256) } else { good[i] })
+  }
+  out
+}
+
+pub fn damage(inout t: Checks, clock: Clock) -> Unit {
+  // Random header blocks: an answer or an error, never a panic.
+  var random = Random(state: 5)
+  var errors = 0
+  for _ in 0..<4000 {
+    var block = Bytes.empty()
+    for _ in 0..<random.below(40) {
+      block.push(random.below(256))
+    }
+    var d = hpack_decoder()
+    if d.decode(block).is_err() { errors += 1 }
+  }
+  t.that(errors > 100, what: "random blocks")
+  against(inout t, clock: clock, body: fn(net, port, checks) {
+    var t = checks
+    var random = Random(state: 11)
+    let good = talkative()
+    for i in 0..<150 {
+      let c = match net.connect("127.0.0.1:${port}") {
+        Ok(c) => c
+        Err(e) => {
+          t.that(false, what: "round ${i}: ${e.message()}")
+          break
+        }
+      }
+      let _sent = c.write(damaged(inout random, good: good))
+      c.shutdown()
+      c.set_timeout(3.seconds)
+      let _said = c.read_rest(1000000)
+      c.close()
+    }
+    t
+  })
+}

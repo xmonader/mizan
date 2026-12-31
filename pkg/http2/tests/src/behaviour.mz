@@ -1,0 +1,153 @@
+// A server and clients over `Net.fake()`.
+module behaviour
+
+import check.{Checks}
+import server_api.{Api, Marks, marks}
+import std.http.{Response, HttpCall, HttpHeaders}
+import std.net.{Net}
+import http2.server.{http2_server}
+import http2.client.{Http2Client, Http2Connection, http2_client}
+import http2.types.{Http2Error, Http2Limits}
+
+fn text(got: Result[Response, Http2Error]) -> String = match got {
+  Ok(r) => "${r.status} ${r.body.to_text().or("?")}"
+  Err(e) => "error: " + e.message()
+}
+
+fn get(conn: Http2Connection, path: String) -> String = text(conn.get(path))
+
+fn many(s: Scope, conn: Http2Connection, n: Int) -> Int {
+  var tasks: List[Task[Bool]] = []
+  for i in 0..<n {
+    tasks.push(s.spawn(fn() => get(conn, path: "/n${i}") == "200 GET /n${i} 0"))
+  }
+  var ok = 0
+  for task in tasks {
+    if task.join() { ok += 1 }
+  }
+  ok
+}
+
+// A request body and a response body far larger than the windows.
+fn large(inout t: Checks, conn: Http2Connection) {
+  let body = Bytes.from_text("0123456789".repeat(100000))
+  match conn.post("/echo-all", content_type: "text/plain", body: body) {
+    Ok(r) => t.that(r.body == body, what: "a megabyte there and back")
+    Err(e) => t.that(false, what: "large: " + e.message())
+  }
+}
+
+fn piecewise(conn: Http2Connection) -> Result[String, Http2Error] {
+  var stream = conn.open("POST", path: "/upper", headers: HttpHeaders.empty())?
+  let head = stream.response()?
+  var out = "${head.status}"
+  for word in ["one", "two", "three"] {
+    stream.write(Bytes.from_text(word))?
+    match stream.read()? {
+      Some(chunk) => { out = out + " " + chunk.to_text().or("?") }
+      None => break
+    }
+  }
+  stream.finish(HttpHeaders(items: [("x-sum", "11")]))?
+  while stream.read()? != None {}
+  Ok("${out} ${stream.trailers.get("x-sum").or("-")}")
+}
+
+fn cancel(inout t: Checks, conn: Http2Connection, seen: Marks, clock: Clock) {
+  let before = seen.count()
+  match conn.open("GET", path: "/hang", headers: HttpHeaders.empty()) {
+    Ok(stream) => {
+      let _done = stream.finish(HttpHeaders.empty())
+      seen.wait_started(clock)
+      stream.cancel()
+    }
+    Err(e) => t.that(false, what: "open: " + e.message())
+  }
+  var turns = 0
+  while seen.count() == before and turns < 500 {
+    clock.sleep(10.millis)
+    turns += 1
+  }
+  t.eq(seen.count(), want: before + 1, what: "cancel stops the handler")
+}
+
+pub fn behaviour(inout t: Checks, clock: Clock) -> Unit {
+  let net = Net.fake()
+  let listener = match net.listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => {
+      t.that(false, what: e.message())
+      return
+    }
+  }
+  let url = "http://127.0.0.1:${listener.port()}"
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  var checks = t
+  t = scope(deadline: 60.seconds) { s =>
+    var t = checks
+    let seen = marks(s)
+    let limits = Http2Limits(
+      max_streams: 4,
+      stream_window: 20000,
+      connection_window: 70000,
+      max_body: 1100000,
+    )
+    let server = http2_server().with_limits(limits).with_stop(stopped, grace: 5.seconds)
+    let serving = s.spawn(
+      fn() => server.serve_stream(listener, clock: clock, handler: Api(clock: clock, seen: seen)).is_ok(),
+    )
+    let client = http2_client()
+    match client.connect(s, net: net, url: url, clock: clock) {
+      Ok(conn) => {
+        t.eq(get(conn, path: "/a?x=1"), want: "200 GET /a 0", what: "get")
+        t.eq(
+          text(conn.post("/p", content_type: "a/b", body: Bytes.from_text("12345"))),
+          want: "200 POST /p 5",
+          what: "post",
+        )
+        t.eq(text(conn.send(HttpCall.new("HEAD", url: "/h"))), want: "200 ", what: "head")
+        t.eq(get(conn, path: "/panic"), want: "500 ", what: "a handler that panics")
+        t.eq(get(conn, path: "/silent"), want: "500 ", what: "a handler that says nothing")
+        t.that(
+          get(conn, path: "/bad-header").starts_with("500"),
+          what: "a header that may not be sent",
+        )
+        t.that(get(conn, path: "/cut").starts_with("error"), what: "a response cut short")
+        // More requests at once than the server allows streams: the rest wait their turn.
+        t.eq(many(s, conn: conn, n: 40), want: 40, what: "forty at once")
+        large(inout t, conn: conn)
+        t.eq(
+          piecewise(conn).map_err(fn(e) => e.message()),
+          want: Ok("200 ONE TWO THREE 11"),
+          what: "both ways at once",
+        )
+        cancel(inout t, conn: conn, seen: seen, clock: clock)
+        t.that(conn.ping().is_ok(), what: "ping")
+        t.eq(
+          text(conn.get("http://other.example/")),
+          want: "error: the URL is of another origin than the connection",
+          what: "another origin",
+        )
+        t.eq(
+          get(conn, path: "/after"),
+          want: "200 GET /after 0",
+          what: "the connection still serves",
+        )
+
+        // A graceful stop: what is in progress ends, what is new is refused.
+        let slow = s.spawn(fn() => get(conn, path: "/slow"))
+        seen.wait_started(clock)
+        stop.send(true)
+        clock.sleep(150.millis)
+        t.that(get(conn, path: "/late").starts_with("error: refused"), what: "refused after GOAWAY")
+        t.eq(slow.join(), want: "200 slow", what: "the request in progress ends")
+        conn.close()
+        t.that(get(conn, path: "/closed").starts_with("error"), what: "a closed connection")
+      }
+      Err(e) => t.that(false, what: e.message())
+    }
+    t.that(serving.join(), what: "the server ends")
+    t
+  }
+  listener.close()
+}
