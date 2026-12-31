@@ -1,0 +1,200 @@
+// Scored fuzzy search, as a file finder does it: the characters of the query must appear in the
+// candidate in their order, and matches at the starts of words and in runs count for more.
+module fuzzy
+
+// The points. A match scores FZ_MATCH and the bonus of its place; the characters skipped
+// between two matches cost FZ_GAP_FIRST and then FZ_GAP_MORE each.
+pub const FZ_MATCH: Int = 16
+
+// At the very start, or after a `/` or `\`.
+pub const FZ_PATH: Int = 10
+
+// After a blank, `_`, `-`, `.` and the like.
+pub const FZ_WORD: Int = 8
+
+// A capital after a small letter, or a digit after a letter.
+pub const FZ_HUMP: Int = 7
+
+// Right after the previous match, where the place has no bonus of its own.
+pub const FZ_RUN: Int = 8
+
+pub const FZ_GAP_FIRST: Int = 3
+
+pub const FZ_GAP_MORE: Int = 1
+
+// Longer queries match nothing, and only this much of a candidate is looked at.
+pub const FZ_MAX_QUERY: Int = 128
+
+pub const FZ_MAX_TEXT: Int = 4096
+
+pub record FuzzyMatch {
+  pub score: Int
+  // Which characters of the candidate were matched, from 0, for highlighting.
+  pub positions: List[Int]
+}
+
+pub record FuzzyHit {
+  // Which of the candidates.
+  pub index: Int
+  pub text: String
+  pub score: Int
+  pub positions: List[Int]
+}
+
+const FZ_NONE: Int = -1000000000
+
+fn fz_small(c: String) -> Bool = c >= "a" and c <= "z"
+
+fn fz_big(c: String) -> Bool = c >= "A" and c <= "Z"
+
+fn fz_digit(c: String) -> Bool = c >= "0" and c <= "9"
+
+// The bonus of matching at each place of the candidate. The first character of the query counts
+// its bonus twice.
+fn fz_bonus(cs: List[String]) -> List[Int] {
+  var out: List[Int] = []
+  var prev = "/"
+  for c in cs {
+    out.push(
+      if prev == "/" or prev == "\\" {
+        FZ_PATH
+      } else if prev == " " or prev == "_" or prev == "-" or prev == "." or prev == ":" or prev == "\t" {
+        FZ_WORD
+      } else if fz_small(prev) and fz_big(c) or (fz_small(prev) or fz_big(prev)) and fz_digit(
+        c,
+      ) {
+        FZ_HUMP
+      } else {
+        0
+      },
+    )
+    prev = c
+  }
+  out
+}
+
+// A query ready to be matched against many candidates.
+record Needle {
+  cs: List[String]
+  // A query without capitals ignores case.
+  fold: Bool
+}
+
+fn fz_needle(query: String) -> Needle {
+  let fold = query.to_lower() == query
+  Needle(cs: query.chars(), fold: fold)
+}
+
+impl Needle {
+  // Whether the characters appear in order at all: most candidates stop here.
+  fn appears(self, cs: List[String]) -> Bool {
+    var i = 0
+    for c in cs {
+      if i == self.cs.len() { break }
+      if c == self.cs[i] { i += 1 }
+    }
+    i == self.cs.len()
+  }
+
+  // The best of all the ways to place the query, by dynamic programming over (character of the
+  // query, place in the candidate): time and memory are their product.
+  fn best(self, text: String) -> Option[FuzzyMatch] {
+    let m = self.cs.len()
+    if m == 0 { return Some(FuzzyMatch(score: 0, positions: [])) }
+    if m > FZ_MAX_QUERY { return None }
+    var original = text.chars()
+    if original.len() > FZ_MAX_TEXT { original = original.take(FZ_MAX_TEXT) }
+    let cs = if self.fold { original.map(fn(c) => c.to_lower()) } else { original }
+    if not self.appears(cs) { return None }
+    let n = cs.len()
+    let bonus = fz_bonus(original)
+    // `row[j]`: the best score with the query so far ending at `j`. `from[i][j]`: where the
+    // character before was, for the way that gave it.
+    var row: List[Int] = []
+    var from: List[List[Int]] = []
+    var first: List[Int] = []
+    for j in 0..<n {
+      row.push(if cs[j] == self.cs[0] { FZ_MATCH + 2 * bonus[j] } else { FZ_NONE })
+      first.push(-1)
+    }
+    from.push(first)
+    for i in 1..<m {
+      var next: List[Int] = []
+      var back: List[Int] = []
+      // The best score to go on from after a gap, and where it is.
+      var gap = FZ_NONE
+      var gap_at = -1
+      for j in 0..<n {
+        if j >= 2 {
+          gap -= FZ_GAP_MORE
+          if row[j - 2] - FZ_GAP_FIRST > gap {
+            gap = row[j - 2] - FZ_GAP_FIRST
+            gap_at = j - 2
+          }
+        }
+        var score = FZ_NONE
+        var at = -1
+        if j >= 1 and cs[j] == self.cs[i] {
+          if row[j - 1] > FZ_NONE {
+            score = row[j - 1] + FZ_MATCH + bonus[j].max(FZ_RUN)
+            at = j - 1
+          }
+          // A gap between equal scores wins only when it is better.
+          if gap_at >= 0 and row[gap_at] > FZ_NONE and gap + FZ_MATCH + bonus[j] > score {
+            score = gap + FZ_MATCH + bonus[j]
+            at = gap_at
+          }
+        }
+        next.push(score)
+        back.push(at)
+      }
+      row = next
+      from.push(back)
+    }
+    var end = -1
+    for j in 0..<n {
+      if row[j] > FZ_NONE and (end < 0 or row[j] > row[end]) { end = j }
+    }
+    if end < 0 { return None }
+    let score = row[end]
+    var positions = [end]
+    var i = m - 1
+    while i > 0 {
+      positions.insert(0, from[i][positions[0]])
+      i -= 1
+    }
+    Some(FuzzyMatch(score: score, positions: positions))
+  }
+}
+
+// How well `query` matches `text`; `None` when its characters are not there in that order. A
+// query with no capital ignores case.
+pub fn fuzzy_match(query: String, text: String) -> Option[FuzzyMatch] = fz_needle(query).best(text)
+
+// The candidates that match, the best first: by score, then the shorter, then the earlier.
+pub fn fuzzy_search(query: String, candidates: List[String], limit: Int = 50) -> List[FuzzyHit] {
+  let needle = fz_needle(query)
+  // (minus the score, the length, the number of the candidate) sorts best first.
+  var keys: List[(Int, Int, Int)] = []
+  var found: Map[Int, FuzzyMatch] = Map.from([])
+  for i in 0..<candidates.len() {
+    match needle.best(candidates[i]) {
+      Some(m) => {
+        keys.push((-m.score, candidates[i].len(), i))
+        found.insert(i, m)
+      }
+      None => ()
+    }
+  }
+  keys.sort()
+  var out: List[FuzzyHit] = []
+  for k in keys.take(limit) {
+    match found.get(k.2) {
+      Some(m) => out.push(
+        FuzzyHit(index: k.2, text: candidates[k.2], score: m.score, positions: m.positions),
+      )
+      None => ()
+    }
+  }
+  out
+}

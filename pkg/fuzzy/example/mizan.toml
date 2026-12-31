@@ -1,0 +1,9 @@
+[package]
+name = "fuzzy_example"
+version = "0.1.0"
+
+[dependencies]
+fuzzy = { path = ".." }
+
+[capabilities]
+uses = ["System", "Out", "Args"]

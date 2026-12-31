@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "fuzzy"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:01442e41484966a2849f789b35f385aadfe4ffce6a9eb474c13a8c34b4600fe3"
+dependencies = []

@@ -1,0 +1,31 @@
+// A command palette: the commands that match what was typed, the matched letters in brackets.
+//
+//   mizan run pkg/fuzzy/example -- opf
+module main
+
+import fuzzy.fuzzy.{fuzzy_search, FuzzyHit}
+
+fn highlight(hit: FuzzyHit) -> String {
+  var out = ""
+  let cs = hit.text.chars()
+  for i in 0..<cs.len() {
+    out += if hit.positions.contains(i) { "[${cs[i]}]" } else { cs[i] }
+  }
+  out
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  let typed = if args.is_empty() { "opf" } else { args[0] }
+  let commands = [
+    "Open File",
+    "Open Folder",
+    "Copy Path",
+    "Toggle Profile",
+    "Stop Server",
+    "Format Document",
+  ]
+  for hit in fuzzy_search(typed, candidates: commands, limit: 5) {
+    sys.out.print_line("${hit.score}\t${highlight(hit)}")
+  }
+}

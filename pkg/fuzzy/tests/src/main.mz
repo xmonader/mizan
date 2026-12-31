@@ -1,0 +1,163 @@
+// The tests of pkg/fuzzy: rankings, and the best score against trying every way.
+//
+//   mizan pkg lock pkg/fuzzy/tests && mizan run pkg/fuzzy/tests
+module main
+
+import check.{Checks}
+import fuzzy.fuzzy.{fuzzy_match, fuzzy_search, FuzzyMatch, FZ_MATCH, FZ_PATH, FZ_WORD, FZ_HUMP, FZ_RUN, FZ_GAP_FIRST, FZ_GAP_MORE, FZ_MAX_QUERY, FZ_MAX_TEXT}
+import std.rand.{Rng}
+
+fn marked(query: String, text: String) -> String {
+  match fuzzy_match(query, text: text) {
+    Some(m) => {
+      var out = ""
+      let cs = text.chars()
+      for i in 0..<cs.len() {
+        out += if m.positions.contains(i) { "[${cs[i]}]" } else { cs[i] }
+      }
+      out
+    }
+    None => "-"
+  }
+}
+
+fn score(query: String, text: String) -> Int = fuzzy_match(query, text: text).map(fn(m) => m.score).or(
+  -999,
+)
+
+fn ranked(query: String, candidates: List[String]) -> String = fuzzy_search(
+  query,
+  candidates: candidates,
+).map(
+  fn(h) => h.text,
+).join(
+  " ",
+)
+
+fn examples(inout t: Checks) {
+  t.eq(marked("fb", text: "foo_bar"), want: "[f]oo_[b]ar", what: "word starts")
+  t.eq(marked("bar", text: "b_a_r/bar"), want: "b_a_r/[b][a][r]", what: "a run over scattered")
+  t.eq(marked("fc", text: "src/FileCache.mz"), want: "src/[F]ile[C]ache.mz", what: "capitals")
+  t.eq(marked("FC", text: "filecache"), want: "-", what: "a capital asks for its case")
+  t.eq(marked("abc", text: "acb"), want: "-", what: "in order")
+  t.eq(marked("é水", text: "xÉ-水"), want: "x[É]-[水]", what: "any letters")
+  t.eq(marked("", text: "abc"), want: "abc", what: "an empty query")
+  t.eq(marked("a", text: ""), want: "-", what: "an empty text")
+  t.that(score("main", text: "main.mz") > score("main", text: "domain.mz"), what: "a start")
+  t.that(score("ab", text: "ab") > score("ab", text: "a-b"), what: "together")
+  t.eq(
+    ranked("mz", candidates: ["amazing", "lib/main.mz", "README.md", "m/z", "mz", "maze.c"]),
+    want: "mz m/z lib/main.mz maze.c amazing",
+    what: "a ranking",
+  )
+  t.eq(
+    ranked("a", candidates: ["a2", "a1", "a"]),
+    want: "a a2 a1",
+    what: "ties: shorter, then earlier",
+  )
+  t.eq(ranked("", candidates: ["bb", "a"]), want: "a bb", what: "everything")
+  t.eq(fuzzy_search("a", candidates: ["a", "ab", "abc"], limit: 2).len(), want: 2, what: "a limit")
+  let hits = fuzzy_search("b", candidates: ["xx", "ab"])
+  t.eq("${hits[0].index} ${hits[0].positions}", want: "1 [1]", what: "which one and where")
+  t.that(
+    fuzzy_match("a".repeat(FZ_MAX_QUERY + 1), text: "a".repeat(200)).is_none(),
+    what: "too long a query",
+  )
+  t.that(
+    fuzzy_match("z", text: "a".repeat(FZ_MAX_TEXT) + "z").is_none(),
+    what: "past the end looked at",
+  )
+  t.that(fuzzy_match("z", text: "a".repeat(FZ_MAX_TEXT - 1) + "z").is_some(), what: "the last one")
+}
+
+fn bonus(cs: List[String], i: Int) -> Int {
+  if i == 0 { return FZ_PATH }
+  let prev = cs[i - 1]
+  let c = cs[i]
+  if prev == "/" { return FZ_PATH }
+  if "_-. ".contains(prev) { return FZ_WORD }
+  let small = "abc".contains(prev)
+  if small and "ABC".contains(c) or (small or "ABC".contains(prev)) and "12".contains(c) {
+    return FZ_HUMP
+  }
+  0
+}
+
+// The points of one way of placing the query.
+fn points(cs: List[String], at: List[Int]) -> Int {
+  var total = FZ_MATCH + 2 * bonus(cs, i: at[0])
+  for k in 1..<at.len() {
+    let skipped = at[k] - at[k - 1] - 1
+    total += if skipped == 0 {
+      FZ_MATCH + bonus(cs, i: at[k]).max(FZ_RUN)
+    } else {
+      FZ_MATCH + bonus(cs, i: at[k]) - FZ_GAP_FIRST - FZ_GAP_MORE * (skipped - 1)
+    }
+  }
+  total
+}
+
+// Every way, one after another.
+fn every(query: List[String], cs: List[String], at: List[Int], best: Int) -> Int {
+  if at.len() == query.len() { return best.max(points(cs, at: at)) }
+  var best = best
+  let from = if at.is_empty() { 0 } else { at[at.len() - 1] + 1 }
+  for i in from..<cs.len() {
+    if cs[i].to_lower() == query[at.len()] {
+      var next = at
+      next.push(i)
+      best = every(query, cs: cs, at: next, best: best)
+    }
+  }
+  best
+}
+
+fn against_every_way(inout t: Checks) {
+  let rng = Rng.seeded(29)
+  let letters = ["a", "b", "c", "A", "B", "/", "_", "-", ".", " ", "1", "2"]
+  var same = 0
+  var matched = 0
+  let rounds = 1500
+  for _ in 0..<rounds {
+    var text = ""
+    for _ in 0..<rng.int_in(1, 12) {
+      text += letters[rng.int_in(0, letters.len() - 1)]
+    }
+    var query = ""
+    for _ in 0..<rng.int_in(1, 4) {
+      query += ["a", "b", "c", "1", "_"][rng.int_in(0, 4)]
+    }
+    let cs = text.chars()
+    let want = every(query.chars(), cs: cs, at: [], best: -999)
+    match fuzzy_match(query, text: text) {
+      Some(m) => {
+        matched += 1
+        // The score is the best there is, and the places are a way that earns it.
+        var right = m.score == want and points(cs, at: m.positions) == m.score
+        for k in 0..<m.positions.len() {
+          if cs[m.positions[k]].to_lower() != query.chars()[k] { right = false }
+          if k > 0 and m.positions[k] <= m.positions[k - 1] { right = false }
+        }
+        if right {
+          same += 1
+        } else {
+          t.that(false, what: "${query} in ${text}: ${m.score}, best ${want}")
+        }
+      }
+      None => if want == -999 {
+        same += 1
+      } else {
+        t.that(false, what: "${query} not found in ${text}")
+      }
+    }
+  }
+  t.eq(same, want: rounds, what: "as trying every way")
+  t.that(matched > 200 and matched < rounds - 200, what: "some of each: ${matched}")
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  examples(inout t)
+  against_every_way(inout t)
+  t.done("fuzzy")
+}

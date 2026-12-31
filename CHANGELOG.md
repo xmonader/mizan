@@ -30,6 +30,7 @@ the README.
 - `pkg/config`: settings from defaults, `.env` files and the environment.
 - `pkg/graph`: traversals, shortest paths, topological order and components.
 - `pkg/walk`: walks a directory tree as `.gitignore` files say, checked against git.
+- `pkg/fuzzy`: scored fuzzy search with the positions of the matches.
 - Server-sent events: `std.http` writes them (`start_events`, `send_events` with heartbeats) and
   reads them with reconnection (`HttpClient.event_source`); `pkg/web` has `App.with_events`.
 - `Bytes` has `append_slice`, `append_back` and `match_length`; reading `u32_le` and its like is one
