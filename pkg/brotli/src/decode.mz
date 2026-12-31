@@ -1,0 +1,703 @@
+// The decoder of RFC 7932.
+module decode
+
+import tables.{BLOCK_BASE, BLOCK_EXTRA, INSERT_BASE, INSERT_EXTRA, COPY_BASE, COPY_EXTRA, LENGTH_ORDER}
+
+pub record BrotliError {
+  pub message: String
+  pub offset: Int
+}
+
+// Bits are taken from the low end of `acc`, which holds `have` of them; `have` goes below zero
+// when something reaches past the end of the input.
+record Bits {
+  data: Bytes
+  pos: Int
+  acc: Int
+  have: Int
+}
+
+fn refill(inout br: Bits) {
+  if br.have >= 48 or br.have < 0 { return }
+  let n = br.data.len()
+  if br.pos + 8 <= n {
+    br.acc = br.acc.bit_or(br.data.i64_le(br.pos).or(0).shift_left(br.have))
+    br.pos += (63 - br.have) / 8
+    br.have = br.have.bit_or(56)
+    return
+  }
+  while br.have < 48 and br.pos < n {
+    br.acc = br.acc.bit_or(br.data[br.pos].shift_left(br.have))
+    br.have += 8
+    br.pos += 1
+  }
+}
+
+// The next `n` bits, 24 at most.
+fn take(inout br: Bits, n: Int) -> Int {
+  if br.have < n { refill(inout br) }
+  let v = br.acc.bit_and(1.shift_left(n) - 1)
+  br.acc = br.acc.shift_right(n)
+  br.have -= n
+  v
+}
+
+fn offset(br: Bits) -> Int = br.pos - br.have.max(0) / 8
+
+fn bad(br: Bits, message: String) -> BrotliError {
+  if br.have < 0 { return BrotliError(message: "unexpected end of input", offset: br.data.len()) }
+  BrotliError(message: message, offset: offset(br))
+}
+
+// Skip to the next byte; the bits passed over must be zero.
+fn align(inout br: Bits) -> Result[Unit, BrotliError] {
+  if take(inout br, n: br.have.max(0) % 8) != 0 {
+    return Err(bad(br, message: "padding bits are not zero"))
+  }
+  Ok(())
+}
+
+// A prefix code. `fast` answers for codes of up to 9 bits with `symbol * 32 + length + 1`; 0 says
+// that the code is longer.
+record Code {
+  fast: List[Int]
+  count: List[Int]
+  symbols: List[Int]
+}
+
+fn zeros(n: Int) -> List[Int] {
+  var out: List[Int] = []
+  for i in 0..<n {
+    out.push(0)
+  }
+  out
+}
+
+fn single(symbol: Int) -> Code {
+  var fast: List[Int] = []
+  for i in 0..<512 {
+    fast.push(symbol * 32 + 1)
+  }
+  Code(fast: fast, count: zeros(16), symbols: [symbol])
+}
+
+fn reverse(code: Int, len: Int) -> Int {
+  var x = code
+  var r = 0
+  for i in 0..<len {
+    r = r * 2 + x.bit_and(1)
+    x = x.shift_right(1)
+  }
+  r
+}
+
+// The canonical code of these lengths, which the caller has checked to be complete.
+fn code_of(lens: List[Int]) -> Code {
+  var count = zeros(16)
+  for l in lens {
+    count[l] += 1
+  }
+  count[0] = 0
+  var offs = zeros(16)
+  var next = zeros(16)
+  var total = 0
+  var code = 0
+  for len in 1..=15 {
+    offs[len] = total
+    total += count[len]
+    code = (code + count[len - 1]) * 2
+    next[len] = code
+  }
+  var symbols = zeros(total)
+  var fast = zeros(512)
+  for s in 0..<lens.len() {
+    let len = lens[s]
+    if len == 0 { continue }
+    symbols[offs[len]] = s
+    offs[len] += 1
+    if len <= 9 {
+      var j = reverse(next[len], len: len)
+      while j < 512 {
+        fast[j] = s * 32 + len + 1
+        j += 1.shift_left(len)
+      }
+    }
+    next[len] += 1
+  }
+  Code(fast: fast, count: count, symbols: symbols)
+}
+
+fn decode_long(h: Code, inout br: Bits) -> Int {
+  var code = 0
+  var first = 0
+  var index = 0
+  var rest = br.acc
+  for len in 1..=15 {
+    code += rest.bit_and(1)
+    rest = rest.shift_right(1)
+    let count = h.count[len]
+    if code - first < count {
+      br.acc = br.acc.shift_right(len)
+      br.have -= len
+      return h.symbols[index + code - first]
+    }
+    index += count
+    first = (first + count) * 2
+    code *= 2
+  }
+  // Only the zeros past the end of the input can get here: the codes are complete.
+  br.have = -1
+  0
+}
+
+fn symbol(h: Code, inout br: Bits) -> Int {
+  if br.have < 15 { refill(inout br) }
+  let e = h.fast[br.acc.bit_and(511)]
+  if e == 0 { return decode_long(h, br: inout br) }
+  let used = e.bit_and(31) - 1
+  br.acc = br.acc.shift_right(used)
+  br.have -= used
+  e.shift_right(5)
+}
+
+// A prefix code as the stream describes it (sections 3.4 and 3.5).
+fn read_code(inout br: Bits, alphabet: Int) -> Result[Code, BrotliError] {
+  let skip = take(inout br, n: 2)
+  if skip == 1 { return read_simple(inout br, alphabet: alphabet) }
+  // The code of the code lengths, each length sent with a fixed code.
+  let sizes = [2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4]
+  let values = [0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5]
+  let order = LENGTH_ORDER
+  var clens = zeros(18)
+  var space = 32
+  var used = 0
+  var i = skip
+  while i < 18 and space > 0 {
+    refill(inout br)
+    let k = br.acc.bit_and(15)
+    let skipped = take(inout br, n: sizes[k])
+    let v = values[k]
+    clens[order[i]] = v
+    if v != 0 {
+      space -= 32.shift_right(v)
+      used += 1
+    }
+    i += 1
+  }
+  if br.have < 0 or used != 1 and space != 0 {
+    return Err(bad(br, message: "invalid code of code lengths"))
+  }
+  var lengths_code = code_of(clens)
+  if used == 1 {
+    for s in 0..<18 {
+      if clens[s] != 0 { lengths_code = single(s) }
+    }
+  }
+  var lens = zeros(alphabet)
+  var at = 0
+  var previous = 8
+  var repeat = 0
+  var repeated = 0
+  var left = 32768
+  while at < alphabet and left > 0 {
+    let s = symbol(lengths_code, br: inout br)
+    if br.have < 0 { return Err(bad(br, message: "")) }
+    if s < 16 {
+      lens[at] = s
+      at += 1
+      repeat = 0
+      if s != 0 {
+        previous = s
+        left -= 32768.shift_right(s)
+      }
+      continue
+    }
+    let extra = if s == 16 { 2 } else { 3 }
+    let len = if s == 16 { previous } else { 0 }
+    if repeated != len {
+      repeat = 0
+      repeated = len
+    }
+    let before = repeat
+    if repeat > 0 { repeat = (repeat - 2).shift_left(extra) }
+    repeat += take(inout br, n: extra) + 3
+    let more = repeat - before
+    if at + more > alphabet { return Err(bad(br, message: "code lengths run past the alphabet")) }
+    for j in 0..<more {
+      lens[at] = len
+      at += 1
+    }
+    if len != 0 { left -= more.shift_left(15 - len) }
+  }
+  if br.have < 0 or left != 0 {
+    return Err(bad(br, message: "incomplete or over-full prefix code"))
+  }
+  Ok(code_of(lens))
+}
+
+fn read_simple(inout br: Bits, alphabet: Int) -> Result[Code, BrotliError] {
+  var width = 0
+  while (alphabet - 1).shift_right(width) > 0 {
+    width += 1
+  }
+  let count = take(inout br, n: 2) + 1
+  var symbols: List[Int] = []
+  for i in 0..<count {
+    let s = take(inout br, n: width)
+    if s >= alphabet or symbols.contains(s) {
+      return Err(bad(br, message: "invalid symbol in a simple prefix code"))
+    }
+    symbols.push(s)
+  }
+  let skewed = count == 4 and take(inout br, n: 1) == 1
+  if br.have < 0 { return Err(bad(br, message: "")) }
+  if count == 1 { return Ok(single(symbols[0])) }
+  let lengths = if count == 2 {
+    [1, 1]
+  } else if count == 3 {
+    [1, 2, 2]
+  } else if skewed {
+    [1, 2, 3, 3]
+  } else {
+    [2, 2, 2, 2]
+  }
+  var lens = zeros(alphabet)
+  for i in 0..<count {
+    lens[symbols[i]] = lengths[i]
+  }
+  Ok(code_of(lens))
+}
+
+// A number from 0 to 255, short when small: the count of block types or trees, less one.
+fn small_number(inout br: Bits) -> Int {
+  if take(inout br, n: 1) == 0 { return 0 }
+  let width = take(inout br, n: 3)
+  1.shift_left(width) + take(inout br, n: width)
+}
+
+fn block_count(h: Code, inout br: Bits) -> Int {
+  let s = symbol(h, br: inout br)
+  let base = BLOCK_BASE
+  let extra = BLOCK_EXTRA
+  base[s] + take(inout br, n: extra[s])
+}
+
+// The block types of one of the three categories: literals, commands or distances.
+record Blocks {
+  types: Int
+  current: Int
+  previous: Int
+  left: Int
+  type_code: Code
+  count_code: Code
+}
+
+fn read_blocks(inout br: Bits) -> Result[Blocks, BrotliError] {
+  let types = small_number(inout br) + 1
+  if types == 1 {
+    let none = single(0)
+    // One type: the block never ends before the meta-block does.
+    return Ok(
+      Blocks(types: 1, current: 0, previous: 1, left: 16777216, type_code: none, count_code: none),
+    )
+  }
+  let type_code = read_code(inout br, alphabet: types + 2)?
+  let count_code = read_code(inout br, alphabet: 26)?
+  let left = block_count(count_code, br: inout br)
+  Ok(
+    Blocks(
+      types: types,
+      current: 0,
+      previous: 1,
+      left: left,
+      type_code: type_code,
+      count_code: count_code,
+    ),
+  )
+}
+
+fn switch_block(inout b: Blocks, inout br: Bits) {
+  if b.types == 1 {
+    b.left = 16777216
+    return
+  }
+  let s = symbol(b.type_code, br: inout br)
+  var next = if s == 0 { b.previous } else if s == 1 { b.current + 1 } else { s - 2 }
+  if next >= b.types { next -= b.types }
+  b.previous = b.current
+  b.current = next
+  b.left = block_count(b.count_code, br: inout br)
+}
+
+// Which tree serves each context of each block type (section 7.3).
+fn read_context_map(inout br: Bits, size: Int, trees: Int) -> Result[List[Int], BrotliError] {
+  if trees == 1 { return Ok(zeros(size)) }
+  let runs = if take(inout br, n: 1) == 1 { take(inout br, n: 4) + 1 } else { 0 }
+  let code = read_code(inout br, alphabet: trees + runs)?
+  var map: List[Int] = []
+  while map.len() < size {
+    let s = symbol(code, br: inout br)
+    if br.have < 0 { return Err(bad(br, message: "")) }
+    if s == 0 {
+      map.push(0)
+    } else if s <= runs {
+      let n = 1.shift_left(s) + take(inout br, n: s)
+      if n > size - map.len() {
+        return Err(bad(br, message: "a run passes the end of a context map"))
+      }
+      for i in 0..<n {
+        map.push(0)
+      }
+    } else {
+      map.push(s - runs)
+    }
+  }
+  // Undo the move-to-front transform.
+  if take(inout br, n: 1) == 1 {
+    var order: List[Int] = []
+    for i in 0..<256 {
+      order.push(i)
+    }
+    for i in 0..<size {
+      var j = map[i]
+      let v = order[j]
+      map[i] = v
+      while j > 0 {
+        order[j] = order[j - 1]
+        j -= 1
+      }
+      order[0] = v
+    }
+  }
+  for tree in map {
+    if tree >= trees {
+      return Err(bad(br, message: "a context map names a tree that does not exist"))
+    }
+  }
+  Ok(map)
+}
+
+fn read_codes(inout br: Bits, count: Int, alphabet: Int) -> Result[List[Code], BrotliError] {
+  var out: List[Code] = []
+  for i in 0..<count {
+    out.push(read_code(inout br, alphabet: alphabet)?)
+  }
+  Ok(out)
+}
+
+fn words() -> Bytes = embed_bytes!("src/dictionary.bin")
+
+fn transforms() -> Bytes = embed_bytes!("src/transforms.bin")
+
+fn contexts() -> Bytes = embed_bytes!("src/contexts.bin")
+
+// The bits of the word's number for each length, and where the words of that length begin.
+const WORD_BITS: List[Int] = [
+  0,
+  0,
+  0,
+  0,
+  10,
+  10,
+  11,
+  11,
+  10,
+  10,
+  10,
+  10,
+  10,
+  9,
+  9,
+  8,
+  7,
+  7,
+  8,
+  7,
+  7,
+  6,
+  6,
+  5,
+  5,
+]
+
+const WORD_AT: List[Int] = [
+  0,
+  0,
+  0,
+  0,
+  0,
+  4096,
+  9216,
+  21504,
+  35840,
+  44032,
+  53248,
+  63488,
+  74752,
+  87040,
+  93696,
+  100864,
+  104704,
+  106752,
+  108928,
+  113536,
+  115968,
+  118528,
+  119872,
+  121280,
+  122016,
+]
+
+// Where in `transforms()` each of the 121 transforms begins: a prefix, a kind and a suffix, each
+// text with its length before it.
+fn transform_starts(table: Bytes) -> List[Int] {
+  var out: List[Int] = []
+  var at = 0
+  while at < table.len() {
+    out.push(at)
+    at += table[at] + 2
+    at += table[at] + 1
+  }
+  out
+}
+
+// Append the letter or letters at `at` as capitals, by the rule of section 8; the bytes used.
+fn capitalize(inout word: Bytes, at: Int) -> Int {
+  let c = word[at]
+  if c < 192 {
+    if c >= 97 and c <= 122 { word[at] = c - 32 }
+    return 1
+  }
+  if c < 224 {
+    if at + 1 < word.len() { word[at + 1] = word[at + 1].bit_xor(32) }
+    return 2
+  }
+  if at + 2 < word.len() { word[at + 2] = word[at + 2].bit_xor(5) }
+  3
+}
+
+// The dictionary word of this length that `id` names, changed by its transform.
+fn dictionary_word(length: Int, id: Int, table: Bytes, starts: List[Int]) -> Option[Bytes] {
+  if length < 4 or length > 24 { return None }
+  let widths = WORD_BITS
+  let places = WORD_AT
+  let transform = id.shift_right(widths[length])
+  if transform >= 121 { return None }
+  let start = places[length] + id.bit_and(1.shift_left(widths[length]) - 1) * length
+  let at = starts[transform]
+  let prefix = table[at]
+  let kind = table[at + 1 + prefix]
+  let suffix = at + 2 + prefix
+  let first = if kind >= 12 { (kind - 11).min(length) } else { 0 }
+  let last = if kind <= 9 { (length - kind).max(0) } else { length }
+  var word = words().slice(start + first, start + last.max(first))
+  if kind == 10 and not word.is_empty() { let used = capitalize(inout word, at: 0) }
+  if kind == 11 {
+    var i = 0
+    while i < word.len() {
+      i += capitalize(inout word, at: i)
+    }
+  }
+  var out = table.slice(at + 1, at + 1 + prefix)
+  out.append(word)
+  out.append_slice(table, suffix + 1, suffix + 1 + table[suffix])
+  Some(out)
+}
+
+// The window size, `WBITS` of section 9.1.
+fn window_bits(inout br: Bits) -> Result[Int, BrotliError] {
+  if take(inout br, n: 1) == 0 { return Ok(16) }
+  let n = take(inout br, n: 3)
+  if n != 0 { return Ok(17 + n) }
+  let m = take(inout br, n: 3)
+  if m == 1 { return Err(bad(br, message: "large window streams are not supported")) }
+  Ok(if m == 0 { 17 } else { 8 + m })
+}
+
+pub fn decompress_brotli(data: Bytes, max_size: Int) -> Result[Bytes, BrotliError]
+  requires max_size >= 0
+{
+  var br = Bits(data: data, pos: 0, acc: 0, have: 0)
+  let max_back = 1.shift_left(window_bits(inout br)?) - 16
+  let lookup = contexts()
+  let table = transforms()
+  let starts = transform_starts(table)
+  var out = Bytes.empty()
+  // The last four distances, the latest at `ring[last]`.
+  var ring = [16, 15, 11, 4]
+  var last = 3
+  while true {
+    if br.have < 0 { return Err(bad(br, message: "")) }
+    let is_last = take(inout br, n: 1) == 1
+    if is_last and take(inout br, n: 1) == 1 { break }
+    let nibbles = take(inout br, n: 2)
+    if nibbles == 3 {
+      // No data here: bytes to pass over.
+      if take(inout br, n: 1) != 0 { return Err(bad(br, message: "a reserved bit is set")) }
+      let count = take(inout br, n: 2)
+      var length = 0
+      for i in 0..<count {
+        let byte = take(inout br, n: 8)
+        if i == count - 1 and count > 1 and byte == 0 {
+          return Err(bad(br, message: "a length has a zero last byte"))
+        }
+        length += byte.shift_left(8 * i)
+      }
+      if count > 0 { length += 1 }
+      align(inout br)?
+      for i in 0..<length {
+        let skipped = take(inout br, n: 8)
+        if br.have < 0 { return Err(bad(br, message: "")) }
+      }
+      if is_last { break }
+      continue
+    }
+    var length = 0
+    for i in 0..<nibbles + 4 {
+      let nibble = take(inout br, n: 4)
+      if i == nibbles + 3 and nibbles > 0 and nibble == 0 {
+        return Err(bad(br, message: "a length has a zero last nibble"))
+      }
+      length += nibble.shift_left(4 * i)
+    }
+    length += 1
+    if br.have < 0 { return Err(bad(br, message: "")) }
+    if length > max_size - out.len() {
+      return Err(bad(br, message: "decompressed data is larger than max_size"))
+    }
+    if not is_last and take(inout br, n: 1) == 1 {
+      align(inout br)?
+      let at = offset(br)
+      if data.len() - at < length {
+        return Err(BrotliError(message: "unexpected end of input", offset: data.len()))
+      }
+      out.append_slice(data, at, at + length)
+      br = Bits(data: data, pos: at + length, acc: 0, have: 0)
+      continue
+    }
+    var literals = read_blocks(inout br)?
+    var commands = read_blocks(inout br)?
+    var distances = read_blocks(inout br)?
+    let postfix = take(inout br, n: 2)
+    let direct = take(inout br, n: 4).shift_left(postfix)
+    var modes: List[Int] = []
+    for i in 0..<literals.types {
+      modes.push(take(inout br, n: 2))
+    }
+    let literal_trees = small_number(inout br) + 1
+    let literal_map = read_context_map(inout br, size: 64 * literals.types, trees: literal_trees)?
+    let distance_trees = small_number(inout br) + 1
+    let distance_map = read_context_map(inout br, size: 4 * distances.types, trees: distance_trees)?
+    let literal_codes = read_codes(inout br, count: literal_trees, alphabet: 256)?
+    let command_codes = read_codes(inout br, count: commands.types, alphabet: 704)?
+    let distance_codes = read_codes(
+      inout br,
+      count: distance_trees,
+      alphabet: 16 + direct + 48.shift_left(postfix),
+    )?
+    let end = out.len() + length
+    let insert_base = INSERT_BASE
+    let insert_extra = INSERT_EXTRA
+    let copy_base = COPY_BASE
+    let copy_extra = COPY_EXTRA
+    var mode = modes[0]
+    var size = out.len()
+    var p1 = if size > 0 { out[size - 1] } else { 0 }
+    var p2 = if size > 1 { out[size - 2] } else { 0 }
+    while size < end {
+      if br.have < 0 { return Err(bad(br, message: "")) }
+      if commands.left == 0 { switch_block(inout commands, br: inout br) }
+      commands.left -= 1
+      let c = symbol(command_codes[commands.current], br: inout br)
+      // The cell of the table of section 5 gives the high bits of both codes.
+      let cell = c.shift_right(6)
+      let ic = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16]
+      let cc = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16]
+      let insert_code = ic[cell] + c.shift_right(3).bit_and(7)
+      let copy_code = cc[cell] + c.bit_and(7)
+      var insert = insert_base[insert_code] + take(inout br, n: insert_extra[insert_code])
+      let copy = copy_base[copy_code] + take(inout br, n: copy_extra[copy_code])
+      if insert > end - size {
+        return Err(bad(br, message: "literals pass the end of their block"))
+      }
+      while insert > 0 {
+        if br.have < 0 { return Err(bad(br, message: "")) }
+        if literals.left == 0 {
+          switch_block(inout literals, br: inout br)
+          mode = modes[literals.current]
+        }
+        literals.left -= 1
+        let context = lookup[mode * 512 + p1].bit_or(lookup[mode * 512 + 256 + p2])
+        let byte = symbol(literal_codes[literal_map[literals.current * 64 + context]], br: inout br)
+        out.push(byte)
+        p2 = p1
+        p1 = byte
+        size += 1
+        insert -= 1
+      }
+      if size >= end { break }
+      // The distance: 0 repeats the last one without being sent.
+      var code = 0
+      if c >= 128 {
+        if distances.left == 0 { switch_block(inout distances, br: inout br) }
+        distances.left -= 1
+        let tree = distance_map[distances.current * 4 + (copy - 2).min(3)]
+        code = symbol(distance_codes[tree], br: inout br)
+      }
+      var distance = 0
+      if code < 16 {
+        let back = [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+        let delta = [0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3]
+        distance = ring[(last + 4 - back[code]) % 4] + delta[code]
+        if distance <= 0 { return Err(bad(br, message: "invalid distance")) }
+      } else if code < 16 + direct {
+        distance = code - 15
+      } else {
+        let rest = code - direct - 16
+        let width = 1 + rest.shift_right(postfix + 1)
+        let high = rest.shift_right(postfix)
+        let low = rest.bit_and(1.shift_left(postfix) - 1)
+        let base = (2 + high.bit_and(1)).shift_left(width) - 4
+        let more = if width <= 24 {
+          take(inout br, n: width)
+        } else {
+          take(inout br, n: 24) + take(inout br, n: width - 24).shift_left(24)
+        }
+        distance = (base + more).shift_left(postfix) + low + direct + 1
+      }
+      if br.have < 0 { return Err(bad(br, message: "")) }
+      let reach = size.min(max_back)
+      if distance > reach {
+        let word = match dictionary_word(
+          copy,
+          id: distance - reach - 1,
+          table: table,
+          starts: starts,
+        ) {
+          Some(w) => w
+          None => return Err(bad(br, message: "a distance reaches before the start of the data"))
+        }
+        if word.len() > end - size {
+          return Err(bad(br, message: "a word passes the end of its block"))
+        }
+        out.append(word)
+        size += word.len()
+      } else {
+        if copy > end - size { return Err(bad(br, message: "a copy passes the end of its block")) }
+        if code != 0 {
+          last = (last + 1) % 4
+          ring[last] = distance
+        }
+        out.append_back(distance, copy)
+        size += copy
+      }
+      p1 = if size > 0 { out[size - 1] } else { 0 }
+      p2 = if size > 1 { out[size - 2] } else { 0 }
+    }
+    if is_last { break }
+  }
+  if br.have < 0 { return Err(bad(br, message: "")) }
+  align(inout br)?
+  if offset(br) != data.len() { return Err(bad(br, message: "data after the end of the stream")) }
+  Ok(out)
+}

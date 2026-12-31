@@ -586,6 +586,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | Package | What it is |
 | --- | --- |
 | [bench](pkg/bench) | Micro-benchmarks: warm-up, a batch size found automatically, median and spread, outliers, throughput, a table or JSON, and comparison with a saved run |
+| [brotli](pkg/brotli) | Brotli (RFC 7932): decompression with a limit, and compression about as small as `brotli -q 5` on text |
 | [cache](pkg/cache) | A bounded cache with W-TinyLFU eviction, time to live and idle, and a form shared by tasks that loads a missing key once |
 | [html](pkg/html) | HTML as browsers read it, CSS selectors and a sanitiser for HTML from strangers |
 | [jsonrpc](pkg/jsonrpc) | JSON-RPC 2.0 server and client over standard input, TCP, a child program or HTTP, with line and `Content-Length` framing |

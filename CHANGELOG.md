@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `pkg/brotli`: Brotli decompression with a limit, and compression.
 - `mizan build` leaves no temporary files behind when it is interrupted.
 - `pkg/proto`: Protocol Buffers: the wire format, a parser of `.proto` files, a generator of Mizan
   records and codecs, the JSON mapping and the well-known types.

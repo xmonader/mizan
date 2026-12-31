@@ -1,0 +1,26 @@
+// Brotli (RFC 7932), the compression of `content-encoding: br` and of web fonts.
+module codec
+
+import std.compress.{CompressLevel, CompressDefault}
+import decode.{BrotliError, decompress_brotli}
+import encode.{compress_brotli}
+
+pub record Brotli {}
+
+impl Brotli {
+  // `data` as a Brotli stream, at the default level.
+  pub fn compress(data: Bytes) -> Bytes = compress_brotli(data, level: CompressDefault)
+
+  // `data` as a Brotli stream at this level.
+  pub fn compress_with(data: Bytes, level: CompressLevel) -> Bytes = compress_brotli(
+    data,
+    level: level,
+  )
+
+  // The data of a stream. An `Err` when it is damaged or would be longer than `max_size`.
+  pub fn decompress(data: Bytes, max_size: Int) -> Result[Bytes, BrotliError]
+    requires max_size >= 0
+  {
+    decompress_brotli(data, max_size: max_size)
+  }
+}

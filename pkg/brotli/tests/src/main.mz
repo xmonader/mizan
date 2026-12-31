@@ -1,0 +1,115 @@
+// The tests of pkg/brotli: `mizan pkg lock pkg/brotli/tests && mizan run pkg/brotli/tests`.
+// The `.br` files in `data/` were made by the `brotli` tool, version 1.1.0.
+module main
+
+import check.{Checks}
+import brotli.codec.{Brotli}
+import std.compress.{CompressFast, CompressDefault}
+import std.rand.{Rng}
+
+fn prose() -> Bytes = embed_bytes!("data/prose.txt")
+
+fn mixed() -> Bytes = embed_bytes!("data/mixed.bin")
+
+fn read(inout t: Checks, stream: Bytes, want: Bytes, what: String) {
+  match Brotli.decompress(stream, max_size: want.len()) {
+    Ok(out) => t.that(out == want, what: "${what}: other data")
+    Err(e) => t.that(false, what: "${what}: ${e.message} at ${e.offset}")
+  }
+}
+
+fn refused(stream: Bytes, max_size: Int) -> String {
+  match Brotli.decompress(stream, max_size: max_size) {
+    Ok(out) => "${out.len()} bytes"
+    Err(e) => e.message
+  }
+}
+
+fn the_tool(inout t: Checks) {
+  read(inout t, stream: embed_bytes!("data/prose_q11.br"), want: prose(), what: "prose at 11")
+  read(inout t, stream: embed_bytes!("data/prose_q1.br"), want: prose(), what: "prose at 1")
+  read(inout t, stream: embed_bytes!("data/mixed_q11.br"), want: mixed(), what: "mixed at 11")
+  read(inout t, stream: embed_bytes!("data/mixed_q5.br"), want: mixed(), what: "mixed at 5")
+}
+
+// What the compressor writes comes back, for data of different kinds and lengths.
+fn round_trips(inout t: Checks) {
+  var rng = Rng.seeded(7)
+  var noise = Bytes.empty()
+  for i in 0..<3000 {
+    noise.push(rng.int_in(0, hi: 255))
+  }
+  var long = Bytes.empty()
+  for i in 0..<40 {
+    long.append(prose().slice(0, rng.int_in(1, hi: 4000)))
+    long.append_back(rng.int_in(1, hi: 100), rng.int_in(1, hi: 300))
+  }
+  let all = [
+    Bytes.empty(),
+    Bytes.from_text("a"),
+    Bytes.from_text("abab"),
+    Bytes.zeros(100000),
+    noise,
+    prose(),
+    mixed(),
+    long,
+    noise.concat(noise),
+  ]
+  for data in all {
+    read(inout t, stream: Brotli.compress(data), want: data, what: "${data.len()} bytes")
+    read(
+      inout t,
+      stream: Brotli.compress_with(data, level: CompressFast),
+      want: data,
+      what: "${data.len()} bytes, fast",
+    )
+  }
+  t.that(Brotli.compress(prose()).len() * 3 < prose().len(), what: "prose compresses to a third")
+  t.that(Brotli.compress(noise).len() <= noise.len() + 8, what: "noise grows by a few bytes")
+}
+
+fn refusals(inout t: Checks) {
+  let good = embed_bytes!("data/mixed_q11.br")
+  t.eq(
+    refused(good, max_size: 100),
+    want: "decompressed data is larger than max_size",
+    what: "limit",
+  )
+  t.eq(refused(Bytes.empty(), max_size: 100), want: "unexpected end of input", what: "nothing")
+  t.eq(
+    refused(good.concat(Bytes.zeros(1)), max_size: 1000000),
+    want: "data after the end of the stream",
+    what: "trailing",
+  )
+  t.eq(
+    refused(good.slice(0, good.len() / 2), max_size: 1000000),
+    want: "unexpected end of input",
+    what: "cut",
+  )
+  // Damaged streams are refused or give other bytes; they never panic.
+  var rng = Rng.seeded(11)
+  var errors = 0
+  for i in 0..<300 {
+    var bad = good
+    if i % 3 == 0 { bad = good.slice(0, rng.int_in(0, hi: good.len() - 1)) }
+    for k in 0..<rng.int_in(1, hi: 4) {
+      if not bad.is_empty() {
+        let at = rng.int_in(0, hi: if i % 2 == 0 { bad.len() - 1 } else { (bad.len() - 1).min(60) })
+        bad[at] = rng.int_in(0, hi: 255)
+      }
+    }
+    match Brotli.decompress(bad, max_size: 100000) {
+      Ok(out) => t.that(out.len() <= 100000, what: "over the limit")
+      Err(e) => { errors += 1 }
+    }
+  }
+  t.that(errors > 100, what: "most damaged streams are refused")
+}
+
+fn main(sys: System) {
+  var t = Checks.new(sys.out)
+  the_tool(inout t)
+  round_trips(inout t)
+  refusals(inout t)
+  t.done("brotli")
+}

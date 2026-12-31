@@ -1,0 +1,612 @@
+// A compressor for RFC 7932: matches found with hash chains, taken one byte late when that gives
+// a longer one, and a prefix code of its own for each meta-block. The dictionary is not used.
+module encode
+
+import std.compress.{CompressLevel, CompressFast, CompressDefault}
+import tables.{INSERT_BASE, INSERT_EXTRA, COPY_BASE, COPY_EXTRA, LENGTH_ORDER}
+
+// How much input a meta-block covers, about.
+const BLOCK: Int = 131072
+
+record Sink {
+  out: Bytes
+  acc: Int
+  have: Int
+}
+
+fn put(inout w: Sink, n: Int, value: Int) {
+  w.acc = w.acc.bit_or(value.shift_left(w.have))
+  w.have += n
+  if w.have >= 32 {
+    w.out.push_u32_le(w.acc.bit_and(4294967295))
+    w.acc = w.acc.shift_right(32)
+    w.have -= 32
+  }
+}
+
+// Fill with zeros to the next byte and write what is held.
+fn flush(inout w: Sink) {
+  while w.have > 0 {
+    w.out.push(w.acc.bit_and(255))
+    w.acc = w.acc.shift_right(8)
+    w.have -= 8
+  }
+  w.have = 0
+  w.acc = 0
+}
+
+fn zeros(n: Int) -> List[Int] {
+  var out: List[Int] = []
+  for i in 0..<n {
+    out.push(0)
+  }
+  out
+}
+
+// The lengths of a Huffman code for these counts, none longer than `limit`. Symbols that do not
+// occur get 0, and so does the only one that does.
+fn lengths_for(counts: List[Int], limit: Int) -> List[Int] {
+  var weights = counts
+  while true {
+    var leaves: List[Int] = []
+    for s in 0..<weights.len() {
+      if weights[s] > 0 { leaves.push(weights[s] * 1024 + s) }
+    }
+    var lens = zeros(weights.len())
+    let n = leaves.len()
+    if n < 2 { return lens }
+    leaves.sort()
+    // Nodes 0..<n are the leaves in order, the others are made in order of weight.
+    var weight: List[Int] = []
+    for leaf in leaves {
+      weight.push(leaf / 1024)
+    }
+    var parent = zeros(2 * n - 1)
+    var leaf = 0
+    var node = n
+    for made in n..<2 * n - 1 {
+      var sum = 0
+      for k in 0..<2 {
+        var pick = 0
+        if leaf < n and (node >= made or weight[leaf] <= weight[node]) {
+          pick = leaf
+          leaf += 1
+        } else {
+          pick = node
+          node += 1
+        }
+        sum += weight[pick]
+        parent[pick] = made
+      }
+      weight.push(sum)
+    }
+    var depth = zeros(2 * n - 1)
+    var i = 2 * n - 3
+    var deepest = 0
+    while i >= 0 {
+      depth[i] = depth[parent[i]] + 1
+      if i < n {
+        lens[leaves[i] % 1024] = depth[i]
+        deepest = deepest.max(depth[i])
+      }
+      i -= 1
+    }
+    if deepest <= limit { return lens }
+    // Too deep: make the counts more alike and build again.
+    for s in 0..<weights.len() {
+      if weights[s] > 0 { weights[s] = weights[s] / 2 + 1 }
+    }
+  }
+  []
+}
+
+// The codes of these lengths, each with its bits in the order they are written.
+fn codes_for(lens: List[Int]) -> List[Int] {
+  var count = zeros(16)
+  for l in lens {
+    count[l] += 1
+  }
+  count[0] = 0
+  var next = zeros(16)
+  var code = 0
+  for len in 1..=15 {
+    code = (code + count[len - 1]) * 2
+    next[len] = code
+  }
+  var out = zeros(lens.len())
+  for s in 0..<lens.len() {
+    let len = lens[s]
+    if len == 0 { continue }
+    var x = next[len]
+    var r = 0
+    for i in 0..<len {
+      r = r * 2 + x.bit_and(1)
+      x = x.shift_right(1)
+    }
+    out[s] = r
+    next[len] += 1
+  }
+  out
+}
+
+record Prefix {
+  lens: List[Int]
+  codes: List[Int]
+}
+
+fn emit(inout w: Sink, p: Prefix, symbol: Int) {
+  put(inout w, n: p.lens[symbol], value: p.codes[symbol])
+}
+
+// Choose the code for these counts and describe it.
+fn write_code(inout w: Sink, counts: List[Int]) -> Prefix {
+  var used: List[Int] = []
+  for s in 0..<counts.len() {
+    if counts[s] > 0 { used.push(s) }
+  }
+  var lens = lengths_for(counts, limit: 15)
+  if used.len() <= 4 {
+    write_simple(inout w, used: used, lens: lens, alphabet: counts.len())
+  } else {
+    write_lengths(inout w, lens: lens)
+  }
+  Prefix(lens: lens, codes: codes_for(lens))
+}
+
+fn write_simple(inout w: Sink, used: List[Int], lens: List[Int], alphabet: Int) {
+  var width = 0
+  while (alphabet - 1).shift_right(width) > 0 {
+    width += 1
+  }
+  // The symbols in the order of their lengths, as the description has them.
+  var order: List[Int] = []
+  for len in 0..=3 {
+    for s in used {
+      if lens[s] == len { order.push(s) }
+    }
+  }
+  if order.is_empty() { order.push(0) }
+  put(inout w, n: 2, value: 1)
+  put(inout w, n: 2, value: order.len() - 1)
+  for s in order {
+    put(inout w, n: width, value: s)
+  }
+  if order.len() == 4 { put(inout w, n: 1, value: if lens[order[0]] == 1 { 1 } else { 0 }) }
+}
+
+// Append the symbols that say `count` times `length`: the length itself, or repeats (16 and 17),
+// each with the value of its extra bits, kept as `symbol + 32 * extra`.
+fn run_of(inout tokens: List[Int], length: Int, count: Int, previous: Int) {
+  var left = count
+  if length != 0 and length != previous {
+    tokens.push(length)
+    left -= 1
+  }
+  let bits = if length == 0 { 3 } else { 2 }
+  // One repeat code cannot say this count.
+  if left == (if length == 0 { 11 } else { 7 }) {
+    tokens.push(length)
+    left -= 1
+  }
+  if left < 3 {
+    for i in 0..<left {
+      tokens.push(length)
+    }
+    return
+  }
+  var repeats: List[Int] = []
+  left -= 3
+  while true {
+    repeats.push((if length == 0 { 17 } else { 16 }) + 32 * left.bit_and(1.shift_left(bits) - 1))
+    left = left.shift_right(bits)
+    if left == 0 { break }
+    left -= 1
+  }
+  var i = repeats.len() - 1
+  while i >= 0 {
+    tokens.push(repeats[i])
+    i -= 1
+  }
+}
+
+fn write_lengths(inout w: Sink, lens: List[Int]) {
+  var end = lens.len()
+  while lens[end - 1] == 0 {
+    end -= 1
+  }
+  var tokens: List[Int] = []
+  var previous = 8
+  var i = 0
+  while i < end {
+    let len = lens[i]
+    var j = i + 1
+    while j < end and lens[j] == len {
+      j += 1
+    }
+    run_of(inout tokens, length: len, count: j - i, previous: previous)
+    if len != 0 { previous = len }
+    i = j
+  }
+  var counts = zeros(18)
+  for t in tokens {
+    counts[t % 32] += 1
+  }
+  var clens = lengths_for(counts, limit: 5)
+  var used = 0
+  for s in 0..<18 {
+    if counts[s] > 0 { used += 1 }
+  }
+  if used == 1 {
+    for s in 0..<18 {
+      if counts[s] > 0 { clens[s] = 3 }
+    }
+  }
+  let order = LENGTH_ORDER
+  let skip = if clens[1] != 0 or clens[2] != 0 { 0 } else if clens[3] != 0 { 2 } else { 3 }
+  put(inout w, n: 2, value: skip)
+  // The fixed code of these lengths 0 to 5.
+  let fixed_bits = [0, 7, 3, 2, 1, 15]
+  let fixed_size = [2, 4, 3, 2, 2, 4]
+  var space = 32
+  var k = skip
+  while k < 18 and space > 0 {
+    let v = clens[order[k]]
+    put(inout w, n: fixed_size[v], value: fixed_bits[v])
+    if v != 0 and used > 1 { space -= 32.shift_right(v) }
+    k += 1
+  }
+  let code = Prefix(
+    lens: if used == 1 { zeros(18) } else { clens },
+    codes: codes_for(if used == 1 { zeros(18) } else { clens }),
+  )
+  for t in tokens {
+    let s = t % 32
+    emit(inout w, p: code, symbol: s)
+    if s == 16 { put(inout w, n: 2, value: t / 32) }
+    if s == 17 { put(inout w, n: 3, value: t / 32) }
+  }
+}
+
+// Literals, then `copy` bytes from `distance` back. The last command of the data may have no
+// copy: `copy` is 0 then.
+record Command {
+  start: Int
+  insert: Int
+  copy: Int
+  distance: Int
+}
+
+record Matcher {
+  head: List[Int]
+  chain: Bytes
+  mask: Int
+  depth: Int
+  lazy: Bool
+  reach: Int
+}
+
+fn hash(data: Bytes, at: Int) -> Int = data.u32_le(at).or(0).wrapping_mul(506832829).shift_right(16).bit_and(
+  65535,
+)
+
+fn insert_at(inout m: Matcher, data: Bytes, at: Int) {
+  if at + 4 > data.len() { return }
+  let h = hash(data, at: at)
+  m.chain.set_u32_le(4 * at.bit_and(m.mask), m.head[h] + 1)
+  m.head[h] = at
+}
+
+// What a match is worth: its length, less something for how far away it is.
+fn worth(length: Int, distance: Int) -> Int {
+  var d = distance
+  var bits = 0
+  while d > 0 {
+    d = d.shift_right(2)
+    bits += 1
+  }
+  length * 4 - bits
+}
+
+// The best match at `at` as `(length, distance)`, or a length of 0. `last` is the distance that
+// costs least to say again.
+fn find(m: Matcher, data: Bytes, at: Int, last: Int) -> (Int, Int) {
+  let n = data.len()
+  var length = 0
+  var distance = 0
+  var best = 0
+  if last <= at and at < n {
+    let l = data.match_length(at - last, at, n - at)
+    if l >= 3 {
+      length = l
+      distance = last
+      best = l * 4 + 2
+    }
+  }
+  if at + 4 > n { return (length, distance) }
+  var from = m.head[hash(data, at: at)]
+  var tries = m.depth
+  while from >= 0 and at - from <= m.reach and tries > 0 {
+    // The byte that would make this match longer than the best is compared first.
+    if at + length >= n or data[from + length] == data[at + length] {
+      let l = data.match_length(from, at, n - at)
+      if l >= 4 {
+        let v = worth(l, distance: at - from)
+        if v > best {
+          best = v
+          length = l
+          distance = at - from
+        }
+      }
+    }
+    let next = m.chain.u32_le(4 * from.bit_and(m.mask)).or(0) - 1
+    if next >= from { break }
+    from = next
+    tries -= 1
+  }
+  (length, distance)
+}
+
+// The commands for the data from `from` to about `upto`; where they end.
+fn commands_for(inout m: Matcher, data: Bytes, from: Int, upto: Int, last: Int) -> (List[Command], Int) {
+  var out: List[Command] = []
+  var at = from
+  var literals = from
+  var distance = last
+  let n = data.len()
+  while at < upto {
+    let found = find(m, data: data, at: at, last: distance)
+    var length = found.0
+    var back = found.1
+    insert_at(inout m, data: data, at: at)
+    if length == 0 {
+      at += 1
+      continue
+    }
+    // Look one byte on: a longer match there is worth a literal here.
+    while m.lazy and at + 1 < n and length < 64 {
+      let other = find(m, data: data, at: at + 1, last: distance)
+      if other.0 == 0 or worth(other.0, distance: other.1) <= worth(length, distance: back) + 4 {
+        break
+      }
+      at += 1
+      length = other.0
+      back = other.1
+      insert_at(inout m, data: data, at: at)
+    }
+    out.push(Command(start: literals, insert: at - literals, copy: length, distance: back))
+    for i in at + 1..<at + length {
+      insert_at(inout m, data: data, at: i)
+    }
+    at += length
+    literals = at
+    distance = back
+  }
+  if at > literals {
+    out.push(Command(start: literals, insert: at - literals, copy: 0, distance: 0))
+  }
+  (out, at)
+}
+
+// The code of an insert or copy length: the last one whose first length is not above it.
+fn length_code(base: List[Int], length: Int) -> Int {
+  var lo = 0
+  var hi = base.len() - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if base[mid] <= length { lo = mid } else { hi = mid - 1 }
+  }
+  lo
+}
+
+// The distance code, the count of extra bits and their value (no postfix bits, no direct codes),
+// and the ring of the last four distances as it becomes.
+fn distance_code(distance: Int, inout ring: List[Int]) -> (Int, Int, Int) {
+  if distance == ring[0] { return (0, 0, 0) }
+  var code = -1
+  for k in 1..<4 {
+    if code < 0 and distance == ring[k] { code = k }
+  }
+  if code < 0 and (distance - ring[0]).abs() <= 3 {
+    let d = distance - ring[0]
+    code = if d == -1 {
+      4
+    } else if d == 1 {
+      5
+    } else if d == -2 {
+      6
+    } else if d == 2 {
+      7
+    } else if d == -3 {
+      8
+    } else {
+      9
+    }
+  }
+  var width = 0
+  var extra = 0
+  if code < 0 {
+    let v = distance + 3
+    while v.shift_right(width + 2) > 0 {
+      width += 1
+    }
+    extra = v.bit_and(1.shift_left(width) - 1)
+    code = 16 + 2 * (width - 1) + v.shift_right(width).bit_and(1)
+  }
+  ring = [distance, ring[0], ring[1], ring[2]]
+  (code, width, extra)
+}
+
+// A command as it is written: the symbol of its two lengths, their extra bits, and its distance.
+record Coded {
+  symbol: Int
+  insert_width: Int
+  insert_extra: Int
+  copy_width: Int
+  copy_extra: Int
+  distance: Int
+  width: Int
+  extra: Int
+}
+
+fn code_command(c: Command, inout ring: List[Int]) -> Coded {
+  let insert_base = INSERT_BASE
+  let copy_base = COPY_BASE
+  let insert_widths = INSERT_EXTRA
+  let copy_widths = COPY_EXTRA
+  let ic = length_code(insert_base, length: c.insert)
+  let cc = if c.copy == 0 { 2 } else { length_code(copy_base, length: c.copy) }
+  var code = (-1, 0, 0)
+  if c.copy > 0 { code = distance_code(c.distance, ring: inout ring) }
+  // Cells of section 5: symbols below 128 repeat the last distance without a distance symbol.
+  let repeats = code.0 == 0 and ic < 8 and cc < 16
+  let cells = [2, 3, 6, 4, 5, 8, 7, 9, 10]
+  let cell = if repeats { cc / 8 } else { cells[ic / 8 * 3 + cc / 8] }
+  Coded(
+    symbol: cell * 64 + ic.bit_and(7) * 8 + cc.bit_and(7),
+    insert_width: insert_widths[ic],
+    insert_extra: c.insert - insert_base[ic],
+    copy_width: copy_widths[cc],
+    copy_extra: if c.copy == 0 { 0 } else { c.copy - copy_base[cc] },
+    distance: if repeats { -1 } else { code.0 },
+    width: code.1,
+    extra: code.2,
+  )
+}
+
+fn meta_header(inout w: Sink, length: Int, is_last: Bool, stored: Bool) {
+  put(inout w, n: 1, value: if is_last { 1 } else { 0 })
+  if is_last { put(inout w, n: 1, value: 0) }
+  var nibbles = 4
+  while (length - 1).shift_right(4 * nibbles) > 0 {
+    nibbles += 1
+  }
+  put(inout w, n: 2, value: nibbles - 4)
+  for i in 0..<nibbles {
+    put(inout w, n: 4, value: (length - 1).shift_right(4 * i).bit_and(15))
+  }
+  if not is_last { put(inout w, n: 1, value: if stored { 1 } else { 0 }) }
+}
+
+fn meta_block(
+  inout w: Sink,
+  data: Bytes,
+  commands: List[Command],
+  length: Int,
+  is_last: Bool,
+  inout ring: List[Int],
+) {
+  var coded: List[Coded] = []
+  var literal_counts = zeros(256)
+  var command_counts = zeros(704)
+  var distance_counts = zeros(64)
+  for c in commands {
+    let k = code_command(c, ring: inout ring)
+    command_counts[k.symbol] += 1
+    if k.distance >= 0 and c.copy > 0 { distance_counts[k.distance] += 1 }
+    for i in c.start..<c.start + c.insert {
+      literal_counts[data[i]] += 1
+    }
+    coded.push(k)
+  }
+  meta_header(inout w, length: length, is_last: is_last, stored: false)
+  // One block type of each kind, no postfix or direct distance codes, one tree for literals and
+  // one for distances.
+  put(inout w, n: 3, value: 0)
+  put(inout w, n: 6, value: 0)
+  put(inout w, n: 2, value: 0)
+  put(inout w, n: 2, value: 0)
+  let literal = write_code(inout w, counts: literal_counts)
+  let command = write_code(inout w, counts: command_counts)
+  let distance = write_code(inout w, counts: distance_counts)
+  for j in 0..<commands.len() {
+    let c = commands[j]
+    let k = coded[j]
+    emit(inout w, p: command, symbol: k.symbol)
+    put(inout w, n: k.insert_width, value: k.insert_extra)
+    put(inout w, n: k.copy_width, value: k.copy_extra)
+    for i in c.start..<c.start + c.insert {
+      emit(inout w, p: literal, symbol: data[i])
+    }
+    if c.copy > 0 and k.distance >= 0 {
+      emit(inout w, p: distance, symbol: k.distance)
+      put(inout w, n: k.width, value: k.extra)
+    }
+  }
+}
+
+fn window_for(length: Int) -> Int {
+  var bits = 10
+  while bits < 22 and 1.shift_left(bits) - 16 < length {
+    bits += 1
+  }
+  bits
+}
+
+pub fn compress_brotli(data: Bytes, level: CompressLevel) -> Bytes {
+  let n = data.len()
+  let bits = window_for(n)
+  var w = Sink(out: Bytes.empty(), acc: 0, have: 0)
+  if bits == 16 {
+    put(inout w, n: 1, value: 0)
+  } else if bits == 17 {
+    put(inout w, n: 7, value: 1)
+  } else if bits > 17 {
+    put(inout w, n: 4, value: 1 + 2 * (bits - 17))
+  } else {
+    put(inout w, n: 7, value: 1 + 16 * (bits - 8))
+  }
+  if n == 0 {
+    put(inout w, n: 2, value: 3)
+    flush(inout w)
+    return w.out
+  }
+  let fast = level == CompressFast
+  var matcher = Matcher(
+    head: zeros(65536).map(fn(x) => -1),
+    chain: Bytes.zeros(4 * 1.shift_left(bits)),
+    mask: 1.shift_left(bits) - 1,
+    depth: if fast { 4 } else { 48 },
+    lazy: not fast,
+    reach: 1.shift_left(bits) - 16,
+  )
+  var ring = [4, 11, 15, 16]
+  var at = 0
+  while at < n {
+    let found = commands_for(
+      inout matcher,
+      data: data,
+      from: at,
+      upto: n.min(at + BLOCK),
+      last: ring[0],
+    )
+    let commands = found.0
+    let end = found.1
+    let is_last = end == n
+    let before = ring
+    // Into a sink of its own, which goes on where this one is, to see how large it comes out.
+    var block = Sink(out: Bytes.empty(), acc: w.acc, have: w.have)
+    meta_block(
+      inout block,
+      data: data,
+      commands: commands,
+      length: end - at,
+      is_last: is_last,
+      ring: inout ring,
+    )
+    if block.out.len() > end - at + 4 {
+      // It does not compress: the bytes as they are.
+      ring = before
+      meta_header(inout w, length: end - at, is_last: false, stored: true)
+      flush(inout w)
+      w.out.append_slice(data, at, end)
+      if is_last { put(inout w, n: 2, value: 3) }
+    } else {
+      w.out.append(block.out)
+      w.acc = block.acc
+      w.have = block.have
+    }
+    at = end
+  }
+  flush(inout w)
+  w.out
+}
