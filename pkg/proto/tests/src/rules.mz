@@ -258,6 +258,10 @@ fn mapping(inout t: Checks) {
     want: "30ffffffffffffffffff01",
     what: "u64",
   )
+  t.that(
+    from("{\"fInt64\":\"-9223372036854775809\"}", witness: Scalars()).starts_with("error"),
+    what: "below int64",
+  )
   t.eq(from("{\"fBytes\":\"-_8\"}", witness: Scalars()), want: "7a02fbff", what: "url base64")
   t.eq(from("{\"fDouble\":\"NaN\"}", witness: Scalars()).slice(0, 2), want: "09", what: "NaN")
   t.that(from("{\"fFloat\":3.5e38}", witness: Scalars()).starts_with("error"), what: "float range")

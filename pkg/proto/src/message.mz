@@ -369,7 +369,8 @@ fn pm_int(value: Json) -> Result[Int, String] {
   match value {
     JsonInt(n: n) => Ok(n)
     JsonNum(n: x) => {
-      if x != x.floor() or x < -9223372036854775808.0 or x >= 9223372036854775808.0 {
+      // A whole number that reaches -2^63 only as a float may have been below it.
+      if x != x.floor() or x <= -9223372036854775808.0 or x >= 9223372036854775808.0 {
         return Err("expected a whole number of 64 bits")
       }
       Ok(x.to_int())

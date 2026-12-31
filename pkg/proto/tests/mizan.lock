@@ -5,5 +5,5 @@ version = 1
 name = "proto"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:2712b27478e0de4dae70e2f9ce83b4e963ddde5545a2cd62bc001de5226425a8"
+hash = "sha256:d232673a804437dba16c8ecff192bd0c5c42b498b63cc5bcc6bb5a62d6b9f4ee"
 dependencies = []
