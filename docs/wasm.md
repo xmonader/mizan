@@ -161,6 +161,12 @@ onto that, so the wasm target rejects `sys.net` and every socket method with `M1
 `M1200`-`M1202` and `M1204` are no longer used: they rejected scopes, tasks, channels, actors and
 files before stack switching and preopened directories.
 
+## `mizan test --backend wasm`
+
+The `test` blocks and laws of a project are built into one module, which `wasmtime` (on `PATH`, or
+named by `WASMTIME`) runs once for each, with the current directory and the environment. A test
+that needs something wasm does not have (a process, `Rng`, `Clock`) stops the build, so none runs.
+
 ## Tests
 
 `crates/mizan-cli/tests/wasm.rs` builds every conformance, `tests/stdlib`, example and

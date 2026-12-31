@@ -380,3 +380,81 @@ fn report(diags: &[mizan_syntax::Diagnostic], sm: &SourceMap) -> bool {
     }
     !diags.is_empty()
 }
+
+/// What `mizan test --backend` compiles its tests with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    C,
+    Llvm,
+    Wasm,
+}
+
+impl Backend {
+    pub const ALL: [Backend; 3] = [Backend::C, Backend::Llvm, Backend::Wasm];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::C => "c",
+            Backend::Llvm => "llvm",
+            Backend::Wasm => "wasm",
+        }
+    }
+
+    pub fn suffix(self) -> &'static str {
+        if self == Backend::Wasm {
+            ".wasm"
+        } else {
+            std::env::consts::EXE_SUFFIX
+        }
+    }
+}
+
+/// A built program, and how to start it.
+pub struct Built {
+    path: PathBuf,
+    /// For wasm: whether it needs stack switching.
+    wasm: Option<bool>,
+}
+
+impl Built {
+    pub fn command(&self) -> std::process::Command {
+        let Some(tasks) = self.wasm else { return std::process::Command::new(&self.path) };
+        let mut c = std::process::Command::new(std::env::var_os("WASMTIME").unwrap_or_else(|| "wasmtime".into()));
+        c.args(["run", "--dir=.", "-S", "inherit-env=y"]);
+        if tasks {
+            c.args(["-W", "stack-switching=y"]);
+        }
+        c.arg(&self.path);
+        c
+    }
+}
+
+/// A development build of a checked program with `main`, as `mizan build` makes one.
+pub fn build_executable_for_tests(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, backend: Backend, out: &Path) -> Result<Built, String> {
+    let shown = |d: Vec<mizan_syntax::Diagnostic>| d.iter().map(|d| d.render(sm)).collect::<String>();
+    let libs = mizan_codegen_c::foreign_libs(mods);
+    let env_cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
+    let mut wasm = None;
+    match backend {
+        Backend::Wasm => {
+            let c = mizan_codegen_c::compile_wasm(mods, info, sm).map_err(shown)?;
+            mizan_codegen_c::build_wasm(&c, out, "clang", false)?;
+            wasm = Some(mizan_codegen_c::uses_wasm_tasks(&c));
+        }
+        Backend::C => {
+            let cc = env_cc.as_deref();
+            if !check_constants(mods, cc.unwrap_or("cc")) {
+                return Err("a foreign constant does not have its declared value\n".into());
+            }
+            let c = mizan_codegen_c::compile_debug(mods, info, sm).map_err(shown)?;
+            mizan_codegen_c::build_dev(&c, None, out, cc.unwrap_or_else(|| mizan_codegen_c::dev_compiler()), &libs, false)?;
+        }
+        Backend::Llvm => {
+            let p = mizan_codegen_llvm::compile_debug(mods, info, sm).map_err(shown)?;
+            mizan_codegen_llvm::build_executable(&p, out, 0, &libs, false)?;
+        }
+    }
+    // A path without a directory would be looked for in `PATH`.
+    let path = if out.is_relative() { Path::new(".").join(out) } else { out.to_path_buf() };
+    Ok(Built { path, wasm })
+}

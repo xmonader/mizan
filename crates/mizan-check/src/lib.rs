@@ -26,6 +26,7 @@ pub mod names;
 pub mod registry;
 pub mod exhaust;
 pub mod fuse;
+pub mod harness;
 pub mod embed;
 pub mod core_ir;
 pub mod types;

@@ -63,6 +63,7 @@ mizan test [options] [file.mz|project]
 
 | Option | What it does |
 |---|---|
+| `--backend <c\|llvm\|wasm\|all>` | compile the tests and run them natively (default: the interpreter) |
 | `--coverage` | report the lines and branches that ran (docs/coverage.md) |
 | `--coverage-out <dir>` | write the coverage report there (implies --coverage) |
 | `--watch` | run again each time a source file of the project changes |

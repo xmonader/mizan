@@ -67,7 +67,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "test", group: GROUPS[0], operands: "[file.mz|project]", take: Take::Target,
         purpose: "run `test` blocks and check the laws of traits on generated values",
-        options: &[
+        options: &[with("--backend", "c|llvm|wasm|all", "compile the tests and run them natively (default: the interpreter)"),
             flag("--coverage", "report the lines and branches that ran (docs/coverage.md)"),
             with("--coverage-out", "dir", "write the coverage report there (implies --coverage)"),
             WATCH, FORMAT, TRUST, ELIDE,

@@ -2,11 +2,12 @@
 //! trusts the checker's annotations and re-checks at run time everything the language promises to
 //! check in Checked mode: overflow, bounds, contracts, invariants, refinements and loop measures.
 use mizan_check::names::{self, plain};
+use mizan_check::harness;
 use crate::code::*;
 use crate::coverage::Coverage;
 use crate::profile::{function_name, place, Lane, Profile};
 use crate::value::*;
-use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
+use mizan_check::{CheckOutput, LawCase, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{SourceMap, Span};
 use std::cell::RefCell;
@@ -179,6 +180,34 @@ pub enum LawOutcome {
 pub struct LawReport {
     pub name: String,
     pub outcome: LawOutcome,
+}
+
+const NOT_GENERATABLE: &str = "cannot generate values of its parameter types yet";
+
+/// A generated value as the harness of a compiled backend writes it.
+fn literal(v: &Value) -> harness::Value {
+    match v {
+        Value::Int(n) => harness::Value::Int(i128::from(*n)),
+        Value::Sized(k, bits) => harness::Value::Int(if k.signed() { i128::from(*bits) } else { i128::from(*bits as u64) }),
+        Value::Bool(b) => harness::Value::Bool(*b),
+        Value::Str(s) => harness::Value::Str(s.to_string()),
+        Value::Record(r) => harness::Value::Record(r.name.to_string(), r.fields.iter().map(|(f, v)| (f.to_string(), literal(v))).collect()),
+        _ => unreachable!("`gen` makes no other values"),
+    }
+}
+
+/// `show` of the value that `v` stands for.
+fn show_literal(v: &harness::Value) -> String {
+    match v {
+        harness::Value::Int(n) => n.to_string(),
+        harness::Value::Bool(b) => b.to_string(),
+        // The generated strings need no escapes.
+        harness::Value::Str(s) => format!("\"{s}\""),
+        harness::Value::Record(name, fields) => {
+            let fields: Vec<String> = fields.iter().map(|(f, v)| format!("{f}: {}", show_literal(v))).collect();
+            format!("{}({})", plain(name), fields.join(", "))
+        }
+    }
 }
 
 pub struct Interp<'a> {
@@ -3481,6 +3510,48 @@ impl<'a> Interp<'a> {
         })
     }
 
+    /// The arguments of one case after another of law `lc`, and why they stop short of `cases`.
+    fn cases_of(&mut self, lc: &'a LawCase, rng: &mut Rng, cases: usize) -> (Vec<Vec<Value<'a>>>, Option<String>) {
+        let mut all = Vec::new();
+        for _ in 0..cases {
+            let mut args = Vec::new();
+            for (_, t) in &lc.params {
+                match self.gen(t, rng, 0) {
+                    Some(v) => args.push(v),
+                    None => return (all, Some(names::shown(&format!("could not generate a valid `{t}`")))),
+                }
+            }
+            all.push(args);
+        }
+        (all, None)
+    }
+
+    /// The cases that [`Interp::run_laws`] checks, for a compiled backend to check: per law and
+    /// type, in the same order, the arguments or why there are none.
+    pub fn law_cases(&mut self, seed: u64, cases: usize) -> Vec<(harness::LawCases, Option<String>)> {
+        let mut rng = Rng(seed);
+        let program = self.program.clone();
+        let mut out = Vec::new();
+        for lc in &program.info.laws {
+            let (all, short) = if lc.generatable { self.cases_of(lc, &mut rng, cases) } else { (Vec::new(), Some(NOT_GENERATABLE.to_string())) };
+            let law = harness::LawCases {
+                trait_name: lc.trait_name.clone(),
+                trait_args: lc.trait_args.clone(),
+                law_name: lc.law_name.clone(),
+                impl_ty: lc.impl_ty.clone(),
+                cases: all.iter().map(|args| args.iter().map(literal).collect()).collect(),
+            };
+            out.push((law, short));
+        }
+        out
+    }
+
+    /// What the report calls a case: `x = 1, y = true`.
+    pub fn law_case_shown(&self, law: usize, case: &[harness::Value]) -> String {
+        let params = &self.program.info.laws[law].params;
+        params.iter().zip(case).map(|((n, _), v)| format!("{n} = {}", show_literal(v))).collect::<Vec<_>>().join(", ")
+    }
+
     /// Property-test every trait law against every impl whose values can be generated.
     pub fn run_laws(&mut self, seed: u64, cases: usize) -> Vec<LawReport> {
         let mut rng = Rng(seed);
@@ -3490,25 +3561,21 @@ impl<'a> Interp<'a> {
             let tr = mizan_check::TraitTy { name: lc.trait_name.clone(), args: lc.trait_args.clone() };
             let name = names::shown(&format!("{tr}.{} for {}", lc.law_name, lc.impl_ty));
             if !lc.generatable {
-                reports.push(LawReport { name, outcome: LawOutcome::Skipped("cannot generate values of its parameter types yet".into()) });
+                reports.push(LawReport { name, outcome: LawOutcome::Skipped(NOT_GENERATABLE.into()) });
                 continue;
             }
+            // All of them first, so that a counterexample changes no later law's values.
+            let (all, short) = self.cases_of(lc, &mut rng, cases);
             let law = program.laws[&(lc.trait_name.clone(), lc.law_name.clone())];
             let mut tyenv = vec![("Self".to_string(), lc.impl_ty.clone())];
             tyenv.extend(program.traits[lc.trait_name.as_str()].generics.iter().map(|g| g.name.clone()).zip(lc.trait_args.iter().cloned()));
             let body = program.hold(lower::Lower::new(&program, &tyenv, lc.params.iter().map(|p| p.0.as_str())).expr(&law.body));
-            let mut outcome = LawOutcome::Passed(cases);
-            'cases: for _ in 0..cases {
-                let mut env: Env<'a> = Vec::new();
-                for (p, t) in &lc.params {
-                    match self.gen(t, &mut rng, 0) {
-                        Some(v) => env.push((p.as_str(), v)),
-                        None => {
-                            outcome = LawOutcome::Skipped(names::shown(&format!("could not generate a valid `{t}`")));
-                            break 'cases;
-                        }
-                    }
-                }
+            let mut outcome = match short {
+                Some(why) => LawOutcome::Skipped(why),
+                None => LawOutcome::Passed(cases),
+            };
+            for args in all {
+                let env: Env<'a> = lc.params.iter().map(|p| p.0.as_str()).zip(args).collect();
                 let shown: Vec<String> = env.iter().map(|(n, v)| format!("{n} = {}", show(v, false))).collect();
                 let r = self.in_frame(env.into_iter().map(|x| x.1), |s| s.bool(&body));
                 match r {

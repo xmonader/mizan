@@ -253,7 +253,9 @@ with its expected output, error code or panic), [tests/stdlib](tests/stdlib), an
 - **`mizan test`** runs `test "..." { }` blocks, then checks every trait law against every impl whose
   `Self` is `Int`, `String`, `Bool` or a non-generic record of those: 200 cases from a fixed seed (ints
   mostly in -100..100, some in -1000..1000), reporting the first counterexample. Records that violate their
-  invariant are regenerated.
+  invariant are regenerated. `--backend c|llvm|wasm` compiles them and runs each one in its own
+  process, with the same values and the same report; `--backend all` runs the interpreter and all
+  three.
 
 ### Diagnostics
 

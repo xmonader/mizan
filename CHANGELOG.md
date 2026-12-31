@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `mizan test --backend c|llvm|wasm|all` runs the `test` blocks and the trait laws as compiled
+  programs, with the interpreter's report. A panic ends only its own test.
 - Native programs on Windows (C backend) have tasks, networking and TLS, files, processes, standard
   input and the other capabilities of the system; only Unix sockets are refused.
 - **Behaviour change:** on Windows, `Command` and `process.run` refuse batch files (`.bat`, `.cmd`),

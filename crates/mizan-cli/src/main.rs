@@ -14,6 +14,7 @@ mod cli;
 mod coverage;
 mod debug;
 mod doc;
+mod native_test;
 mod repl;
 mod watch;
 
@@ -209,49 +210,46 @@ fn real_main() -> u8 {
             status
         }
         _ => {
+            use build::Backend;
+            // `None` is the interpreter.
+            let backends = match parsed.value("--backend") {
+                None => vec![None],
+                Some("all") => std::iter::once(None).chain(Backend::ALL.map(Some)).collect(),
+                Some(name) => match Backend::ALL.into_iter().find(|b| b.name() == name) {
+                    Some(b) => vec![Some(b)],
+                    None => {
+                        eprintln!("error: unknown backend `{name}` (c, llvm, wasm or all)");
+                        return 1;
+                    }
+                },
+            };
+            if coverage_out.is_some() && backends != [None] {
+                eprintln!("error: `--coverage` measures the interpreter; it cannot be combined with `--backend`");
+                return 1;
+            }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
             let measured = coverage_out.map(|dir| (std::sync::Arc::new(coverage::measure(&mods, &sm, std::path::Path::new(&file))), dir));
             if let Some((c, _)) = &measured {
                 it.set_coverage(c.clone());
             }
-            let (mut passed, mut failed, mut skipped) = (0, 0, 0);
-            let tests = it.run_tests();
-            let laws = it.run_laws(LAW_SEED, LAW_CASES);
-            let stdout = std::io::stdout();
-            let mut o = stdout.lock();
-            for t in tests {
-                match t.result {
-                    Ok(()) => {
-                        passed += 1;
-                        let _ = writeln!(o, "test {} ... ok", t.name);
-                    }
-                    Err(e) => {
-                        failed += 1;
-                        let _ = writeln!(o, "test {} ... FAILED", t.name);
-                        for l in e.lines() {
-                            let _ = writeln!(o, "    {l}");
+            let mut any_failed = false;
+            for &backend in &backends {
+                if backends.len() > 1 {
+                    print(&format!("== {} ==", backend.map_or("interpreter", Backend::name)));
+                }
+                let (tests, laws) = match backend {
+                    None => (it.run_tests(), it.run_laws(LAW_SEED, LAW_CASES)),
+                    Some(b) => match native_test::run(&mods, &info, &sm, &file, b, &cache("test")) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            eprintln!("{}", e.trim_end());
+                            any_failed = true;
+                            continue;
                         }
-                    }
-                }
+                    },
+                };
+                any_failed |= report_tests(tests, laws);
             }
-            for l in laws {
-                match l.outcome {
-                    LawOutcome::Passed(n) => {
-                        passed += 1;
-                        let _ = writeln!(o, "law {} ... ok ({n} cases)", l.name);
-                    }
-                    LawOutcome::Failed(m) => {
-                        failed += 1;
-                        let _ = writeln!(o, "law {} ... FAILED: {m}", l.name);
-                    }
-                    LawOutcome::Skipped(m) => {
-                        skipped += 1;
-                        let _ = writeln!(o, "law {} ... skipped: {m}", l.name);
-                    }
-                }
-            }
-            let _ = writeln!(o, "{passed} passed, {failed} failed, {skipped} skipped");
-            let _ = o.flush();
             if let Some((c, dir)) = &measured {
                 match coverage::report(c, &sm, dir) {
                     Ok(index) => {
@@ -263,9 +261,50 @@ fn real_main() -> u8 {
                     }
                 }
             }
-            u8::from(failed > 0)
+            u8::from(any_failed)
         }
     }
+}
+
+/// Print what `mizan test` found, and whether anything failed.
+fn report_tests(tests: Vec<mizan_eval::TestReport>, laws: Vec<mizan_eval::LawReport>) -> bool {
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    let stdout = std::io::stdout();
+    let mut o = stdout.lock();
+    for t in tests {
+        match t.result {
+            Ok(()) => {
+                passed += 1;
+                let _ = writeln!(o, "test {} ... ok", t.name);
+            }
+            Err(e) => {
+                failed += 1;
+                let _ = writeln!(o, "test {} ... FAILED", t.name);
+                for l in e.lines() {
+                    let _ = writeln!(o, "    {l}");
+                }
+            }
+        }
+    }
+    for l in laws {
+        match l.outcome {
+            LawOutcome::Passed(n) => {
+                passed += 1;
+                let _ = writeln!(o, "law {} ... ok ({n} cases)", l.name);
+            }
+            LawOutcome::Failed(m) => {
+                failed += 1;
+                let _ = writeln!(o, "law {} ... FAILED: {m}", l.name);
+            }
+            LawOutcome::Skipped(m) => {
+                skipped += 1;
+                let _ = writeln!(o, "law {} ... skipped: {m}", l.name);
+            }
+        }
+    }
+    let _ = writeln!(o, "{passed} passed, {failed} failed, {skipped} skipped");
+    let _ = o.flush();
+    failed > 0
 }
 
 /// The option that omits the run-time checks of fully proved functions (docs/verify.md).

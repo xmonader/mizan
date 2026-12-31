@@ -139,7 +139,7 @@ deleted at any time. The same input gives the same executable with and without t
 | `foreign "C"` functions and `mizan build --lib` (docs/ffi.md) | supported |
 | a built-in method the runtime lacks | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
-| `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
+| `mizan test` blocks and trait-law property tests | `mizan test --backend c` (or `llvm`, `wasm`, `all`): one build, one process per test |
 | `lowercase` / `uppercase` | supported: full Unicode case mapping, as in the interpreter |
 
 Known differences that cannot change output of a correct program: when `return`, `break`, `continue`
