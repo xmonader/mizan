@@ -444,8 +444,8 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Speed against Python and Go
 
-Milliseconds for the same work on the same input, the best of nine runs on one busy 12-core x86-64
-Linux machine: `mizan build --release` (C backend), CPython 3.12, Go 1.26. Smaller is faster. The
+Milliseconds for the same work on the same input, on one busy 12-core x86-64 Linux machine (each
+program repeats the work and was run three times; the best figure): `mizan build --release` (C backend), CPython 3.12, Go 1.26. Smaller is faster. The
 machine was loaded, so read the figures for their ratios, and not closer than about a third.
 
 | Work | Mizan | Python | Go |
@@ -467,11 +467,11 @@ Where Mizan is behind:
   VM written in Mizan, which steps every live state on every character; Python's is C and Go's has
   faster paths for patterns like these. A search over a large text in a hot loop is better written
   with the methods of `String` where it can be.
-- **JSON** takes two to three times as long as Python's C module: a `Json` value is built of small
+- **JSON** takes about three times as long as Python's C module: a `Json` value is built of small
   allocations.
-- **Base64, CSV and SHA-256** are within a factor of four of the best. Python and Go use
-  hand-written assembly or C for them; Mizan's Base64 and CSV are Mizan code, whose numbers are
-  16 bytes each and checked for overflow.
+- **Base64, CSV and SHA-256** are within a factor of six of the best. SHA-256 is plain C against
+  hand-written assembly; Base64 and CSV are Mizan code, whose numbers are 16 bytes each and checked
+  for overflow.
 
 ## Not yet
 
