@@ -139,27 +139,21 @@ pub fn files_server(files: FsRead) -> McpServer = McpServer.new(
   Ok([McpPromptMessage(text: "Summarize ${path}:\n\n${text}")])
 })
 
-fn main(sys: System) {
+fn main(sys: System) -> Result[Unit, String] {
   let args = sys.args.all()
-  if args.len() < 1 or args.len() > 2 {
-    sys.err.print_line("use: mcp_files <folder> [port]")
-    return
-  }
+  if args.len() < 1 or args.len() > 2 { return Err("use: mcp_files <folder> [port]") }
   let files = sys.fs.read_only().under(Path.from(args[0]))
   let server = files_server(files)
-  if args.len() == 1 {
-    serve_stdio(server, input: sys.stdin, output: sys.out)
-    return
-  }
+  if args.len() == 1 { return serve_stdio(server, input: sys.stdin, output: sys.out) }
   let port = Int.parse(args[1]).ok().or(0)
   match mcp_listen(sys.net, port: port) {
     Ok(listener) => {
       sys.err.print_line("http://127.0.0.1:${listener.port()}/mcp")
       match serve_http(server, listener: listener, random: sys.random, http: HttpServer.new()) {
-        Ok(_) => ()
-        Err(e) => sys.err.print_line(e.message())
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message())
       }
     }
-    Err(e) => { sys.err.print_line(e.message()) }
+    Err(e) => Err(e.message())
   }
 }

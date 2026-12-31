@@ -31,7 +31,7 @@ record Forecast {
   days: Int = 1
 }
 
-fn main(sys: System) {
+fn main(sys: System) -> Result[Unit, String] {
   let server = McpServer.new("weather", version: "1.0.0").tool(
     "forecast",
     description: "The weather to come",
@@ -56,6 +56,10 @@ fn main(sys: System) {
   caller asked. `ctx.cancelled()` says that the caller has given up: a tool that waits is stopped
   where it waits, and one that only computes should ask.
 - Requests run at the same time, at most 64 on standard input and output.
+- On standard input, a line that is not UTF-8 or is longer than 1 MiB (`max_bytes` of
+  `serve_pipe`) is answered with a parse error (`-32700`, `id` null) and the server goes on.
+  `serve_stdio` is `Err` only when standard input cannot be read; return it from `main`, so that it
+  is written to standard error and the exit status says so.
 
 Capabilities are what you hand to your handlers: a tool that was given
 `sys.fs.read_only().under(folder)` can do no more than that. See `examples/files`.

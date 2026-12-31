@@ -10,9 +10,12 @@ pub enum RpcFraming {
 
 pub record RpcFrameError {
   pub message: String
+  // Where the next message begins is no longer known: nothing more can be read.
+  pub fatal: Bool = false
 }
 
-// Cuts a stream into messages. After an `Err` the stream cannot be read further.
+// Cuts a stream into messages. After an `Err` that is not `fatal`, `next` goes on with the
+// message after the bad one. Every bad line is such an error, and so is a body that is not text.
 pub record RpcDecoder {
   framing: RpcFraming
   max_bytes: Int
@@ -22,6 +25,8 @@ pub record RpcDecoder {
   searched: Int
   // The length announced by the headers, when they are read.
   body: Option[Int]
+  // The rest of a line that was too long is being dropped.
+  skipping: Bool
 }
 
 const RF_MAX_HEADERS: Int = 4096
@@ -38,6 +43,10 @@ pub fn frame(framing: RpcFraming, text: String) -> Bytes {
 
 fn rf_fail[T](message: String) -> Result[T, RpcFrameError] = Err(RpcFrameError(message: message))
 
+fn rf_lost[T](message: String) -> Result[T, RpcFrameError] = Err(
+  RpcFrameError(message: message, fatal: true),
+)
+
 fn rf_text(data: Bytes) -> Result[String, RpcFrameError] {
   match data.to_text() {
     Ok(s) => Ok(s)
@@ -50,22 +59,22 @@ fn rf_length(headers: String) -> Result[Int, RpcFrameError] {
   for line in headers.split("\r\n") {
     let colon = match line.index_of(":") {
       Some(i) => i
-      None => return rf_fail("a header without `:`")
+      None => return rf_lost("a header without `:`")
     }
     if line.slice(0, colon).to_lower() != "content-length" { continue }
     let value = line.slice(colon + 1, line.len()).trim()
     let digits = not value.is_empty() and value.len() <= 12 and value.codes().all(
       fn(c) => c >= 48 and c <= 57,
     )
-    if not digits or length.is_some() { return rf_fail("a bad Content-Length") }
+    if not digits or length.is_some() { return rf_lost("a bad Content-Length") }
     match Int.parse(value) {
       Ok(n) => { length = Some(n) }
-      Err(e) => return rf_fail(e)
+      Err(e) => return rf_lost(e)
     }
   }
   match length {
     Some(n) => Ok(n)
-    None => rf_fail("no Content-Length")
+    None => rf_lost("no Content-Length")
   }
 }
 
@@ -77,6 +86,7 @@ impl RpcDecoder {
     start: 0,
     searched: 0,
     body: None,
+    skipping: false,
   )
 
   // Takes the next bytes of the stream. Read the messages with `next`.
@@ -98,7 +108,7 @@ impl RpcDecoder {
   }
 
   // Whether part of a message is waiting: at the end of a stream, one that was cut off.
-  pub fn is_partial(self) -> Bool = self.start < self.buf.len() or self.body.is_some()
+  pub fn is_partial(self) -> Bool = self.start < self.buf.len() or self.body.is_some() or self.skipping
 
   fn next_line(inout self) -> Result[Option[String], RpcFrameError] {
     while true {
@@ -106,8 +116,19 @@ impl RpcDecoder {
       while at < self.buf.len() and self.buf[at] != 10 {
         at += 1
       }
+      if self.skipping {
+        // What is dropped is not kept: the line may have no end.
+        self.skipping = at == self.buf.len()
+        self.start = if self.skipping { at } else { at + 1 }
+        self.searched = self.start
+        if self.skipping { return Ok(None) }
+        continue
+      }
       // A line end of two bytes does not count against the limit.
       if at - self.start > self.max_bytes + 1 {
+        self.skipping = at == self.buf.len()
+        self.start = if self.skipping { at } else { at + 1 }
+        self.searched = self.start
         return rf_fail("a line longer than ${self.max_bytes} bytes")
       }
       if at == self.buf.len() {
@@ -133,15 +154,19 @@ impl RpcDecoder {
       let window = self.buf.slice(self.start, self.buf.len().min(self.start + RF_MAX_HEADERS))
       match window.index_of(Bytes.from_text("\r\n\r\n")) {
         Some(end) => {
-          let length = rf_length(rf_text(window.take(end))?)?
+          let head = match window.take(end).to_text() {
+            Ok(h) => h
+            Err(e) => return rf_lost(e)
+          }
+          let length = rf_length(head)?
           if length > self.max_bytes {
-            return rf_fail("a message longer than ${self.max_bytes} bytes")
+            return rf_lost("a message longer than ${self.max_bytes} bytes")
           }
           self.body = Some(length)
           self.start += end + 4
         }
         None => {
-          if window.len() >= RF_MAX_HEADERS { return rf_fail("headers too long") }
+          if window.len() >= RF_MAX_HEADERS { return rf_lost("headers too long") }
           return Ok(None)
         }
       }

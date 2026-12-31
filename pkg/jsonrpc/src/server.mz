@@ -96,8 +96,9 @@ impl RpcServer {
     }
   }
 
-  // Answers what arrives on `transport`, one message at a time, until the other side ends. A
-  // stream that cannot be cut into messages is answered with a parse error and left.
+  // Answers what arrives on `transport`, one message at a time, until the other side ends. What
+  // cannot be read is answered with a parse error; if the messages after it cannot be found
+  // either, that is the `Err` returned.
   pub fn serve[T: RpcTransport](self, inout transport: T) -> Result[Unit, RpcTransportError] {
     while true {
       let text = match transport.receive() {
@@ -107,6 +108,7 @@ impl RpcServer {
           let _ = transport.send(
             RpcMessage.RpcFailure(id: RpcNull, error: RpcError.parse_error(e.message)).to_text(),
           )
+          if e.skipped { continue }
           return Err(e)
         }
       }

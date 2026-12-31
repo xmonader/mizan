@@ -8,6 +8,8 @@ import std.process.{Child, ProcessError}
 
 pub record RpcTransportError {
   pub message: String
+  // One message could not be read, and the next one can.
+  pub skipped: Bool = false
 }
 
 pub trait RpcTransport {
@@ -23,7 +25,7 @@ fn rt_fail[T](message: String) -> Result[T, RpcTransportError] = Err(
 fn rt_next(inout decoder: RpcDecoder) -> Result[Option[String], RpcTransportError] {
   match decoder.next() {
     Ok(m) => Ok(m)
-    Err(e) => rt_fail(e.message)
+    Err(e) => Err(RpcTransportError(message: e.message, skipped: not e.fatal))
   }
 }
 

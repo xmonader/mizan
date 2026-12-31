@@ -66,6 +66,10 @@ refused.
   `frame` are usable on their own.
 - `RpcLimits(max_bytes: 1 MiB, max_depth: 64, max_batch: 100)`; the depth is checked before the text
   is parsed. A transport has its own `max_bytes` for framing.
+- A line that is too long or not UTF-8 is one `RpcFrameError`, and the decoder goes on with the next
+  line, in memory bounded by `max_bytes`; `serve` answers it with a parse error. After a broken or
+  oversized `Content-Length` message the next one cannot be found: the error is `fatal` and `serve`
+  returns it.
 
 ## Tests
 

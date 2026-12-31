@@ -499,6 +499,19 @@ fn over_pipe(before: Checks) -> Checks {
       true
     })
     var t = pipe_talk(before, input: input, output: output, told: told, release: release)
+    // What cannot be read is answered, and the server goes on.
+    var binary = Bytes.from_text("..\n")
+    binary[0] = 255
+    input.send(binary)
+    t.that(hear(output).contains("\"id\":null,\"error\":{\"code\":-32700"), what: "not text")
+    input.send(Bytes.from_text("a".repeat(5000)))
+    t.that(hear(output).contains("longer than 4096 bytes"), what: "too long")
+    for _ in 0..<20 {
+      input.send(Bytes.from_text("a".repeat(5000)))
+    }
+    input.send(Bytes.from_text("aaa\n"))
+    say(input, line: request(99, method: "server/discover"))
+    t.that(hear(output).contains("\"id\":99,\"result\""), what: "after bad input")
     input.close()
     t.that(s.join(), what: "the server ends")
     t

@@ -36,7 +36,8 @@ fn mp_reader(read: fn() -> Option[Bytes], events: Sender[McpEvent], max_bytes: I
       Ok(None) => ()
       Err(e) => {
         events.send(McpBadInput(reason: e.message))
-        break
+        // Lines can always be found again.
+        continue
       }
     }
     match read() {
@@ -205,9 +206,30 @@ pub fn serve_pipe(
 
 // A server for a program that another one starts. Print nothing else to standard output: log to
 // `sys.err`.
-pub fn serve_stdio(server: McpServer, input: In, output: Out) -> Unit {
-  serve_pipe(server, read: fn() => input.read_some().ok(), write: fn(text) {
-    output.write_bytes(frame(RpcLines, text: text))
-    output.flush().is_ok()
-  })
+pub fn serve_stdio(server: McpServer, input: In, output: Out) -> Result[Unit, String] {
+  // The end of the input is no bytes; an error is told apart from it.
+  let (failed_tx, failed) = channel[String](capacity: 2)
+  serve_pipe(
+    server,
+    read: fn() => match input.read_some() {
+      Ok(data) => Some(data)
+      Err(e) => {
+        let _ = failed_tx.try_send(e.message)
+        None
+      }
+    },
+    write: fn(text) {
+      output.write_bytes(frame(RpcLines, text: text))
+      output.flush().is_ok()
+    },
+  )
+  let _ = failed_tx.try_send("")
+  match failed.recv() {
+    Some(message) => if message.is_empty() {
+      Ok(())
+    } else {
+      Err("mcp: cannot read standard input: ${message}")
+    }
+    None => Ok(())
+  }
 }

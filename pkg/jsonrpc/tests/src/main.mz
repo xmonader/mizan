@@ -161,7 +161,10 @@ fn decode(framing: RpcFraming, stream: Bytes, rng: Rng, step: Int) -> String {
         d.push(stream.slice(at, at + n))
         at += n
       }
-      Err(e) => return out + " error"
+      Err(e) => {
+        out += " error"
+        if e.fatal { return out }
+      }
     }
   }
   if d.is_partial() { out + " partial" } else { out }
@@ -185,6 +188,25 @@ fn framing(inout t: Checks) {
     want: " error",
     what: "long line",
   )
+  var binary = Bytes.from_text("..\n[1]\n")
+  binary[0] = 255
+  for step in [1, 7, 1000] {
+    t.eq(
+      decode(RpcLines, stream: Bytes.from_text("x".repeat(500) + "\n[2]\n"), rng: rng, step: step),
+      want: " error<[2]>",
+      what: "after a long line, in pieces of ${step}",
+    )
+    t.eq(
+      decode(RpcLines, stream: Bytes.from_text("x".repeat(500)), rng: rng, step: step),
+      want: " error partial",
+      what: "a long line with no end, in pieces of ${step}",
+    )
+    t.eq(
+      decode(RpcLines, stream: binary, rng: rng, step: step),
+      want: " error<[1]>",
+      what: "after a line that is not text, in pieces of ${step}",
+    )
+  }
   t.eq(
     decode(RpcLines, stream: Bytes.from_text("x".repeat(100) + "\r\n"), rng: rng, step: 7),
     want: "<" + "x".repeat(100) + ">",

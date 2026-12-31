@@ -5,5 +5,5 @@ version = 1
 name = "jsonrpc"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:a71b8fa84decb6d2e155a572f3ec6e4db7dd4f3f868bafc86d8b2b01dfb1d753"
+hash = "sha256:531d030a92ed60b68d85972ae0922b6be2d1d11d32d9c7f26d56b08e84105762"
 dependencies = []
