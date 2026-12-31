@@ -2066,9 +2066,49 @@ static int64_t mz_utf8_prefix(const unsigned char *s, int64_t n) {
     return n;
 }
 static int mz_utf8_valid(const unsigned char *s, int64_t n) { return mz_utf8_prefix(s, n) == n; }
+/* Where the maximal suffix of `x` starts, less one, in the byte order or the reverse one, and
+ * its period: the two halves of the factorisation that the search below needs. */
+static int64_t mz_max_suffix(const unsigned char *x, int64_t m, int reverse, int64_t *period) {
+    int64_t ms = -1, j = 0, k = 1, p = 1;
+    while (j + k < m) {
+        unsigned char a = x[j + k], b = x[ms + k];
+        if (reverse ? a > b : a < b) { j += k; k = 1; p = j - ms; }
+        else if (a == b) { if (k != p) k++; else { j += p; k = 1; } }
+        else { ms = j; j = ms + 1; k = p = 1; }
+    }
+    *period = p;
+    return ms;
+}
+/* Two-way search (Crochemore and Perrin): linear in `n` whatever the texts are, without memory. */
+static const char *mz_two_way(const char *h, int64_t n, const char *needle, int64_t m) {
+    const unsigned char *x = (const unsigned char *)needle, *y = (const unsigned char *)h;
+    int64_t p, q, a = mz_max_suffix(x, m, 0, &p), b = mz_max_suffix(x, m, 1, &q);
+    int64_t ell = a > b ? a : b, per = a > b ? p : q, pos = 0, i;
+    int periodic = !memcmp(x, x + per, (size_t)(ell + 1));
+    int64_t memory = -1;
+    if (!periodic) per = (ell + 1 > m - ell - 1 ? ell + 1 : m - ell - 1) + 1;
+    while (pos <= n - m) {
+        i = (ell > memory ? ell : memory) + 1;
+        while (i < m && x[i] == y[pos + i]) i++;
+        if (i < m) { pos += i - ell; memory = -1; continue; }
+        i = ell;
+        while (i > memory && x[i] == y[pos + i]) i--;
+        if (i <= memory) return h + pos;
+        pos += per;
+        if (periodic) memory = m - per - 1;
+    }
+    return NULL;
+}
+/* The first place of `n` in `h`. A short needle is compared at each place that has its first
+ * byte, which is the fastest for usual texts and at most 32 times the length of `h`; a long one
+ * would make that quadratic, which a client of a server could use against it. */
 static const char *mz_memmem(const char *h, int64_t hn, const char *n, int64_t nn) {
     if (nn == 0) return h;
-    for (int64_t i = 0; i + nn <= hn; i++) if (h[i] == n[0] && !memcmp(h + i, n, (size_t)nn)) return h + i;
+    if (nn > hn) return NULL;
+    if (nn > 32) return mz_two_way(h, hn, n, nn);
+    const char *end = h + (hn - nn) + 1;
+    for (const char *p = h; (p = memchr(p, n[0], (size_t)(end - p))) != NULL; p++)
+        if (!memcmp(p, n, (size_t)nn)) return p;
     return NULL;
 }
 
