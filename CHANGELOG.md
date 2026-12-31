@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- `Net.fake()` has UDP, and its streams have a `local_addr` and a `peer_addr` ([docs/net.md](docs/net.md#netfake)).
+- `Float64.pow` gives the same bits on every system and backend.
+
 - FFI: `out` parameters are returned as results, `CBytes`/`CText` with `n: CInt = len(data)`,
   `Option[CStr]`, `Ptr.copy_bytes` and `copy_cstr`, `CFloat`, `CUInt`, `CChar`, up to twelve integer
   arguments, constants checked against a C header, and a library without a development link is

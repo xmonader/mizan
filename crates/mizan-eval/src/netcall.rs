@@ -8,7 +8,7 @@
 //! the task waits for in the same way.
 use super::*;
 use crate::iowait::{self, Fd};
-use crate::net::{split_addr, FakeListener, NetObj, Obj, Policy};
+use crate::net::{split_addr, Addrs, FakeListener, FakeUdp, NetObj, Obj, Policy};
 use crate::sched::Wait;
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
@@ -110,6 +110,19 @@ pub(super) fn stream<'a>(s: TcpStream) -> Value<'a> {
     wrap(Obj::Stream(RefCell::new(Some(s)), RefCell::new(Vec::new())))
 }
 
+fn fake_stream<'a>(s: TcpStream, addrs: Option<Addrs>) -> Value<'a> {
+    let v = stream(s);
+    if let (Value::Net(n), Some(a)) = (&v, addrs) {
+        let _ = n.addrs.set(a);
+    }
+    v
+}
+
+fn datagram<'a>(from: String, d: &[u8]) -> Value<'a> {
+    let fields = vec![(Rc::from("from"), string(from)), (Rc::from("data"), bytes(d.to_vec())), (Rc::from("text"), text(d))];
+    ok(Value::Record(Rc::new(Rec { name: "Datagram".into(), fields })))
+}
+
 fn text<'a>(b: &[u8]) -> Value<'a> {
     string(String::from_utf8_lossy(b).into_owned())
 }
@@ -166,6 +179,7 @@ impl<'a> Interp<'a> {
             Obj::Stream(s, _) => s.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::Udp(u, _) => u.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::FakeListener(l) => l.try_borrow().ok().and_then(|x| x.as_ref().map(|x| x.signal.fd())),
+            Obj::FakeUdp(u, _) => u.try_borrow().ok().and_then(|x| x.as_ref().map(|x| x.signal.fd())),
             Obj::Tls(..) | Obj::Cap(_) => None,
         };
         if let Some(fd) = fd {
@@ -207,12 +221,14 @@ impl<'a> Interp<'a> {
                     return Ok(Some(denied(&a, p)));
                 }
                 if let Some(fake) = &p.fake {
-                    if m == "net_udp" {
-                        return Ok(Some(other(format!("{a}: the fake network has no UDP"))));
-                    }
-                    let made = fake.lock().unwrap_or_else(|e| e.into_inner()).listen(&h, port, backlog);
+                    let mut fake = fake.lock().unwrap_or_else(|e| e.into_inner());
+                    let made = if m == "net_udp" {
+                        fake.bind_udp(&h, port).map(|u| u.map(|u| Obj::FakeUdp(RefCell::new(Some(u)), p.clone())))
+                    } else {
+                        fake.listen(&h, port, backlog).map(|l| l.map(|l| Obj::FakeListener(RefCell::new(Some(l)))))
+                    };
                     match made {
-                        Ok(Some(l)) => ok(wrap(Obj::FakeListener(RefCell::new(Some(l))))),
+                        Ok(Some(x)) => ok(wrap(x)),
                         Ok(None) => other(format!("{a}: address already in use")),
                         Err(e) => io_err(&a, &e),
                     }
@@ -271,6 +287,11 @@ impl<'a> Interp<'a> {
                 l.borrow_mut().take();
                 Value::Unit
             }
+            (Obj::FakeUdp(u, _), "sock_close") => {
+                self.forget_socket(o);
+                u.borrow_mut().take();
+                Value::Unit
+            }
             (Obj::Stream(s, _), "sock_close") => {
                 self.forget_socket(o);
                 s.borrow_mut().take();
@@ -283,6 +304,21 @@ impl<'a> Interp<'a> {
             }
             (Obj::FakeListener(l), "sock_local_addr") => string(l.borrow().as_ref().map(|x| x.addr()).unwrap_or_default()),
             (Obj::FakeListener(l), "sock_port") => Value::Int(l.borrow().as_ref().map_or(0, |x| i64::from(x.port))),
+            (Obj::FakeUdp(u, _), "sock_local_addr") => string(u.borrow().as_ref().map(|x| x.addr()).unwrap_or_default()),
+            (Obj::FakeUdp(u, _), "sock_port") => Value::Int(u.borrow().as_ref().map_or(0, |x| i64::from(x.port))),
+            (Obj::Stream(..) | Obj::Tls(..), "sock_local_addr" | "sock_port" | "tcp_peer_addr") if o.addrs.get().is_some() => {
+                let open = match &o.obj {
+                    Obj::Stream(s, _) => s.borrow().is_some(),
+                    Obj::Tls(c, _) => c.try_borrow().map_or(true, |c| c.is_some()),
+                    _ => false,
+                };
+                let (local, peer) = o.addrs.get().filter(|_| open).map(|(l, p)| (l.as_str(), p.as_str())).unwrap_or_default();
+                match m {
+                    "sock_port" => Value::Int(split_addr(local).map_or(0, |(_, p)| i64::from(p))),
+                    "tcp_peer_addr" => string(peer),
+                    _ => string(local),
+                }
+            }
             (_, "sock_local_addr" | "sock_port") => {
                 let a = match &o.obj {
                     Obj::Listener(l) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
@@ -290,7 +326,7 @@ impl<'a> Interp<'a> {
                     Obj::Udp(u, _) => u.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::TlsListener(l, _) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::Tls(c, _) => c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.local_addr().ok())),
-                    Obj::Cap(_) | Obj::FakeListener(_) => None,
+                    Obj::Cap(_) | Obj::FakeListener(_) | Obj::FakeUdp(..) => None,
                 };
                 if m == "sock_port" {
                     Value::Int(a.map_or(0, |x| i64::from(x.port())))
@@ -361,7 +397,7 @@ impl<'a> Interp<'a> {
                     Err(e) => e,
                 }
             }
-            (Obj::Udp(_, p), "udp_send_to" | "udp_send_text_to") => {
+            (Obj::Udp(_, p) | Obj::FakeUdp(_, p), "udp_send_to" | "udp_send_text_to") => {
                 let data = if m == "udp_send_to" { bytes_arg(a0) } else { Rc::new(str_of(a0).as_bytes().to_vec()) };
                 let to = str_of(a1);
                 let Some((h, port)) = split_addr(&to) else { return Ok(Some(bad_addr(&to))) };
@@ -370,7 +406,7 @@ impl<'a> Interp<'a> {
                 }
                 self.udp_send(o, &data, &to, span)?
             }
-            (Obj::Udp(..), "udp_recv_from") => {
+            (Obj::Udp(..) | Obj::FakeUdp(..), "udp_recv_from") => {
                 let n = self.count_arg(a0, span)?.max(1);
                 self.udp_recv(o, n, span)?
             }
@@ -381,13 +417,13 @@ impl<'a> Interp<'a> {
 
     fn connect(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> R<'a, Value<'a>> {
         Ok(match self.connect_tcp(p, addr, limit, span)? {
-            Ok(s) => ok(stream(s)),
+            Ok((s, addrs)) => ok(fake_stream(s, addrs)),
             Err(e) => e,
         })
     }
 
     /// Check the policy, resolve and connect; the error is a `Result.Err(NetError)` value.
-    pub(super) fn connect_tcp(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> Step<'a, TcpStream> {
+    pub(super) fn connect_tcp(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> Step<'a, (TcpStream, Option<Addrs>)> {
         let Some((h, port)) = split_addr(addr) else { return Ok(Err(bad_addr(addr))) };
         if !p.allows(&h, port) {
             return Ok(Err(denied(addr, p)));
@@ -395,7 +431,7 @@ impl<'a> Interp<'a> {
         if let Some(fake) = &p.fake {
             let made = fake.lock().unwrap_or_else(|e| e.into_inner()).connect(&h, port);
             return Ok(match made {
-                Ok(Some(s)) => Ok(s),
+                Ok(Some((s, addrs))) => Ok((s, Some(addrs))),
                 Ok(None) => Err(net_err("NetRefused", "target", string(addr))),
                 Err(e) => Err(io_err(addr, &e)),
             });
@@ -424,7 +460,7 @@ impl<'a> Interp<'a> {
         let mut poll = Poll { deadline: Instant::now().checked_add(limit), hard: None };
         loop {
             match rx.try_recv() {
-                Ok(Ok(s)) => return Ok(Ok(s)),
+                Ok(Ok(s)) => return Ok(Ok((s, None))),
                 Ok(Err(e)) => return Ok(Err(io_err(addr, &e))),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     if !self.io_pause(&format!("connect to {addr}"), signal.fd(), false, &mut poll, span)? {
@@ -443,8 +479,8 @@ impl<'a> Interp<'a> {
                 return Ok(Err(timed_out("accept")));
             }
             let Some(x) = l.borrow().clone() else { return Ok(Err(closed())) };
-            if let Some(s) = x.take() {
-                return Ok(Ok(stream(s)));
+            if let Some((s, addrs)) = x.take() {
+                return Ok(Ok(fake_stream(s, Some(addrs))));
             }
             let fd = x.signal.fd();
             drop(x);
@@ -596,6 +632,15 @@ impl<'a> Interp<'a> {
     }
 
     fn udp_send(&mut self, o: &NetObj, data: &[u8], to: &str, span: Span) -> R<'a, Value<'a>> {
+        if let Obj::FakeUdp(u, p) = &o.obj {
+            let Some(from) = u.borrow().clone() else { return Ok(closed()) };
+            let (Some(fake), Some((h, port))) = (&p.fake, split_addr(to)) else { return Ok(bad_addr(to)) };
+            if data.len() > 65507 {
+                return Ok(other(format!("{to}: the datagram is larger than 65507 bytes")));
+            }
+            fake.lock().unwrap_or_else(|e| e.into_inner()).send(&from, &h, port, data);
+            return Ok(ok(Value::Int(data.len() as i64)));
+        }
         let Obj::Udp(u, _) = &o.obj else { return Ok(closed()) };
         let mut p = Poll::new(o);
         loop {
@@ -616,7 +661,25 @@ impl<'a> Interp<'a> {
         }
     }
 
+    fn fake_recv(&mut self, u: &RefCell<Option<std::sync::Arc<FakeUdp>>>, o: &NetObj, n: usize, span: Span) -> R<'a, Value<'a>> {
+        let mut p = Poll::new(o);
+        loop {
+            let Some(x) = u.borrow().clone() else { return Ok(closed()) };
+            if let Some((from, d)) = x.take() {
+                return Ok(datagram(from, &d[..d.len().min(n)]));
+            }
+            let fd = x.signal.fd();
+            drop(x);
+            if !self.io_pause("receive a UDP datagram", fd, false, &mut p, span)? {
+                return Ok(timed_out("recv_from"));
+            }
+        }
+    }
+
     fn udp_recv(&mut self, o: &NetObj, n: usize, span: Span) -> R<'a, Value<'a>> {
+        if let Obj::FakeUdp(u, _) = &o.obj {
+            return self.fake_recv(u, o, n, span);
+        }
         let Obj::Udp(u, _) = &o.obj else { return Ok(closed()) };
         let mut p = Poll::new(o);
         // Windows fails a receive that is shorter than the datagram (`WSAEMSGSIZE`) where Unix
@@ -628,11 +691,7 @@ impl<'a> Interp<'a> {
                 Some(x) => (x.recv_from(&mut buf), iowait::fd(x)),
             };
             match r {
-                Ok((k, from)) => {
-                    let d = &buf[..k.min(n)];
-                    let fields = vec![(Rc::from("from"), string(from.to_string())), (Rc::from("data"), bytes(d.to_vec())), (Rc::from("text"), text(d))];
-                    return Ok(ok(Value::Record(Rc::new(Rec { name: "Datagram".into(), fields }))));
-                }
+                Ok((k, from)) => return Ok(datagram(from.to_string(), &buf[..k.min(n)])),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     if !self.io_pause("receive a UDP datagram", fd, false, &mut p, span)? {
                         return Ok(timed_out("recv_from"));

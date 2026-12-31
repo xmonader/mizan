@@ -142,13 +142,17 @@ server below `co.uk` could set a cookie for all of `co.uk`.
 ## `Net.fake()`
 
 An in-memory network for tests: nothing leaves the process and no port of the machine is used.
-`listen`, `connect` and everything done with their streams work as on the real network, TLS
+`listen`, `connect`, `udp` and everything done with their sockets work as on the real network, TLS
 with `tls_upgrade` and `upgrade` and `std.http` included, and `only` and `only_port` narrow it
 in the same way. Each `Net.fake()` is a network of its own. A connection is refused when nothing
 listens at its port for that host (a listener on `0.0.0.0` takes any host; `localhost` and
 `127.0.0.1` are one host) or when 128 connections wait to be accepted. Port 0 picks a free
-port. The `peer_addr` and `local_addr` of a stream are empty, and there is no UDP and no
-`tls_listen`. Native programs need Unix for it, as for all networking.
+port.
+
+There is one machine in it, so a stream's addresses use the host that was connected to, with
+`127.0.0.1` for `localhost`; the client's port is picked from 32768 up. A datagram that nothing is
+bound to receive, or that finds 128 waiting, is lost, and `send_to` succeeds all the same, as with
+UDP. There is no `tls_listen`. Native programs need Unix for it, as for all networking.
 
 ```mizan fragment
 let net = Net.fake()
@@ -433,7 +437,7 @@ whole `Bytes` values.
 | HTTP/1.1 client: Content-Length, chunked, read-to-close bodies | done |
 | HTTP/1.1 server: router, keep-alive, strict parsing, 400 / 408 / 413 / 431 / 501 / 505, `max_requests` | done |
 | Tests over real loopback sockets (`crates/mizan-cli/tests/net.rs`) | done |
-| `Net.fake()` (in-memory network for tests) | done: no UDP, no `tls_listen` |
+| `Net.fake()` (in-memory network for tests) | done: no `tls_listen` |
 | Scope deadline applied to socket operations | done |
 | Narrowing by resolved address or CIDR; `client()` / `server()` split | not yet |
 | Named-argument form `only(host:)` from DESIGN.md | not yet (positional) |

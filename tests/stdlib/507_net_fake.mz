@@ -4,12 +4,21 @@
 // expect-output: NetOther(message: "0.0.0.0:80: address already in use")
 // expect-output: another network: refused: localhost:80
 // expect-output: narrowed: NetDenied(target: "example.com:80 (this Net allows host localhost)")
-// expect-output: NetOther(message: "127.0.0.1:0: the fake network has no UDP")
 // expect-output: queued 128, then refused: localhost:80
 // expect-output: after close: true, refused: localhost:80
 // expect-output: 49152 true
 // expect-output: 200 hello /x
 // expect-output: 200 hello /y
+// expect-output: client 127.0.0.1:32768 -> 127.0.0.1:5432
+// expect-output: server 127.0.0.1:5432 -> 127.0.0.1:32768
+// expect-output: db.test:5432 true
+// expect-output: udp 127.0.0.1:53, sent 4 from 127.0.0.1:49152 "ping"
+// expect-output: reply po from 127.0.0.1:53
+// expect-output: nobody there: 4
+// expect-output: NetOther(message: "localhost:53: address already in use")
+// expect-output: NetDenied(target: "other:53 (this Net allows host localhost)")
+// expect-output: NetTimeout(op: "recv_from")
+// expect-output: NetClosed
 import std.net.{Net, NetError, TcpListener, TcpStream}
 import std.http.{Request, Response, HttpError, HttpServer, HttpClient, HttpCall}
 
@@ -49,10 +58,6 @@ fn sockets(sys: System) -> Result[Unit, NetError] {
   }
   sys.out.print_line("another network: ${refused(Net.fake(), addr: "localhost:80")}")
   sys.out.print_line("narrowed: ${refused(net.only("localhost"), addr: "example.com:80")}")
-  match net.udp("127.0.0.1:0") {
-    Ok(_) => sys.out.print_line("udp")
-    Err(e) => sys.out.print_line("${e}")
-  }
   var waiting = []
   var last = ""
   for _ in 0..<200 {
@@ -98,12 +103,67 @@ fn http(sys: System) -> Result[Unit, HttpError] {
   }
 }
 
+fn addresses(sys: System) -> Result[Unit, NetError] {
+  let net = Net.fake()
+  let listener = net.listen("0.0.0.0:5432")?
+  let c = net.connect("localhost:5432")?
+  let s = listener.accept()?
+  sys.out.print_line("client ${c.local_addr()} -> ${c.peer_addr()}")
+  sys.out.print_line("server ${s.local_addr()} -> ${s.peer_addr()}")
+  let named = net.connect("db.test:5432")?
+  sys.out.print_line("${named.peer_addr()} ${named.local_addr().starts_with("db.test:")}")
+  Ok(())
+}
+
+fn datagrams(sys: System) -> Result[Unit, NetError] {
+  let net = Net.fake()
+  let server = net.udp("0.0.0.0:53")?
+  let client = net.udp("127.0.0.1:0")?
+  let sent = client.send_text_to("ping", "localhost:53")?
+  let got = server.recv_from(100)?
+  sys.out.print_line(
+    "udp 127.0.0.1:${server.port()}, sent ${sent} from ${got.from} \"${got.text}\"",
+  )
+  // A datagram longer than the receiver asked for is cut off.
+  let _ = server.send_text_to("pong", got.from)?
+  let reply = client.recv_from(2)?
+  sys.out.print_line("reply ${reply.text} from ${reply.from}")
+  sys.out.print_line("nobody there: ${client.send_text_to("lost", "127.0.0.1:54")?}")
+  match net.udp("localhost:53") {
+    Ok(_) => sys.out.print_line("bound twice")
+    Err(e) => sys.out.print_line("${e}")
+  }
+  match net.only("localhost").udp("localhost:0")?.send_text_to("x", "other:53") {
+    Ok(_) => sys.out.print_line("sent")
+    Err(e) => sys.out.print_line("${e}")
+  }
+  client.set_timeout(20.millis)
+  match client.recv_from(10) {
+    Ok(d) => sys.out.print_line(d.text)
+    Err(e) => sys.out.print_line("${e}")
+  }
+  client.close()
+  match client.recv_from(10) {
+    Ok(d) => sys.out.print_line(d.text)
+    Err(e) => sys.out.print_line("${e}")
+  }
+  Ok(())
+}
+
 fn main(sys: System) -> Unit {
   match sockets(sys) {
     Ok(_) => {}
     Err(e) => sys.out.print_line("${e}")
   }
   match http(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("${e}")
+  }
+  match addresses(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("${e}")
+  }
+  match datagrams(sys) {
     Ok(_) => {}
     Err(e) => sys.out.print_line("${e}")
   }

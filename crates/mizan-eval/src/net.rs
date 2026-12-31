@@ -2,7 +2,7 @@
 //! `only(host)` and `only_port(p)` narrow; sockets are reference counted and closed when the
 //! last copy is dropped (or at once by `close()`).
 use crate::iowait::{self, Raise, Signal};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,13 +21,18 @@ pub struct Policy {
     pub fake: Option<Arc<Mutex<Fake>>>,
 }
 
-/// The network of `Net.fake()`: its listeners. A connection is a connected pair of streams, so
-/// that everything done with a stream works as on the real network.
+/// The network of `Net.fake()`: its listeners and UDP sockets. A connection is a connected pair
+/// of streams, so that everything done with a stream works as on the real network.
 #[derive(Default)]
 pub struct Fake {
     listeners: Vec<Weak<FakeListener>>,
+    udp: Vec<Weak<FakeUdp>>,
     ports: u16,
+    clients: u16,
 }
+
+/// The local and the peer address of one end of a fake connection.
+pub type Addrs = (String, String);
 
 impl std::fmt::Debug for Fake {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -35,16 +40,26 @@ impl std::fmt::Debug for Fake {
     }
 }
 
-/// How many connections a listener of a fake network holds that nothing has accepted yet, at
-/// most.
+/// How many connections a listener of a fake network holds that nothing has accepted yet, and
+/// how many datagrams a UDP socket of one holds, at most.
 const FAKE_BACKLOG: i64 = 128;
 
 pub struct FakeListener {
     pub host: String,
     pub port: u16,
     room: usize,
-    queue: Mutex<VecDeque<TcpStream>>,
+    queue: Mutex<VecDeque<(TcpStream, Addrs)>>,
     /// Raised once for each connection in the queue.
+    raise: Raise,
+    pub signal: Signal,
+}
+
+pub struct FakeUdp {
+    pub host: String,
+    pub port: u16,
+    /// The datagrams and where they came from.
+    queue: Mutex<VecDeque<(String, Vec<u8>)>>,
+    /// Raised once for each datagram in the queue.
     raise: Raise,
     pub signal: Signal,
 }
@@ -62,6 +77,34 @@ fn serves(bound: &str, host: &str) -> bool {
     wild(bound) || bound.eq_ignore_ascii_case(host) || loopback(bound) && loopback(host)
 }
 
+fn show_addr(host: &str, port: u16) -> String {
+    match host.contains(':') {
+        true => format!("[{host}]:{port}"),
+        false => format!("{host}:{port}"),
+    }
+}
+
+/// The address a peer sees for `host`: there is one machine, so a wildcard and `localhost` are
+/// its loopback address.
+fn seen(host: &str, port: u16) -> String {
+    let host = if wild(host) || host.eq_ignore_ascii_case("localhost") { "127.0.0.1" } else { host };
+    show_addr(host, port)
+}
+
+/// `port`, or for 0 a free one; `None` when it is taken.
+fn free_port(port: u16, next: &mut u16, taken: impl Fn(u16) -> bool) -> Option<u16> {
+    if port != 0 {
+        return (!taken(port)).then_some(port);
+    }
+    loop {
+        let p = 49152 + *next % 16000;
+        *next = next.wrapping_add(1);
+        if !taken(p) {
+            return Some(p);
+        }
+    }
+}
+
 impl Fake {
     fn find(&self, port: u16, takes: impl Fn(&FakeListener) -> bool) -> Option<Arc<FakeListener>> {
         self.listeners.iter().filter_map(Weak::upgrade).find(|l| l.port == port && takes(l))
@@ -70,21 +113,10 @@ impl Fake {
     /// `None` when another listener has the address.
     pub fn listen(&mut self, host: &str, port: u16, backlog: i64) -> std::io::Result<Option<Arc<FakeListener>>> {
         self.listeners.retain(|l| l.strong_count() > 0);
-        let taken = |f: &Fake, p: u16| f.find(p, |l| wild(host) || serves(&l.host, host)).is_some();
-        let port = if port != 0 {
-            if taken(self, port) {
-                return Ok(None);
-            }
-            port
-        } else {
-            loop {
-                let p = 49152 + self.ports % 16000;
-                self.ports = self.ports.wrapping_add(1);
-                if !taken(self, p) {
-                    break p;
-                }
-            }
-        };
+        let mut next = self.ports;
+        let free = free_port(port, &mut next, |p| self.find(p, |l| wild(host) || serves(&l.host, host)).is_some());
+        self.ports = next;
+        let Some(port) = free else { return Ok(None) };
         let (raise, signal) = iowait::signal()?;
         let room = backlog.min(FAKE_BACKLOG) as usize;
         let l = Arc::new(FakeListener { host: host.to_string(), port, room, queue: Mutex::default(), raise, signal });
@@ -92,9 +124,37 @@ impl Fake {
         Ok(Some(l))
     }
 
+    fn find_udp(&self, port: u16, takes: impl Fn(&FakeUdp) -> bool) -> Option<Arc<FakeUdp>> {
+        self.udp.iter().filter_map(Weak::upgrade).find(|u| u.port == port && takes(u))
+    }
+
+    /// `None` when another socket has the address.
+    pub fn bind_udp(&mut self, host: &str, port: u16) -> std::io::Result<Option<Arc<FakeUdp>>> {
+        self.udp.retain(|u| u.strong_count() > 0);
+        let mut next = self.ports;
+        let free = free_port(port, &mut next, |p| self.find_udp(p, |u| wild(host) || serves(&u.host, host)).is_some());
+        self.ports = next;
+        let Some(port) = free else { return Ok(None) };
+        let (raise, signal) = iowait::signal()?;
+        let u = Arc::new(FakeUdp { host: host.to_string(), port, queue: Mutex::default(), raise, signal });
+        self.udp.push(Arc::downgrade(&u));
+        Ok(Some(u))
+    }
+
+    /// Like UDP, this does not say whether anything received the datagram: without a socket at
+    /// the address, or with a full queue there, it is lost.
+    pub fn send(&self, from: &FakeUdp, host: &str, port: u16, data: &[u8]) {
+        let Some(to) = self.find_udp(port, |u| serves(&u.host, host)) else { return };
+        let mut q = to.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() < FAKE_BACKLOG as usize {
+            q.push_back((seen(if wild(&from.host) { host } else { &from.host }, from.port), data.to_vec()));
+            to.raise.raise();
+        }
+    }
+
     /// The client's end of a new connection; `None` when nothing listens there or its queue is
     /// full.
-    pub fn connect(&self, host: &str, port: u16) -> std::io::Result<Option<TcpStream>> {
+    pub fn connect(&mut self, host: &str, port: u16) -> std::io::Result<Option<(TcpStream, Addrs)>> {
         let Some(l) = self.find(port, |l| serves(&l.host, host)) else { return Ok(None) };
         let mut q = l.queue.lock().unwrap_or_else(|e| e.into_inner());
         if q.len() >= l.room {
@@ -102,14 +162,16 @@ impl Fake {
         }
         let (client, server) = stream_pair()?;
         server.set_nonblocking(true)?;
-        q.push_back(server);
+        let from = seen(host, 32768 + self.clients % 16000);
+        self.clients = self.clients.wrapping_add(1);
+        q.push_back((server, (seen(host, port), from.clone())));
         l.raise.raise();
-        Ok(Some(client))
+        Ok(Some((client, (from, seen(host, port)))))
     }
 }
 
 impl FakeListener {
-    pub fn take(&self) -> Option<TcpStream> {
+    pub fn take(&self) -> Option<(TcpStream, Addrs)> {
         let s = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
         if s.is_some() {
             self.signal.clear();
@@ -118,10 +180,21 @@ impl FakeListener {
     }
 
     pub fn addr(&self) -> String {
-        match self.host.contains(':') {
-            true => format!("[{}]:{}", self.host, self.port),
-            false => format!("{}:{}", self.host, self.port),
+        show_addr(&self.host, self.port)
+    }
+}
+
+impl FakeUdp {
+    pub fn take(&self) -> Option<(String, Vec<u8>)> {
+        let d = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+        if d.is_some() {
+            self.signal.clear();
         }
+        d
+    }
+
+    pub fn addr(&self) -> String {
+        show_addr(&self.host, self.port)
     }
 }
 
@@ -225,6 +298,7 @@ pub enum Obj {
     /// The stream and the bytes read but not yet consumed (`read_line` reads ahead).
     Stream(RefCell<Option<TcpStream>>, RefCell<Vec<u8>>),
     Udp(RefCell<Option<UdpSocket>>, Policy),
+    FakeUdp(RefCell<Option<Arc<FakeUdp>>>, Policy),
     /// A TCP listener whose connections are TLS servers with this configuration.
     TlsListener(RefCell<Option<TcpListener>>, std::sync::Arc<mizan_tls::ServerConfig>),
     /// A TLS session and the plaintext read but not yet consumed.
@@ -238,13 +312,15 @@ pub struct NetObj {
     pub timeout: Cell<Option<Duration>>,
     /// No operation on the socket may go on after this, whatever `timeout` says.
     pub deadline: Cell<Option<Instant>>,
+    /// The addresses of a stream of a fake network, which its socket does not have.
+    pub addrs: OnceCell<Addrs>,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 impl NetObj {
     pub fn new(obj: Obj) -> NetObj {
-        NetObj { id: NEXT.fetch_add(1, Ordering::Relaxed), obj, timeout: Cell::new(None), deadline: Cell::new(None) }
+        NetObj { id: NEXT.fetch_add(1, Ordering::Relaxed), obj, timeout: Cell::new(None), deadline: Cell::new(None), addrs: OnceCell::new() }
     }
 
     pub fn show(&self) -> String {
@@ -252,7 +328,7 @@ impl NetObj {
             Obj::Cap(p) => format!("<Net: {}>", p.describe()),
             Obj::Listener(_) | Obj::FakeListener(_) => format!("<tcp listener #{}>", self.id),
             Obj::Stream(..) => format!("<tcp stream #{}>", self.id),
-            Obj::Udp(..) => format!("<udp socket #{}>", self.id),
+            Obj::Udp(..) | Obj::FakeUdp(..) => format!("<udp socket #{}>", self.id),
             Obj::TlsListener(..) => format!("<tls listener #{}>", self.id),
             Obj::Tls(..) => format!("<tls stream #{}>", self.id),
         }

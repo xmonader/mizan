@@ -199,13 +199,15 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
     const char *fail = NULL;
     int64_t limit = mz_tls_limit(cfg, has_cfg);
     int64_t end = mz_after_ms(limit);
-    int fd = mz_connect_tcp(NET(r), addr, limit, site, &err, &fail);
+    char *addrs[2] = {NULL, NULL};
+    int fd = mz_connect_tcp(NET(r), addr, limit, site, &err, &fail, addrs);
     if (fd < 0) {
         free(host); mzt_client_free(client);
         if (fail) mz_block_panic(fail, site);
         return mz_tls_net(err);
     }
     V v = mz_tls_client(client, fd, sn ? STR(*sn)->s : host, sn ? (size_t)STR(*sn)->len : strlen(host), end, site);
+    mz_net_addrs(v, addrs);
     free(host);
     return v;
 }
@@ -221,9 +223,13 @@ static int mz_tls_take_fd(MzNet *c) {
     mz_unlock();
     return fd;
 }
-/* The new stream of an upgrade keeps the old one's timeout and deadline. */
+/* The new stream of an upgrade keeps the old one's timeout, deadline and fake addresses. */
 static void mz_tls_keep_limits(V v, const MzNet *c) {
     if (mz_is_var(v, VID_ERR)) return;
+    if (c->faddr[0]) {
+        NET(mz_vf(v, 0))->faddr[0] = mz_dupstr(c->faddr[0]);
+        NET(mz_vf(v, 0))->faddr[1] = mz_dupstr(c->faddr[1]);
+    }
     NET(mz_vf(v, 0))->timeout_ms = c->timeout_ms;
     NET(mz_vf(v, 0))->until_ns = c->until_ns;
 }
@@ -307,7 +313,7 @@ BI(tlsl_accept) {
     MzNet *l = NET(r);
     V err;
     const char *fail = NULL;
-    int fd = mz_accept_fd(l, site, &err, &fail);
+    int fd = mz_accept_fd(l, site, &err, &fail, NULL);
     if (fd == -2) mz_block_panic(fail, site);
     if (fd < 0) return mz_tls_net(err);
     return mz_tls_server(l->tls, fd, mz_after_ms(30000), site);

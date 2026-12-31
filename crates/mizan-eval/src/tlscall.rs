@@ -139,12 +139,22 @@ fn opt_bytes<'a>(b: Option<&[u8]>) -> Value<'a> {
     }
 }
 
-/// The new stream of an upgrade keeps the old one's timeout and deadline.
+/// The socket in an `Ok` result.
+fn opened<'v>(v: &'v Value) -> Option<&'v NetObj> {
+    let Value::Variant(x) = v else { return None };
+    match x.fields.first() {
+        Some((_, Value::Net(n))) => Some(n),
+        _ => None,
+    }
+}
+
+/// The new stream of an upgrade keeps the old one's timeout, deadline and fake addresses.
 fn keep_limits(v: &Value, old: &NetObj) {
-    if let Value::Variant(x) = v {
-        if let Some((_, Value::Net(n))) = x.fields.first() {
-            n.timeout.set(old.timeout.get());
-            n.deadline.set(old.deadline.get());
+    if let Some(n) = opened(v) {
+        n.timeout.set(old.timeout.get());
+        n.deadline.set(old.deadline.get());
+        if let Some(a) = old.addrs.get() {
+            let _ = n.addrs.set(a.clone());
         }
     }
 }
@@ -243,7 +253,7 @@ impl<'a> Interp<'a> {
                 }
                 Value::Unit
             }
-            (Obj::Tls(c, _), "tcp_peer_addr") => string(c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.peer_addr().ok())).map(|x| x.to_string()).unwrap_or_default()),
+            (Obj::Tls(c, _), "tcp_peer_addr") if o.addrs.get().is_none() => string(c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.peer_addr().ok())).map(|x| x.to_string()).unwrap_or_default()),
             (Obj::Tls(c, _), "tcp_shutdown") => {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(conn) = g.as_mut() {
@@ -303,13 +313,17 @@ impl<'a> Interp<'a> {
         // `handshake_timeout` bounds connecting and the handshake together.
         let limit = cfg.and_then(handshake_timeout);
         let end = limit.and_then(|d| Instant::now().checked_add(d));
-        let tcp = match self.connect_tcp(p, addr, limit.unwrap_or(HANDSHAKE), span)? {
+        let (tcp, addrs) = match self.connect_tcp(p, addr, limit.unwrap_or(HANDSHAKE), span)? {
             Ok(s) => s,
             Err(e) => return Ok(tls_err("TlsNet", vec![("error", inner(e))])),
         };
         let _ = tcp.set_nonblocking(true);
         let _ = tcp.set_nodelay(true);
-        self.tls_client(tcp, &client, &name, Poll::until(end.unwrap_or_else(|| Instant::now() + HANDSHAKE)), span)
+        let v = self.tls_client(tcp, &client, &name, Poll::until(end.unwrap_or_else(|| Instant::now() + HANDSHAKE)), span)?;
+        if let (Some(n), Some(a)) = (opened(&v), addrs) {
+            let _ = n.addrs.set(a);
+        }
+        Ok(v)
     }
 
     /// `net.tls_upgrade(stream, server_name, config)`: the client side of TLS on a connection
