@@ -253,6 +253,7 @@ impl<'a> Interp<'a> {
             return self.bytes_static(m, &a0, span);
         }
         Ok(match m {
+            "float_from_bits" => Value::Float(f64::from_bits(int(&a0) as u64)),
             "parse_float" => {
                 let s = str_of(&a0);
                 match s.parse::<f64>() {
@@ -509,6 +510,7 @@ impl<'a> Interp<'a> {
         Ok(Some(match m {
             "powf" => Value::Float(crate::pow::pow(f, flt(a0))),
             "is_nan" => Value::Bool(f.is_nan()),
+            "float_bits" => Value::Int(f.to_bits() as i64),
             "format_float" => {
                 let p = int(a0);
                 if !(0..=30).contains(&p) {

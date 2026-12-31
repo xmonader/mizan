@@ -1,0 +1,10 @@
+// The bits of a `Float64`, and the number with given bits.
+// expect-output: 4607182418800017408 -9223372036854775808 9218868437227405312
+// expect-output: 1.0 true true
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${1.0.to_bits()} ${(-0.0).to_bits()} ${(1.0 / 0.0).to_bits()}")
+  let nan = Float64.from_bits(9221120237041090561)
+  sys.out.print_line(
+    "${Float64.from_bits(4607182418800017408)} ${nan.is_nan()} ${nan.to_bits() == 9221120237041090561}",
+  )
+}

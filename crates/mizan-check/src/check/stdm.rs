@@ -114,6 +114,7 @@ impl<'a> Ck<'a> {
             (Float, "clamp") => pure(vec![Float, Float], Float, "clamp"),
             (Float, "pow") => pure(vec![Float], Float, "powf"),
             (Float, "format") => pure(vec![Int], Str, "format_float"),
+            (Float, "to_bits") => pure(vec![], Int, "float_bits"),
             (Float, "is_nan") => pure(vec![], Bool, "is_nan"),
             // Written in Mizan (core.mz), so every backend computes the same bits.
             (Float, "ln" | "exp" | "log10" | "log2" | "log1p" | "expm1" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "cbrt") => pure(vec![], Float, name),
@@ -426,6 +427,7 @@ impl<'a> Ck<'a> {
         let pair = |a: Ty, b: Ty| Ty::Tuple(vec![a, b]);
         let (ps, ret, res): (Vec<Ty>, Ty, &str) = match (tn, name) {
             ("Float64", "parse") => (vec![Ty::Str], Ty::result(Ty::Float, Ty::Str), "parse_float"),
+            ("Float64", "from_bits") => (vec![Ty::Int], Ty::Float, "float_from_bits"),
             ("Bool", "parse") => (vec![Ty::Str], Ty::result(Ty::Bool, Ty::Str), "parse_bool"),
             ("String", "from_codes") => (vec![Ty::list(Ty::Int)], Ty::Str, "from_codes"),
             ("Bytes", "empty") => (vec![], Ty::named("Bytes"), "bytes_empty"),

@@ -2273,6 +2273,8 @@ BI(to_float) {
     if (MZ_ISINT(r.t)) return mz_float((double)r.u.i);
     mz_nomethod("to_float", r, site);
 }
+BI(float_bits) { UNUSED; int64_t n; if (r.t != T_FLOAT) mz_nomethod("to_bits", r, site); memcpy(&n, &r.u.f, sizeof n); return mz_int(n); }
+static V mz_s_float_from_bits(V a0, V a1, const char *site) { (void)a1; (void)site; double f; int64_t n = a0.u.i; memcpy(&f, &n, sizeof f); return mz_float(f); }
 BI(sqrt) { UNUSED; if (r.t == T_FLOAT) return mz_float(sqrt(r.u.f)); mz_nomethod("sqrt", r, site); }
 BI(floor) { UNUSED; if (r.t == T_FLOAT) return mz_float(floor(r.u.f)); mz_nomethod("floor", r, site); }
 BI(ceil) { UNUSED; if (r.t == T_FLOAT) return mz_float(ceil(r.u.f)); mz_nomethod("ceil", r, site); }
