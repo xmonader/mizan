@@ -37,7 +37,7 @@ fn main(sys: System) -> Unit {
 | `stdin_pipe` | its input is what `child.write` sends, until `child.close_input` |
 | `stdin_inherit` | it reads this program's input (and is then `foreground`) |
 | `stdout(to)`, `stderr(to)` | `Capture`, `Inherit`, `Discard`, or for errors `Merge` |
-| `limit(bytes)` | the most that `output` keeps of each stream (64 MiB without it) |
+| `limit(bytes)` | the most that `output` accepts of each stream (64 MiB without it): more is the error `ProcessTooMuchOutput` and the program is killed; nothing is cut off |
 | `timeout(after)` | kill it when it has not ended by then |
 | `foreground` | stay in this program's process group |
 | `pipe(next)` | the pipeline `self \| next` |
@@ -81,5 +81,6 @@ it ends; with `echo` it first copies its input. A program that is not listed doe
 
 ## Targets
 
-Interpreter, C and LLVM on Linux and macOS. On Windows and WebAssembly a program that uses
-`Command` or a `Process` does not build.
+Interpreter, C and LLVM on Linux and macOS. A native Windows or WebAssembly program that uses
+`sys.process` does not build. On Windows `mizan run` has `process.run`; starting a `Command`
+there fails when it is run.

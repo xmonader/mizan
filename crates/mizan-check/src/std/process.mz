@@ -201,8 +201,8 @@ impl Command {
   // inherit it.
   pub fn stderr(self, to: Stdio) -> Command = self with { err: Some(to) }
 
-  // The most bytes that `output` keeps of each of the two outputs (64 MiB without this), and
-  // the longest line of `Child.read_line`.
+  // The most bytes that `output` accepts of each of the two outputs (64 MiB without this), and
+  // the longest line of `Child.read_line`. More is an error, and the program is killed.
   pub fn limit(self, bytes: Int) -> Command = self with { most: bytes }
 
   // Kills the program, and what it has started, when it has not ended after `after`.
