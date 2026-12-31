@@ -487,7 +487,7 @@ impl Loader<'_> {
                     }));
                 }
             }
-            let d = crate::expand(fid, &text, &mut m, &mut self.next_id, &imported);
+            let d = crate::expand(fid, &text, &mut m, &mut self.next_id, &imported, Some(&self.pkgs[pkg].dir));
             for x in d {
                 // A diagnostic in an imported macro's body is reported once, by its own module.
                 if !self.diags.iter().any(|y| y.code == x.code && y.span == x.span && y.message == x.message) {

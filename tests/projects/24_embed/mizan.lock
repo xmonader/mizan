@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "theme"
+version = "0.1.0"
+source = "path+theme"
+hash = "sha256:da5244402c904e61a10ae4a192b92f9031639e7346c604bcabed47284384ca01"
+dependencies = []

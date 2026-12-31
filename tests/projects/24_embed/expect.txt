@@ -1,0 +1,3 @@
+cmd: run
+expect-output: <h1>home</h1>
+expect-output: h1 { color: teal }

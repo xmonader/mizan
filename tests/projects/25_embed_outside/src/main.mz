@@ -1,0 +1,10 @@
+module main
+
+macro fn read(p: Expr) -> Expr = quote { embed_text!($p) }
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(embed_text!("../24_embed/assets/home.html"))
+  sys.out.print_line(embed_text!(".env"))
+  sys.out.print_line(embed_text!("assets/none.txt"))
+  sys.out.print_line(read!("mizan.toml"))
+}

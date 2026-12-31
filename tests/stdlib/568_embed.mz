@@ -1,0 +1,21 @@
+// `embed_text!` and `embed_bytes!` put files of the project into the program.
+// expect-output: <p>héllo ${not} "quoted" \ </p>
+// expect-output: 256 32640 0 255
+// expect-output: true
+// expect-output: twice: 64
+const PAGE: String = embed_text!("568_embed/page.txt")
+
+const RAW: Bytes = embed_bytes!("568_embed/bytes.bin")
+
+macro fn doubled(e: Expr) -> Expr = quote { $e + $e }
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(PAGE.trim())
+  var sum = 0
+  for b in RAW {
+    sum += b
+  }
+  sys.out.print_line("${RAW.len()} ${sum} ${RAW[0]} ${RAW[255]}")
+  sys.out.print_line("${embed_bytes!("568_embed/page.txt") == Bytes.from_text(PAGE)}")
+  sys.out.print_line("twice: ${doubled!(embed_text!("568_embed/page.txt")).len()}")
+}

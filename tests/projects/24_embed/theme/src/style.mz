@@ -1,0 +1,3 @@
+module style
+
+pub fn sheet() -> String = embed_text!("assets/site.css").trim()

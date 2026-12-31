@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `embed_text!("path")` and `embed_bytes!("path")` put a file of the project into the program.
 - `std.compress` has Zstandard: `Zstd.compress` and `Zstd.decompress` with a size limit.
 - `pkg/html`: an HTML5 parser, CSS selectors, writing and an allow-list sanitiser.
 - A type that lacks a trait gives one error, with the reason down to the innermost type: "`List[T]`

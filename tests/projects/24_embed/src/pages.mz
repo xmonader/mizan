@@ -1,0 +1,3 @@
+module pages
+
+pub fn home() -> String = embed_text!("assets/home.html").trim()

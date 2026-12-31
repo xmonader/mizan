@@ -1,0 +1,6 @@
+cmd: check
+expect-error: M1113
+expect-error: M1113
+expect-error: M1113
+expect-error: M1113
+expect-stderr: must be a relative path inside the project

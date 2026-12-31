@@ -252,14 +252,22 @@ fn git_package(tree: &GitTree, target: &Path, asked: &str) -> Result<Located, St
     Ok((plain(dir), source, Some(rev.clone()), id, (None, None)))
 }
 
-/// Files that make up a package's content: `mizan.toml` and `src/**/*.mz`, as `/` paths.
+/// Files that make up a package's content: `mizan.toml`, `src/**/*.mz` and the files that
+/// those embed, as `/` paths.
 pub fn package_files(dir: &Path) -> Vec<String> {
     let src = dir.join("src");
     let mut mz = Vec::new();
     mz_files(&src, &src, &mut mz);
     let mut files: Vec<String> = mz.iter().map(|p| format!("src/{}", p.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/"))).collect();
+    let mut embedded = Vec::new();
+    for f in &files {
+        let Ok(source) = std::fs::read_to_string(dir.join(f)) else { continue };
+        embedded.extend(crate::embed::named(&source).into_iter().filter(|p| crate::embed::read(dir, p).is_ok()));
+    }
     files.push("mizan.toml".into());
+    files.append(&mut embedded);
     files.sort();
+    files.dedup();
     files
 }
 
@@ -268,12 +276,16 @@ pub fn package_files(dir: &Path) -> Vec<String> {
 pub fn tree_hash(dir: &Path) -> std::io::Result<String> {
     let mut buf = Vec::new();
     for f in package_files(dir) {
-        let data = String::from_utf8_lossy(&std::fs::read(dir.join(&f))?).replace("\r\n", "\n");
+        // Sources are the same with either line ending; embedded files are taken as they are.
+        let mut data = std::fs::read(dir.join(&f))?;
+        if f == "mizan.toml" || f.ends_with(".mz") {
+            data = String::from_utf8_lossy(&data).replace("\r\n", "\n").into_bytes();
+        }
         buf.extend_from_slice(f.as_bytes());
         buf.push(0);
         buf.extend_from_slice(data.len().to_string().as_bytes());
         buf.push(0);
-        buf.extend_from_slice(data.as_bytes());
+        buf.extend_from_slice(&data);
     }
     Ok(format!("sha256:{}", sha256::hex(&sha256::digest(&buf))))
 }

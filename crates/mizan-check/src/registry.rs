@@ -25,8 +25,8 @@ const DOMAIN: &str = "mizan-registry-v1";
 /// A coded error: diagnostic code and message.
 pub type Coded = (&'static str, String);
 
-fn valid_path(p: &str) -> bool {
-    p == "mizan.toml" || (p.starts_with("src/") && p.ends_with(".mz") && p.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', ':'])))
+fn is_source(p: &str) -> bool {
+    p.starts_with("src/") && p.ends_with(".mz")
 }
 
 /// The deterministic archive of a package: `MZPKG1\n`, then for each file of
@@ -58,7 +58,7 @@ pub fn read_archive(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         if r.len() < len + 1 || r[len] != b'\n' {
             return Err("truncated archive".into());
         }
-        if !valid_path(&path) {
+        if !crate::embed::allowed(&path) {
             return Err(format!("archive holds the unexpected path `{path}`"));
         }
         if files.last().is_some_and(|(p, _)| *p >= path) {
@@ -69,6 +69,10 @@ pub fn read_archive(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     }
     if !files.iter().any(|(p, _)| p == "mizan.toml") {
         return Err("archive has no `mizan.toml`".into());
+    }
+    let embedded: std::collections::HashSet<String> = files.iter().filter(|(p, _)| is_source(p)).flat_map(|(_, d)| crate::embed::named(&String::from_utf8_lossy(d))).collect();
+    if let Some((p, _)) = files.iter().find(|(p, _)| p != "mizan.toml" && !is_source(p) && !embedded.contains(p)) {
+        return Err(format!("archive holds the unexpected path `{p}`"));
     }
     Ok(files)
 }

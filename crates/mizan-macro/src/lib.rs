@@ -599,6 +599,8 @@ struct Ex<'a> {
     gensym: u32,
     diags: Vec<Diagnostic>,
     runtimes: Vec<(String, Span)>,
+    /// The package's directory, where `embed_text!` and `embed_bytes!` find their files.
+    root: Option<std::path::PathBuf>,
 }
 
 impl<'a> Ex<'a> {
@@ -951,11 +953,85 @@ impl<'a> Ex<'a> {
             if let ExprKind::MacroCall(u) = &x.kind {
                 let u = u.clone();
                 let sp = x.span;
-                *x = self.expand_call(&u, depth).unwrap_or(Expr { id: 0, kind: ExprKind::Unit, span: sp });
+                let embed = mizan_check::embed::MACROS.iter().find(|(name, _)| *name == u.name && !self.sigs.contains_key(&u.name));
+                *x = match embed {
+                    Some(&(_, text)) => self.embed(&u, text),
+                    None => self.expand_call(&u, depth).unwrap_or(Expr { id: 0, kind: ExprKind::Unit, span: sp }),
+                };
                 return;
             }
             self.expand_node(x, depth);
         });
+    }
+
+    /// `embed_text!("path")` as the literal of the file's text, `embed_bytes!("path")` as the
+    /// expression that makes its bytes. An error leaves an empty value of the same type.
+    fn embed(&mut self, u: &MacroUse, text: bool) -> Expr {
+        let what = format!("{}!", u.name);
+        let mut args: Vec<&Tok> = u.args.iter().map(|t| &t.tok).filter(|t| !matches!(t, Tok::Newline | Tok::Eof)).collect();
+        if args.len() == 2 && *args[1] == Tok::Comma {
+            args.pop();
+        }
+        let path = match args.as_slice() {
+            [Tok::Str(parts)] => match parts.as_slice() {
+                [StrPart::Lit(path)] => Some(path.clone()),
+                [] => Some(String::new()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut utf8 = true;
+        let data = match path {
+            None => Err(format!("`{what}` takes one string literal, the path of a file")),
+            // What a package names in its sources is what is published with it, and a macro of
+            // another package must not pick files of this one.
+            Some(path) if !mizan_check::embed::named(&self.src).contains(&path) => Err(format!("`{what}(\"{path}\")` must be written in the file that uses it, not made by a macro")),
+            Some(path) => match &self.root {
+                None => Err(format!("`{what}` needs a source file on disk to find `{path}` from")),
+                Some(root) => mizan_check::embed::read(root, &path).and_then(|data| {
+                    match String::from_utf8(data) {
+                        Ok(s) if text => Ok(s.replace("\r\n", "\n")),
+                        Ok(s) => Ok(s),
+                        Err(_) if text => Err(format!("`{path}` is not UTF-8 text; `embed_bytes!` takes any file")),
+                        Err(e) => {
+                            // Each byte as the character of the same number.
+                            utf8 = false;
+                            Ok(e.as_bytes().iter().map(|&b| char::from(b)).collect())
+                        }
+                    }
+                }),
+            },
+        };
+        let data = data.unwrap_or_else(|message| {
+            self.err("M1113", u.span, &what, message);
+            String::new()
+        });
+        let span = u.span;
+        let literal = self.node(ExprKind::Str(vec![StrSeg::Lit(data)]), span);
+        if text {
+            return literal;
+        }
+        let bytes = self.node(ExprKind::Ident("Bytes".into()), span);
+        if utf8 {
+            return self.method(bytes, "from_text", vec![literal], span);
+        }
+        // Bytes.from_list(literal.codes()).or(Bytes.empty())
+        let codes = self.method(literal, "codes", vec![], span);
+        let made = self.method(bytes, "from_list", vec![codes], span);
+        let bytes = self.node(ExprKind::Ident("Bytes".into()), span);
+        let empty = self.method(bytes, "empty", vec![], span);
+        self.method(made, "or", vec![empty], span)
+    }
+
+    fn node(&mut self, kind: ExprKind, span: Span) -> Expr {
+        let id = self.next_id;
+        self.next_id += 1;
+        Expr { id, kind, span }
+    }
+
+    fn method(&mut self, recv: Expr, name: &str, args: Vec<Expr>, span: Span) -> Expr {
+        let args = args.into_iter().map(|value| Arg { name: None, inout: false, value }).collect();
+        self.node(ExprKind::MethodCall { recv: Box::new(recv), name: name.into(), name_span: span, args }, span)
     }
 
     /// Expand the macro uses in the types and patterns written directly in one expression node.
@@ -1276,7 +1352,7 @@ fn take_macros(items: &mut Vec<Item>) -> Vec<FnDecl> {
 }
 
 /// The [`mizan_check::Expander`]: expand every macro use in `m`.
-pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, imported: &[mizan_check::MacroDef]) -> Vec<Diagnostic> {
+pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, imported: &[mizan_check::MacroDef], root: Option<&std::path::Path>) -> Vec<Diagnostic> {
     let lib_file = imported.iter().map(|d| d.file).max().unwrap_or(0).max(file) + 1;
     let mut diags = Vec::new();
     let mut user = take_macros(&mut m.items);
@@ -1387,6 +1463,7 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, im
         gensym: 0,
         diags: Vec::new(),
         runtimes: Vec::new(),
+        root: root.map(std::path::Path::to_path_buf),
     };
     let items = std::mem::take(&mut m.items);
     let mut out = Vec::new();

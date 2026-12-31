@@ -1,0 +1,9 @@
+module main
+
+import pages.{home}
+import theme.style.{sheet}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(home())
+  sys.out.print_line(sheet())
+}

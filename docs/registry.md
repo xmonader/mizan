@@ -20,9 +20,10 @@ log is both the database and the audit trail.
 ## Archives
 
 An archive is deterministic: the bytes `MZPKG1\n`, then for each package file (`mizan.toml` and
-`src/**/*.mz`, sorted by path) the path, a newline, the length in bytes, a newline, the bytes and
-a newline. Readers reject any other path (no `..`, no absolute paths, nothing outside `src/`
-but `mizan.toml`), unsorted or repeated files, truncation, and archives without `mizan.toml`.
+`src/**/*.mz` and the files that they
+[embed](macros.md#embedding-files), sorted by path) the path, a newline, the length in bytes, a newline, the bytes and
+a newline. Readers reject any other path (no `..`, no absolute paths, nothing hidden, and nothing
+outside `src/` but `mizan.toml` and files that a source embeds), unsorted or repeated files, truncation, and archives without `mizan.toml`.
 
 ## Records and signatures
 

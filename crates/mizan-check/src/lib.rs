@@ -22,6 +22,7 @@ pub mod semver;
 pub mod names;
 pub mod registry;
 pub mod exhaust;
+pub mod embed;
 pub mod core_ir;
 pub mod types;
 
@@ -608,9 +609,10 @@ pub fn macro_defs(module: &str, file: u16, src: &str, m: &Module) -> Vec<MacroDe
 }
 
 /// Expands the macros of one parsed module in place: `(file, source, module, next node id,
-/// macros imported from other modules of the project)`. Installed by the `mizan-macro` crate,
+/// macros imported from other modules of the project, the directory that `embed_text!` and
+/// `embed_bytes!` read from)`. Installed by the `mizan-macro` crate,
 /// which needs the interpreter and so cannot be a dependency of the checker.
-pub type Expander = fn(u16, &str, &mut Module, &mut u32, &[MacroDef]) -> Vec<Diagnostic>;
+pub type Expander = fn(u16, &str, &mut Module, &mut u32, &[MacroDef], Option<&std::path::Path>) -> Vec<Diagnostic>;
 
 static EXPANDER: std::sync::OnceLock<Expander> = std::sync::OnceLock::new();
 
@@ -677,12 +679,12 @@ fn expansion_note(d: &mut Diagnostic) {
 
 /// Expand the macros of `m` if it has any. Without an installed expander a module that uses
 /// macros gets one diagnostic.
-pub fn expand(file: u16, src: &str, m: &mut Module, next_id: &mut u32, imported: &[MacroDef]) -> Vec<Diagnostic> {
+pub fn expand(file: u16, src: &str, m: &mut Module, next_id: &mut u32, imported: &[MacroDef], root: Option<&std::path::Path>) -> Vec<Diagnostic> {
     if !mizan_syntax::ast::has_macros(m) {
         return Vec::new();
     }
     match EXPANDER.get() {
-        Some(f) => f(file, src, m, next_id, imported),
+        Some(f) => f(file, src, m, next_id, imported, root),
         None => vec![Diagnostic::new("M1108", m.items.first().map(|i| i.span).unwrap_or_default(), "macro expansion is not available in this tool")],
     }
 }
@@ -830,7 +832,7 @@ pub fn std_modules(sm: &mut SourceMap, mods: &[Module], next_id: &mut u32) -> (V
         let f = sm.add(&format!("<{p}>"), src);
         let (mut m, d) = mizan_syntax::parse_file(f, src, next_id);
         diags.extend(d);
-        diags.extend(expand(f, src, &mut m, next_id, &[]));
+        diags.extend(expand(f, src, &mut m, next_id, &[], None));
         want.extend(m.imports.iter().map(|i| i.path.join(".")));
         out.push(m);
     }
@@ -864,7 +866,9 @@ pub fn expanded(sm: &mut SourceMap, name: &str, src: &str, next_id: &mut u32) ->
     clear_expansions();
     let (mut um, mut d2) = mizan_syntax::parse_file(f, src, next_id);
     if d2.is_empty() && diags.is_empty() {
-        d2 = expand(f, src, &mut um, next_id, &[]);
+        // A file on its own is a project of one: it embeds what is beside it.
+        let path = std::path::Path::new(name);
+        d2 = expand(f, src, &mut um, next_id, &[], path.is_file().then(|| path.parent()).flatten());
     }
     diags.extend(d2);
     (vec![pm, um], diags)

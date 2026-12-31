@@ -113,8 +113,9 @@ dependencies = ["util"]
 
 Entries are sorted by name; `source` is `path+<dir relative to the root>` or `git+<url>` with
 `rev` the full commit id, followed by `#dir=<folder>` for a package below the repository root. `hash` is SHA-256 over the package's normalized source tree: the files
-`mizan.toml` and `src/**/*.mz` in sorted `/`-separated path order, each as
-`path NUL length NUL content` with CRLF normalized to LF. SHA-256 is implemented in
+`mizan.toml`, `src/**/*.mz` and the files that they [embed](macros.md#embedding-files), in sorted
+`/`-separated path order, each as `path NUL length NUL content`, with CRLF normalized to LF in
+the sources and embedded files taken as they are. SHA-256 is implemented in
 `crates/mizan-check/src/sha256.rs` and tested against the FIPS 180-4 vectors.
 
 When a project has dependencies (or a `mizan.lock`), `mizan run`, `check`, `test` and `prove`

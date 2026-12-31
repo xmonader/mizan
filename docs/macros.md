@@ -234,6 +234,28 @@ if_some!(lookup(k), it * 2)
 
 Names ending in `__` and digits are reserved for hygiene; passing one to a macro is M1104.
 
+## Embedding files
+
+`embed_text!("path")` is the text of a file of the project as a `String`, and
+`embed_bytes!("path")` its contents as `Bytes`. The file is read when the program is checked or
+built, so the program needs no file when it runs.
+
+```mizan fragment
+const PAGE: String = embed_text!("assets/index.html")
+
+fn icon() -> Bytes = embed_bytes!("assets/icon.png")
+```
+
+- The path is relative to the package's directory (the one with `mizan.toml`), for a single file
+  outside a project to the file's own directory. It is written with `/`.
+- Only files inside that directory can be named: no absolute paths, no `..`, nothing hidden (a
+  name starting with `.`, such as `.env`), and a symbolic link must stay inside too.
+- The path is a string literal written in the file that uses it; a macro cannot make it.
+- A file has at most 16 MiB. `embed_text!` wants UTF-8 and turns CRLF into LF;
+  `embed_bytes!` takes the bytes as they are.
+- Embedded files are part of the package: they are in its content hash, in `mizan pkg vendor`
+  and in the published archive, and `mizan run --watch` sees them change.
+
 ## Built-in macros
 
 - `assert_eq!(a, b)` and `assert_ne!(a, b)` expand to an `assert` over two hygienic locals; a
@@ -308,6 +330,7 @@ one-character strings) and `s.hash()`.
 | M1110 | a repetition walks lists of different lengths |
 | M1111 | a repetition has nothing to repeat: no spliced variable is a list |
 | M1112 | `$( ... )+` over empty lists |
+| M1113 | `embed_text!` or `embed_bytes!` cannot take the file |
 
 Project errors for shared macros use the existing project codes: M0110 (private macro
 imported), M0111 (import cycle).

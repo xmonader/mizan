@@ -11,8 +11,20 @@ const STEP: Duration = Duration::from_millis(200);
 
 type Stamps = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
 
-/// The Mizan files and manifests under `dir`, without hidden directories and `target`.
-fn stamps(dir: &Path) -> Stamps {
+/// The files that the sources under `dir` embed.
+fn embedded(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for source in stamps(dir, &[]).into_keys().filter(|p| p.extension().is_some_and(|e| e == "mz")) {
+        let Ok(text) = std::fs::read_to_string(&source) else { continue };
+        let project = source.ancestors().skip(1).find(|d| d.join("mizan.toml").is_file()).or(source.parent());
+        found.extend(mizan_check::embed::named(&text).iter().filter_map(|p| Some(project?.join(p))));
+    }
+    found
+}
+
+/// The Mizan files and manifests under `dir`, without hidden directories and `target`, and the
+/// files of `more`.
+fn stamps(dir: &Path, more: &[PathBuf]) -> Stamps {
     let mut found = Stamps::new();
     let mut open = vec![dir.to_path_buf()];
     while let Some(dir) = open.pop() {
@@ -32,6 +44,10 @@ fn stamps(dir: &Path) -> Stamps {
                 }
             }
         }
+    }
+    for path in more {
+        let data = std::fs::metadata(path).ok();
+        found.insert(path.clone(), (data.as_ref().and_then(|d| d.modified().ok()), data.map_or(0, |d| d.len())));
     }
     found
 }
@@ -54,7 +70,8 @@ pub fn main(args: &[String], target: &str) -> u8 {
     };
     let root = root(Path::new(target));
     loop {
-        let seen = stamps(&root);
+        let more = embedded(&root);
+        let seen = stamps(&root, &more);
         let mut child: Option<Child> = match Command::new(&exe).args(args).spawn() {
             Ok(c) => Some(c),
             Err(e) => {
@@ -62,7 +79,7 @@ pub fn main(args: &[String], target: &str) -> u8 {
                 return 1;
             }
         };
-        while stamps(&root) == seen {
+        while stamps(&root, &more) == seen {
             if let Some(status) = child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
                 let how = status.code().map_or_else(|| "was stopped".to_string(), |n| format!("ended with status {n}"));
                 eprintln!("[watch] the command {how}; waiting for a change");
