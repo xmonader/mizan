@@ -28,11 +28,31 @@ pub record JsonError {
 }
 
 record SjCur {
-  cs: List[Int]
+  // The UTF-8 bytes of the text; everything that JSON is made of is ASCII.
+  cs: Bytes
   pos: Int
 }
 
-fn sj_err(p: SjCur, message: String) -> JsonError = JsonError(message: message, offset: p.pos)
+// The error at byte `at`, whose offset is counted in characters.
+fn sj_fail(p: SjCur, message: String, at: Int) -> JsonError {
+  var chars = 0
+  var i = 0
+  while i < at and i < p.cs.len() {
+    if p.cs[i] < 128 or p.cs[i] >= 192 { chars += 1 }
+    i += 1
+  }
+  JsonError(message: message, offset: chars)
+}
+
+fn sj_err(p: SjCur, message: String) -> JsonError = sj_fail(p, message: message, at: p.pos)
+
+// The text of bytes `lo..<hi`, which are whole characters of the text that is parsed.
+fn sj_text(p: SjCur, lo: Int, hi: Int) -> String {
+  match p.cs.slice(lo, hi).to_text() {
+    Ok(s) => s
+    Err(m) => m
+  }
+}
 
 fn sj_peek(p: SjCur) -> Int = if p.pos < p.cs.len() { p.cs[p.pos] } else { -1 }
 
@@ -46,8 +66,7 @@ fn sj_ws(inout p: SjCur) {
   }
 }
 
-fn sj_word(inout p: SjCur, word: String) -> Bool {
-  let w = word.codes()
+fn sj_word(inout p: SjCur, w: Bytes) -> Bool {
   var i = 0
   while i < w.len() {
     if p.pos + i >= p.cs.len() { return false }
@@ -69,60 +88,53 @@ fn sj_value(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
     let s = sj_string(inout p)?
     return Ok(JsonStr(s: s))
   }
-  if sj_word(inout p, word: "true") { return Ok(JsonBool(b: true)) }
-  if sj_word(inout p, word: "false") { return Ok(JsonBool(b: false)) }
-  if sj_word(inout p, word: "null") { return Ok(JsonNull) }
+  if sj_word(inout p, w: Bytes.from_text("true")) { return Ok(JsonBool(b: true)) }
+  if sj_word(inout p, w: Bytes.from_text("false")) { return Ok(JsonBool(b: false)) }
+  if sj_word(inout p, w: Bytes.from_text("null")) { return Ok(JsonNull) }
   if c == 45 or sj_is_digit(c) { return sj_number(inout p) }
-  Err(sj_err(p, message: "unexpected character `" + c.to_char() + "`"))
+  var end = p.pos + 1
+  while end < p.cs.len() and p.cs[end] >= 128 and p.cs[end] < 192 {
+    end += 1
+  }
+  Err(sj_err(p, message: "unexpected character `" + sj_text(p, lo: p.pos, hi: end) + "`"))
 }
 
-fn sj_digits(inout p: SjCur, inout text: List[Int]) {
+fn sj_digits(inout p: SjCur) {
   while sj_is_digit(sj_peek(p)) {
-    text.push(sj_peek(p))
     p.pos += 1
   }
 }
 
 fn sj_number(inout p: SjCur) -> Result[Json, JsonError] {
   let start = p.pos
-  var text: List[Int] = []
   var is_float = false
-  if sj_peek(p) == 45 {
-    text.push(45)
-    p.pos += 1
-  }
+  if sj_peek(p) == 45 { p.pos += 1 }
   let first = sj_peek(p)
   if not sj_is_digit(first) { return Err(sj_err(p, message: "expected a digit")) }
   if first == 48 {
-    text.push(48)
     p.pos += 1
     if sj_is_digit(sj_peek(p)) { return Err(sj_err(p, message: "leading zeros are not allowed")) }
   } else {
-    sj_digits(inout p, text: inout text)
+    sj_digits(inout p)
   }
   if sj_peek(p) == 46 {
     is_float = true
-    text.push(46)
     p.pos += 1
     if not sj_is_digit(sj_peek(p)) { return Err(sj_err(p, message: "expected a digit after `.`")) }
-    sj_digits(inout p, text: inout text)
+    sj_digits(inout p)
   }
   let e = sj_peek(p)
   if e == 101 or e == 69 {
     is_float = true
-    text.push(101)
     p.pos += 1
     let sign = sj_peek(p)
-    if sign == 43 or sign == 45 {
-      text.push(sign)
-      p.pos += 1
-    }
+    if sign == 43 or sign == 45 { p.pos += 1 }
     if not sj_is_digit(sj_peek(p)) {
       return Err(sj_err(p, message: "expected a digit in the exponent"))
     }
-    sj_digits(inout p, text: inout text)
+    sj_digits(inout p)
   }
-  let s = String.from_codes(text)
+  let s = sj_text(p, lo: start, hi: p.pos)
   if not is_float {
     match Int.parse(s) {
       Ok(n) => return Ok(JsonInt(n: n))
@@ -131,7 +143,7 @@ fn sj_number(inout p: SjCur) -> Result[Json, JsonError] {
   }
   match Float64.parse(s) {
     Ok(x) => Ok(JsonNum(n: x))
-    Err(_) => Err(JsonError(message: "invalid number", offset: start))
+    Err(_) => Err(sj_fail(p, message: "invalid number", at: start))
   }
 }
 
@@ -158,16 +170,27 @@ fn sj_hex(inout p: SjCur) -> Result[Int, JsonError] {
 
 fn sj_string(inout p: SjCur) -> Result[String, JsonError] {
   p.pos += 1
-  var out: List[Int] = []
+  // What was read before byte `from`, once there was an escape.
+  var out = Bytes.from_text("")
+  var from = p.pos
+  var escaped = false
   while p.pos < p.cs.len() {
     let c = p.cs[p.pos]
     if c == 34 {
+      let end = p.pos
       p.pos += 1
-      return Ok(String.from_codes(out))
+      if not escaped { return Ok(sj_text(p, lo: from, hi: end)) }
+      out.append_slice(p.cs, from, end)
+      return match out.to_text() {
+        Ok(s) => Ok(s)
+        Err(m) => Ok(m)
+      }
     }
     if c < 32 { return Err(sj_err(p, message: "control character in string")) }
     if c == 92 {
       let at = p.pos
+      out.append_slice(p.cs, from, at)
+      escaped = true
       p.pos += 1
       let e = sj_peek(p)
       p.pos += 1
@@ -186,23 +209,23 @@ fn sj_string(inout p: SjCur) -> Result[String, JsonError] {
       } else if e == 117 {
         var u = sj_hex(inout p)?
         if u >= 55296 and u <= 56319 {
-          if not sj_word(inout p, word: "\\u") {
-            return Err(JsonError(message: "unpaired surrogate", offset: at))
+          if not sj_word(inout p, w: Bytes.from_text("\\u")) {
+            return Err(sj_fail(p, message: "unpaired surrogate", at: at))
           }
           let lo = sj_hex(inout p)?
           if lo < 56320 or lo > 57343 {
-            return Err(JsonError(message: "unpaired surrogate", offset: at))
+            return Err(sj_fail(p, message: "unpaired surrogate", at: at))
           }
           u = 65536 + (u - 55296) * 1024 + (lo - 56320)
         } else if u >= 56320 and u <= 57343 {
-          return Err(JsonError(message: "unpaired surrogate", offset: at))
+          return Err(sj_fail(p, message: "unpaired surrogate", at: at))
         }
-        out.push(u)
+        out.append(Bytes.from_text(u.to_char()))
       } else {
-        return Err(JsonError(message: "invalid escape", offset: at))
+        return Err(sj_fail(p, message: "invalid escape", at: at))
       }
+      from = p.pos
     } else {
-      out.push(c)
       p.pos += 1
     }
   }
@@ -263,40 +286,45 @@ fn sj_object(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
 
 fn sj_hexdig(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
 
-fn sj_quote(s: String) -> String {
-  var out: List[Int] = [34]
-  for c in s.codes() {
+// The string between quotes, with what must be escaped.
+fn sj_quote(s: String, inout out: Bytes) {
+  let b = Bytes.from_text(s)
+  let n = b.len()
+  out.push(34)
+  var from = 0
+  var i = 0
+  while i < n {
+    let c = b[i]
+    if c >= 32 and c != 34 and c != 92 {
+      i += 1
+      continue
+    }
+    out.append_slice(b, from, i)
+    out.push(92)
     if c == 34 or c == 92 {
-      out.push(92)
       out.push(c)
     } else if c == 10 {
-      out.push(92)
       out.push(110)
     } else if c == 13 {
-      out.push(92)
       out.push(114)
     } else if c == 9 {
-      out.push(92)
       out.push(116)
     } else if c == 8 {
-      out.push(92)
       out.push(98)
     } else if c == 12 {
-      out.push(92)
       out.push(102)
-    } else if c < 32 {
-      out.push(92)
+    } else {
       out.push(117)
       out.push(48)
       out.push(48)
       out.push(sj_hexdig(c / 16))
       out.push(sj_hexdig(c % 16))
-    } else {
-      out.push(c)
     }
+    i += 1
+    from = i
   }
+  out.append_slice(b, from, n)
   out.push(34)
-  String.from_codes(out)
 }
 
 fn sj_float(x: Float64) -> String {
@@ -306,44 +334,70 @@ fn sj_float(x: Float64) -> String {
   if s.contains(".") or s.contains("e") { s } else { s + ".0" }
 }
 
-fn sj_wrap(parts: List[String], open: String, close: String, indent: Int, level: Int) -> String {
-  if indent < 0 { return open + parts.join(",") + close }
-  let inner = " ".repeat(indent * (level + 1))
-  let outer = " ".repeat(indent * level)
-  open + "\n" + inner + parts.join(",\n" + inner) + "\n" + outer + close
+// A new line in indented JSON, at `level`.
+fn sj_line(indent: Int, level: Int, inout out: Bytes) {
+  if indent < 0 { return }
+  out.push(10)
+  for i in 0..<indent * level {
+    out.push(32)
+  }
 }
 
-fn sj_write(v: Json, indent: Int, level: Int) -> String {
+fn sj_put(s: String, inout out: Bytes) {
+  out.append(Bytes.from_text(s))
+}
+
+// Appends the value to `out`.
+fn sj_write(v: Json, indent: Int, level: Int, inout out: Bytes) {
   match v {
-    JsonNull => "null"
-    JsonBool(b: b) => if b { "true" } else { "false" }
-    JsonInt(n: n) => "${n}"
-    JsonNum(n: x) => sj_float(x)
-    JsonStr(s: s) => sj_quote(s)
+    JsonNull => sj_put("null", out: inout out)
+    JsonBool(b: b) => sj_put(if b { "true" } else { "false" }, out: inout out)
+    JsonInt(n: n) => sj_put("${n}", out: inout out)
+    JsonNum(n: x) => sj_put(sj_float(x), out: inout out)
+    JsonStr(s: s) => sj_quote(s, out: inout out)
     JsonArr(items: xs) => {
-      if xs.is_empty() { return "[]" }
-      var parts: List[String] = []
+      out.push(91)
+      var first = true
       for x in xs {
-        parts.push(sj_write(x, indent: indent, level: level + 1))
+        if not first { out.push(44) }
+        first = false
+        sj_line(indent, level: level + 1, out: inout out)
+        sj_write(x, indent: indent, level: level + 1, out: inout out)
       }
-      sj_wrap(parts, open: "[", close: "]", indent: indent, level: level)
+      if not first { sj_line(indent, level: level, out: inout out) }
+      out.push(93)
     }
     JsonObj(fields: fs) => {
-      if fs.is_empty() { return "{}" }
-      var parts: List[String] = []
-      let sep = if indent >= 0 { ": " } else { ":" }
+      out.push(123)
+      var first = true
       for f in fs {
-        parts.push(sj_quote(f.0) + sep + sj_write(f.1, indent: indent, level: level + 1))
+        if not first { out.push(44) }
+        first = false
+        sj_line(indent, level: level + 1, out: inout out)
+        sj_quote(f.0, out: inout out)
+        out.push(58)
+        if indent >= 0 { out.push(32) }
+        sj_write(f.1, indent: indent, level: level + 1, out: inout out)
       }
-      sj_wrap(parts, open: "{", close: "}", indent: indent, level: level)
+      if not first { sj_line(indent, level: level, out: inout out) }
+      out.push(125)
     }
+  }
+}
+
+fn sj_print(v: Json, indent: Int) -> String {
+  var out = Bytes.empty()
+  sj_write(v, indent: indent, level: 0, out: inout out)
+  match out.to_text() {
+    Ok(s) => s
+    Err(m) => m
   }
 }
 
 impl Json {
   // The value of one JSON text. Anything after it but white space is an error.
   fn parse(text: String) -> Result[Json, JsonError] {
-    var p = SjCur(cs: text.codes(), pos: 0)
+    var p = SjCur(cs: Bytes.from_text(text), pos: 0)
     let v = sj_value(inout p, depth: 0)?
     sj_ws(inout p)
     if p.pos < p.cs.len() { return Err(sj_err(p, message: "unexpected text after the JSON value")) }
@@ -351,10 +405,10 @@ impl Json {
   }
 
   // The value as compact JSON.
-  fn stringify(self) -> String = sj_write(self, indent: -1, level: 0)
+  fn stringify(self) -> String = sj_print(self, indent: -1)
 
   // The value as JSON indented by two spaces.
-  fn pretty(self) -> String = sj_write(self, indent: 2, level: 0)
+  fn pretty(self) -> String = sj_print(self, indent: 2)
 
   // The first member called `key`; `None` for a missing key or a value that is not an object.
   fn get(self, key: String) -> Option[Json] {
