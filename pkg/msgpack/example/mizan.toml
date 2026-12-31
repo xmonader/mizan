@@ -1,0 +1,9 @@
+[package]
+name = "msgpack_example"
+version = "0.1.0"
+
+[dependencies]
+msgpack = { path = ".." }
+
+[capabilities]
+uses = ["System", "Out"]

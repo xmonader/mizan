@@ -1,0 +1,30 @@
+// A log record as MessagePack with its time, and several records one after another.
+module main
+
+import msgpack.codec.{Msgpack, MsgpackTime}
+import std.encoding.{Hex}
+
+fn entry(level: String, text: String, seconds: Int) -> Msgpack = MpMap(
+  entries: [
+    (MpStr(s: "level"), MpStr(s: level)),
+    (MpStr(s: "text"), MpStr(s: text)),
+    (MpStr(s: "at"), Msgpack.timestamp(MsgpackTime(seconds: seconds, nanos: 0))),
+  ],
+)
+
+fn main(sys: System) {
+  var log = entry("info", text: "started", seconds: 1767225600).encode()
+  log.append(entry("error", text: "disk full", seconds: 1767225660).encode())
+  sys.out.print_line("${log.len()} bytes: ${Hex.encode(log.take(24))}...")
+  match Msgpack.decode_all(log) {
+    Ok(records) => {
+      for r in records {
+        let level = r.get("level").and_then(fn(v) => v.as_text()).or("?")
+        let text = r.get("text").and_then(fn(v) => v.as_text()).or("?")
+        let at = r.get("at").and_then(fn(v) => v.as_time()).map(fn(t) => t.seconds).or(0)
+        sys.out.print_line("${at} ${level}: ${text}")
+      }
+    }
+    Err(e) => sys.out.print_line("byte ${e.offset}: ${e.message}")
+  }
+}

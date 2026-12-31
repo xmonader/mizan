@@ -1,0 +1,219 @@
+// The tests of pkg/msgpack.
+//
+//   mizan pkg lock pkg/msgpack/tests && mizan run pkg/msgpack/tests
+module main
+
+import check.{Checks}
+import values.{raw, Sized}
+import vectors.{packed, sized, singles, times}
+import msgpack.codec.{Msgpack, MsgpackError, MsgpackLimits, MsgpackTime}
+import std.encoding.{Hex}
+import std.json.{Json}
+import std.rand.{Rng}
+
+fn python(inout t: Checks) {
+  var read = 0
+  var written = 0
+  let all = packed()
+  for v in all {
+    match Msgpack.decode(raw(v.hex)) {
+      Ok(got) => if got == v.value { read += 1 } else { t.that(false, what: "${v.hex} is ${got}") }
+      Err(e) => t.that(false, what: "${v.hex} ${e.message} at ${e.offset}")
+    }
+    let out = Hex.encode(v.value.encode())
+    if out == v.hex { written += 1 } else { t.that(false, what: "wrote ${out}, not ${v.hex}") }
+  }
+  t.that(all.len() > 300, what: "vectors: ${all.len()}")
+  t.eq(read, want: all.len(), what: "read as Python wrote")
+  t.eq(written, want: all.len(), what: "written as Python writes")
+}
+
+fn made(s: Sized) -> Msgpack {
+  if s.kind == "str" { return MpStr(s: "a".repeat(s.count)) }
+  if s.kind == "bin" { return MpBin(data: Bytes.from_text("a".repeat(s.count))) }
+  if s.kind == "ext" { return MpExt(kind: 5, data: Bytes.from_text("a".repeat(s.count))) }
+  if s.kind == "array" {
+    var items: List[Msgpack] = []
+    for _ in 0..<s.count {
+      items.push(MpNil)
+    }
+    return MpArray(items: items)
+  }
+  var entries: List[(Msgpack, Msgpack)] = []
+  for i in 0..<s.count {
+    entries.push((MpInt(n: i), MpNil))
+  }
+  MpMap(entries: entries)
+}
+
+fn lengths(inout t: Checks) {
+  for s in sized() {
+    let value = made(s)
+    let out = value.encode()
+    t.eq(
+      "${out.len()} ${Hex.encode(out.take(7))}",
+      want: "${s.length} ${s.head}",
+      what: "${s.kind} of ${s.count}",
+    )
+    t.that(Msgpack.decode(out) == Ok(value), what: "${s.kind} of ${s.count} read back")
+  }
+}
+
+fn floats(inout t: Checks) {
+  var same = 0
+  let all = singles()
+  for s in all {
+    let out = MpFloat32(x: Float64.from_bits(s.bits)).encode()
+    if Hex.encode(out) == s.hex {
+      same += 1
+    } else {
+      t.that(false, what: "${s.bits} is ${Hex.encode(out)}, not ${s.hex}")
+    }
+    // What was read as a float 32 is written back as it was.
+    match Msgpack.decode(out) {
+      Ok(v) => t.that(v.encode() == out, what: "${s.hex} stays")
+      Err(e) => t.that(false, what: e.message)
+    }
+  }
+  t.eq(same, want: all.len(), what: "float 32")
+}
+
+fn timestamps(inout t: Checks) {
+  for v in times() {
+    let time = MsgpackTime(seconds: v.seconds, nanos: v.nanos)
+    let out = Msgpack.timestamp(time)
+    t.eq(Hex.encode(out.encode()), want: v.hex, what: "time ${v.seconds} ${v.nanos}")
+    let back = Msgpack.decode(raw(v.hex)).map(fn(m) => m.as_time()).or(None)
+    t.that(back == Some(time), what: "time ${v.hex} read")
+  }
+  t.that(MpExt(kind: -1, data: raw("00")).as_time().is_none(), what: "a time of one byte")
+  t.that(MpExt(kind: -1, data: raw("ffffffff00000000")).as_time().is_none(), what: "too many nanos")
+  t.that(MpExt(kind: 1, data: raw("00000000")).as_time().is_none(), what: "another extension")
+}
+
+fn refused(hex: String, limits: MsgpackLimits = MsgpackLimits()) -> String = match Msgpack.decode(
+  raw(hex),
+  limits: limits,
+) {
+  Ok(v) => "accepted ${v}"
+  Err(e) => "${e.offset} ${e.message}"
+}
+
+fn malformed(inout t: Checks) {
+  for c in [
+    ("", "0 the input ends before an object"),
+    ("c1", "0 the byte that is never used"),
+    ("cc", "1 the input ends inside an object"),
+    ("cd00", "1 the input ends inside an object"),
+    ("a161a0", "2 bytes after the object"),
+    ("d9ff61", "2 the input ends inside an object"),
+    ("dbffffffff", "5 the input ends inside an object"),
+    ("c6ffffffff", "5 the input ends inside an object"),
+    ("c9ffffffff01", "6 the input ends inside an object"),
+    ("ddffffffff", "5 the input ends before an object"),
+    ("dfffffffff", "5 the input ends before an object"),
+    ("9201", "2 the input ends before an object"),
+    ("8101", "2 the input ends before an object"),
+    ("d4", "1 the input ends inside an object"),
+    ("a2c328", "0 a string: invalid UTF-8 at byte offset 0"),
+    ("82a16101a16102", "4 the same key twice"),
+    // The same key written two ways.
+    ("820100cc0100", "3 the same key twice"),
+  ] {
+    t.eq(refused(c.0), want: c.1, what: c.0)
+  }
+  t.that(
+    Msgpack.decode(raw("82a16101a16102"), limits: MsgpackLimits(duplicate_keys: true)).is_ok(),
+    what: "duplicates allowed",
+  )
+  let deep = "91".repeat(64) + "00"
+  t.that(Msgpack.decode(raw(deep)).is_ok(), what: "64 deep")
+  t.eq(refused("91" + deep), want: "64 nested deeper than 64", what: "65 deep")
+  t.eq(refused("81".repeat(100000)), want: "64 nested deeper than 64", what: "a flood of maps")
+  let few = MsgpackLimits(max_items: 3)
+  t.that(Msgpack.decode(raw("920102"), limits: few).is_ok(), what: "three objects")
+  t.eq(refused("93010203", limits: few), want: "3 more than 3 objects", what: "four objects")
+  t.eq(
+    Msgpack.decode_all(raw("0192020 3c0".replace(" ", ""))).map(fn(a) => a.len()).or(0),
+    want: 3,
+    what: "several",
+  )
+}
+
+fn json(inout t: Checks) {
+  let doc = "{\"a\":[1,-2,2.5,true,null,\"é\"],\"b\":{}}"
+  let j = Json.parse(doc).or(JsonNull)
+  let back = Msgpack.decode(Msgpack.from_json(j).encode()).map(fn(c) => c.to_json())
+  t.eq(
+    back.map(fn(r) => r.map(fn(x) => x.stringify()).or("?")).or("?"),
+    want: doc,
+    what: "JSON and back",
+  )
+  t.eq(
+    MpBin(data: raw("fbff")).to_json().map(fn(x) => x.stringify()).or("?"),
+    want: "\"+/8=\"",
+    what: "binary in JSON",
+  )
+  for bad in [
+    MpMap(entries: [(MpInt(n: 1), MpNil)]),
+    MpUint(n: 18446744073709551615),
+    MpFloat(x: 1.0 / 0.0),
+    MpExt(kind: 1, data: raw("00")),
+    MpArray(items: [MpExt(kind: 1, data: raw("00"))]),
+  ] {
+    t.that(bad.to_json().is_err(), what: "not JSON: ${bad}")
+  }
+  let m = Msgpack.decode(raw("82a16101a162c3")).or(MpNil)
+  t.eq(m.get("a").and_then(fn(v) => v.as_int()).or(0), want: 1, what: "get")
+  t.eq(m.get("b").and_then(fn(v) => v.as_bool()).or(false), want: true, what: "get a bool")
+  t.that(m.get("c").is_none(), what: "no such key")
+}
+
+// Damaged and random input: an error or a value, and what is read can be written and read again.
+fn damaged(inout t: Checks) {
+  let rng = Rng.seeded(11)
+  let all = packed()
+  var read = 0
+  var stable = 0
+  for round in 0..<6000 {
+    var data = raw(all[rng.int_in(0, all.len() - 1)].hex)
+    if round % 3 == 0 {
+      data = Bytes.empty()
+      for _ in 0..<rng.int_in(1, 40) {
+        data.push(rng.int_in(0, 255))
+      }
+    } else {
+      data.append(raw(all[rng.int_in(0, all.len() - 1)].hex))
+      for _ in 0..<rng.int_in(1, 4) {
+        data[rng.int_in(0, data.len() - 1)] = rng.int_in(0, 255)
+      }
+    }
+    match Msgpack.decode_all(data) {
+      Ok(values) => {
+        for v in values {
+          read += 1
+          let once = v.encode()
+          match Msgpack.decode(once) {
+            Ok(again) => if again.encode() == once { stable += 1 }
+            Err(e) => t.that(false, what: "${Hex.encode(once)}: ${e.message}")
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  t.that(read > 500, what: "some damaged input is still MessagePack: ${read}")
+  t.eq(stable, want: read, what: "read, written and read")
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  python(inout t)
+  lengths(inout t)
+  floats(inout t)
+  timestamps(inout t)
+  malformed(inout t)
+  json(inout t)
+  damaged(inout t)
+  t.done("msgpack")
+}

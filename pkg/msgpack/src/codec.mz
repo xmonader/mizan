@@ -1,0 +1,504 @@
+// MessagePack: a value type, an encoder and a decoder.
+//
+// The input is untrusted: nesting and size are bounded, nothing is allocated from a length the
+// input only claims, and every way the bytes can be wrong is an `Err` with the offset.
+module codec
+
+import std.json.{Json}
+import std.encoding.{Base64}
+
+// One object. The integers from -2^63 to 2^63-1 are `MpInt`; the unsigned ones past that are
+// `MpUint`.
+@derive(Eq, Show)
+pub enum Msgpack {
+  MpNil
+  MpBool(b: Bool)
+  MpInt(n: Int)
+  MpUint(n: UInt64)
+  // Written as float 64, and as float 32 for `MpFloat32`.
+  MpFloat(x: Float64)
+  MpFloat32(x: Float64)
+  MpStr(s: String)
+  MpBin(data: Bytes)
+  MpArray(items: List[Msgpack])
+  // In the order of the wire.
+  MpMap(entries: List[(Msgpack, Msgpack)])
+  // `kind` is -128 to 127; the negative ones are the specification's.
+  MpExt(kind: Int, data: Bytes)
+}
+
+// `offset` is the byte where the object that is wrong begins.
+pub record MsgpackError {
+  pub message: String
+  pub offset: Int
+}
+
+pub record MsgpackLimits {
+  // How deep arrays and maps may be nested.
+  pub max_depth: Int = 64
+  // How many objects one input may hold.
+  pub max_items: Int = 1048576
+  // Whether a map may hold the same key twice; two readers can take it differently.
+  pub duplicate_keys: Bool = false
+}
+
+// The time of the timestamp extension: `seconds` since 1970 and `nanos` past them.
+pub record MsgpackTime {
+  pub seconds: Int
+  pub nanos: Int
+}
+
+// ---- encoding ----
+
+// The head of a kind that has a short form below `short` and then 8 (or none), 16 and 32 bits.
+fn mp_length(inout out: Bytes, n: Int, fix: Int, short: Int, wide8: Int, wide16: Int)
+  requires n >= 0 and n <= 4294967295
+{
+  if n < short {
+    out.push(fix + n)
+  } else if wide8 != 0 and n < 256 {
+    out.push(wide8)
+    out.push(n)
+  } else if n < 65536 {
+    out.push(wide16)
+    out.push_u16_be(n)
+  } else {
+    // The 32 bit form follows the 16 bit one.
+    out.push(wide16 + 1)
+    out.push_u32_be(n)
+  }
+}
+
+fn mp_int(inout out: Bytes, n: Int) {
+  if n >= 0 {
+    if n < 128 {
+      out.push(n)
+    } else if n < 256 {
+      out.push(204)
+      out.push(n)
+    } else if n < 65536 {
+      out.push(205)
+      out.push_u16_be(n)
+    } else if n <= 4294967295 {
+      out.push(206)
+      out.push_u32_be(n)
+    } else {
+      out.push(207)
+      out.push_i64_be(n)
+    }
+  } else if n >= -32 {
+    out.push(256 + n)
+  } else if n >= -128 {
+    out.push(208)
+    out.push(256 + n)
+  } else if n >= -32768 {
+    out.push(209)
+    out.push_u16_be(65536 + n)
+  } else if n >= -2147483648 {
+    out.push(210)
+    out.push_u32_be(4294967296 + n)
+  } else {
+    out.push(211)
+    out.push_i64_be(n)
+  }
+}
+
+// The bits of the float 32 nearest to `x` (ties to even).
+fn mp_single(x: Float64) -> Int {
+  let bits = x.to_bits()
+  let sign = bits.shift_right(63).shift_left(31)
+  let exponent = bits.shift_right(52).bit_and(2047)
+  let mantissa = bits.bit_and(4503599627370495)
+  if exponent == 2047 { return sign + 2139095040 + (if mantissa == 0 { 0 } else { 4194304 }) }
+  // Too small to be anything but zero, subnormal doubles among them.
+  if exponent < 1023 - 150 { return sign }
+  let e = exponent - 1023
+  let drop = if e >= -126 { 29 } else { 29 + (-126 - e) }
+  let full = mantissa + 4503599627370496
+  var kept = full.shift_right(drop)
+  let rest = full.bit_and(1.shift_left(drop) - 1)
+  let half = 1.shift_left(drop - 1)
+  if rest > half or rest == half and kept % 2 == 1 { kept += 1 }
+  // A carry out of the mantissa adds one to the exponent, up to infinity.
+  let magnitude = if e >= -126 { (e + 126).shift_left(23) + kept } else { kept }
+  sign + magnitude.min(2139095040)
+}
+
+fn mp_write(inout out: Bytes, value: Msgpack) {
+  match value {
+    MpNil => out.push(192)
+    MpBool(b: b) => out.push(if b { 195 } else { 194 })
+    MpInt(n: n) => mp_int(inout out, n: n)
+    MpUint(n: n) => if n <= 9223372036854775807 {
+      mp_int(inout out, n: Int.wrapping_from(n))
+    } else {
+      out.push(207)
+      out.push_i64_be(Int.wrapping_from(n))
+    }
+    MpFloat(x: x) => {
+      out.push(203)
+      out.push_i64_be(x.to_bits())
+    }
+    MpFloat32(x: x) => {
+      out.push(202)
+      out.push_u32_be(mp_single(x))
+    }
+    MpStr(s: s) => {
+      let data = Bytes.from_text(s)
+      mp_length(inout out, n: data.len(), fix: 160, short: 32, wide8: 217, wide16: 218)
+      out.append(data)
+    }
+    MpBin(data: data) => {
+      mp_length(inout out, n: data.len(), fix: 0, short: 0, wide8: 196, wide16: 197)
+      out.append(data)
+    }
+    MpArray(items: items) => {
+      mp_length(inout out, n: items.len(), fix: 144, short: 16, wide8: 0, wide16: 220)
+      for item in items {
+        mp_write(inout out, value: item)
+      }
+    }
+    MpMap(entries: entries) => {
+      mp_length(inout out, n: entries.len(), fix: 128, short: 16, wide8: 0, wide16: 222)
+      for e in entries {
+        mp_write(inout out, value: e.0)
+        mp_write(inout out, value: e.1)
+      }
+    }
+    MpExt(kind: kind, data: data) => mp_ext(inout out, kind: kind, data: data)
+  }
+}
+
+fn mp_ext(inout out: Bytes, kind: Int, data: Bytes)
+  requires kind >= -128 and kind <= 127
+{
+  let n = data.len()
+  if n == 1 {
+    out.push(212)
+  } else if n == 2 {
+    out.push(213)
+  } else if n == 4 {
+    out.push(214)
+  } else if n == 8 {
+    out.push(215)
+  } else if n == 16 {
+    out.push(216)
+  } else {
+    mp_length(inout out, n: n, fix: 0, short: 0, wide8: 199, wide16: 200)
+  }
+  out.push(if kind < 0 { 256 + kind } else { kind })
+  out.append(data)
+}
+
+// ---- decoding ----
+
+record MpReader {
+  data: Bytes
+  at: Int
+  items: Int
+  limits: MsgpackLimits
+}
+
+fn mp_fail[T](message: String, at: Int) -> Result[T, MsgpackError] = Err(
+  MsgpackError(message: message, offset: at),
+)
+
+impl MpReader {
+  fn take(inout self, n: Int) -> Result[Bytes, MsgpackError] {
+    if n < 0 or n > self.data.len() - self.at {
+      return mp_fail("the input ends inside an object", at: self.at)
+    }
+    let out = self.data.slice(self.at, self.at + n)
+    self.at += n
+    Ok(out)
+  }
+
+  // An unsigned number of `width` bytes; for 8 bytes, its bits.
+  fn number(inout self, width: Int) -> Result[Int, MsgpackError] {
+    var out = 0
+    for b in self.take(width)? {
+      out = out.shift_left(8).bit_or(b)
+    }
+    Ok(out)
+  }
+
+  fn text(inout self, n: Int, at: Int) -> Result[Msgpack, MsgpackError] {
+    match self.take(n)?.to_text() {
+      Ok(s) => Ok(MpStr(s: s))
+      Err(e) => mp_fail("a string: ${e}", at: at)
+    }
+  }
+
+  fn ext(inout self, n: Int) -> Result[Msgpack, MsgpackError] {
+    let kind = self.number(1)?
+    let data = self.take(n)?
+    Ok(MpExt(kind: if kind > 127 { kind - 256 } else { kind }, data: data))
+  }
+
+  fn array(inout self, n: Int, depth: Int, at: Int) -> Result[Msgpack, MsgpackError] {
+    if depth >= self.limits.max_depth {
+      return mp_fail("nested deeper than ${self.limits.max_depth}", at: at)
+    }
+    var items: List[Msgpack] = []
+    for _ in 0..<n {
+      items.push(self.object(depth + 1)?)
+    }
+    Ok(MpArray(items: items))
+  }
+
+  fn map(inout self, n: Int, depth: Int, at: Int) -> Result[Msgpack, MsgpackError] {
+    if depth >= self.limits.max_depth {
+      return mp_fail("nested deeper than ${self.limits.max_depth}", at: at)
+    }
+    var entries: List[(Msgpack, Msgpack)] = []
+    var seen: Set[Bytes] = Set.empty()
+    for _ in 0..<n {
+      let key_at = self.at
+      let key = self.object(depth + 1)?
+      if not self.limits.duplicate_keys {
+        var written = Bytes.empty()
+        mp_write(inout written, value: key)
+        if not seen.insert(written) { return mp_fail("the same key twice", at: key_at) }
+      }
+      let value = self.object(depth + 1)?
+      entries.push((key, value))
+    }
+    Ok(MpMap(entries: entries))
+  }
+
+  fn object(inout self, depth: Int) -> Result[Msgpack, MsgpackError] {
+    let at = self.at
+    if at >= self.data.len() { return mp_fail("the input ends before an object", at: at) }
+    self.items += 1
+    if self.items > self.limits.max_items {
+      return mp_fail("more than ${self.limits.max_items} objects", at: at)
+    }
+    let first = self.data[at]
+    self.at += 1
+    if first < 128 { return Ok(MpInt(n: first)) }
+    if first < 144 { return self.map(first - 128, depth: depth, at: at) }
+    if first < 160 { return self.array(first - 144, depth: depth, at: at) }
+    if first < 192 { return self.text(first - 160, at: at) }
+    if first >= 224 { return Ok(MpInt(n: first - 256)) }
+    if first == 192 { return Ok(MpNil) }
+    if first == 193 { return mp_fail("the byte that is never used", at: at) }
+    if first == 194 { return Ok(MpBool(b: false)) }
+    if first == 195 { return Ok(MpBool(b: true)) }
+    if first <= 198 {
+      let n = self.number(1.shift_left(first - 196))?
+      return Ok(MpBin(data: self.take(n)?))
+    }
+    if first <= 201 {
+      let n = self.number(1.shift_left(first - 199))?
+      return self.ext(n)
+    }
+    if first == 202 { return Ok(MpFloat32(x: mp_wide(self.number(4)?))) }
+    if first == 203 { return Ok(MpFloat(x: Float64.from_bits(self.number(8)?))) }
+    if first <= 207 {
+      let n = self.number(1.shift_left(first - 204))?
+      return Ok(if n < 0 { MpUint(n: UInt64.wrapping_from(n)) } else { MpInt(n: n) })
+    }
+    if first <= 211 {
+      let width = 1.shift_left(first - 208)
+      let n = self.number(width)?
+      // The sign is the top bit of the width.
+      if width < 8 and n >= 1.shift_left(width * 8 - 1) {
+        return Ok(MpInt(n: n - 1.shift_left(width * 8)))
+      }
+      return Ok(MpInt(n: n))
+    }
+    if first <= 216 { return self.ext(1.shift_left(first - 212)) }
+    if first <= 219 {
+      let n = self.number(1.shift_left(first - 217))?
+      return self.text(n, at: at)
+    }
+    if first <= 221 {
+      let n = self.number(2.shift_left(first - 220))?
+      return self.array(n, depth: depth, at: at)
+    }
+    let n = self.number(2.shift_left(first - 222))?
+    self.map(n, depth: depth, at: at)
+  }
+}
+
+// The double of the bits of a float 32.
+fn mp_wide(bits: Int) -> Float64 {
+  let sign = bits.shift_right(31).shift_left(63)
+  let exponent = bits.shift_right(23).bit_and(255)
+  let mantissa = bits.bit_and(8388607)
+  if exponent == 255 {
+    return Float64.from_bits(sign.bit_or(9218868437227405312).bit_or(mantissa.shift_left(29)))
+  }
+  if exponent == 0 {
+    // A subnormal is `mantissa * 2^-149`, which a double holds exactly.
+    let size = mantissa.to_float() * Float64.from_bits(874.shift_left(52))
+    return if sign == 0 { size } else { -size }
+  }
+  Float64.from_bits(sign.bit_or((exponent + 896).shift_left(52)).bit_or(mantissa.shift_left(29)))
+}
+
+// ---- the interface ----
+
+impl Msgpack {
+  // Integers and lengths in their shortest form. Panics on an extension kind outside -128..127
+  // and on a length past 2^32-1.
+  pub fn encode(self) -> Bytes {
+    var out = Bytes.empty()
+    mp_write(inout out, value: self)
+    out
+  }
+
+  // The one object that `data` is.
+  pub fn decode(data: Bytes, limits: MsgpackLimits = MsgpackLimits()) -> Result[Msgpack, MsgpackError] {
+    var r = MpReader(data: data, at: 0, items: 0, limits: limits)
+    let value = r.object(0)?
+    if r.at < data.len() { return mp_fail("bytes after the object", at: r.at) }
+    Ok(value)
+  }
+
+  // Objects one after another; `max_items` is for all of them.
+  pub fn decode_all(data: Bytes, limits: MsgpackLimits = MsgpackLimits()) -> Result[List[Msgpack], MsgpackError] {
+    var r = MpReader(data: data, at: 0, items: 0, limits: limits)
+    var out: List[Msgpack] = []
+    while r.at < data.len() {
+      out.push(r.object(0)?)
+    }
+    Ok(out)
+  }
+
+  // The timestamp extension (-1), in the smallest of its three forms. `nanos` is 0 to
+  // 999999999.
+  pub fn timestamp(time: MsgpackTime) -> Msgpack
+    requires time.nanos >= 0 and time.nanos < 1000000000
+  {
+    var data = Bytes.empty()
+    if time.seconds >= 0 and time.seconds < 17179869184 {
+      let both = time.nanos.shift_left(34).bit_or(time.seconds)
+      // With many nanoseconds the top bit is set, and `both` is negative as an `Int`.
+      if both >= 0 and both <= 4294967295 { data.push_u32_be(both) } else { data.push_i64_be(both) }
+    } else {
+      data.push_u32_be(time.nanos)
+      data.push_i64_be(time.seconds)
+    }
+    MpExt(kind: -1, data: data)
+  }
+
+  // The time of a timestamp extension, `None` for anything else.
+  pub fn as_time(self) -> Option[MsgpackTime] {
+    let data = match self {
+      MpExt(kind: kind, data: data) => if kind == -1 { data } else { return None }
+      _ => return None
+    }
+    let time = if data.len() == 4 {
+      MsgpackTime(seconds: data.u32_be(0).or(0), nanos: 0)
+    } else if data.len() == 8 {
+      let both = data.i64_be(0).or(0)
+      MsgpackTime(seconds: both.bit_and(17179869183), nanos: both.shift_right(34))
+    } else if data.len() == 12 {
+      MsgpackTime(seconds: data.i64_be(4).or(0), nanos: data.u32_be(0).or(0))
+    } else {
+      return None
+    }
+    if time.nanos >= 1000000000 { None } else { Some(time) }
+  }
+
+  // The value under a string key of a map.
+  pub fn get(self, key: String) -> Option[Msgpack] {
+    match self {
+      MpMap(entries: entries) => {
+        for e in entries {
+          match e.0 {
+            MpStr(s: s) => if s == key { return Some(e.1) }
+            _ => ()
+          }
+        }
+        None
+      }
+      _ => None
+    }
+  }
+
+  pub fn as_int(self) -> Option[Int] = match self {
+    MpInt(n: n) => Some(n)
+    _ => None
+  }
+
+  pub fn as_text(self) -> Option[String] = match self {
+    MpStr(s: s) => Some(s)
+    _ => None
+  }
+
+  pub fn as_bytes(self) -> Option[Bytes] = match self {
+    MpBin(data: data) => Some(data)
+    _ => None
+  }
+
+  pub fn as_list(self) -> Option[List[Msgpack]] = match self {
+    MpArray(items: items) => Some(items)
+    _ => None
+  }
+
+  pub fn as_float(self) -> Option[Float64] = match self {
+    MpFloat(x: x) => Some(x)
+    MpFloat32(x: x) => Some(x)
+    _ => None
+  }
+
+  pub fn as_bool(self) -> Option[Bool] = match self {
+    MpBool(b: b) => Some(b)
+    _ => None
+  }
+
+  // Every JSON value has a MessagePack one.
+  pub fn from_json(value: Json) -> Msgpack {
+    match value {
+      JsonNull => MpNil
+      JsonBool(b: b) => MpBool(b: b)
+      JsonInt(n: n) => MpInt(n: n)
+      JsonNum(n: x) => MpFloat(x: x)
+      JsonStr(s: s) => MpStr(s: s)
+      JsonArr(items: items) => MpArray(items: items.map(fn(i) => Msgpack.from_json(i)))
+      JsonObj(fields: fields) => MpMap(
+        entries: fields.map(fn(f) => (MpStr(s: f.0), Msgpack.from_json(f.1))),
+      )
+    }
+  }
+
+  // As JSON: binary data becomes base64. `Err` where that would lose more: a key that is not a
+  // string, an integer past `Int`, an extension, a float that is not finite.
+  pub fn to_json(self) -> Result[Json, String] {
+    match self {
+      MpNil => Ok(JsonNull)
+      MpBool(b: b) => Ok(JsonBool(b: b))
+      MpInt(n: n) => Ok(JsonInt(n: n))
+      MpUint(n: _) => Err("an integer past the range of Int")
+      MpFloat(x: x) => mp_number(x)
+      MpFloat32(x: x) => mp_number(x)
+      MpStr(s: s) => Ok(JsonStr(s: s))
+      MpBin(data: data) => Ok(JsonStr(s: Base64.encode(data)))
+      MpArray(items: items) => {
+        var out: List[Json] = []
+        for i in items {
+          out.push(i.to_json()?)
+        }
+        Ok(JsonArr(items: out))
+      }
+      MpMap(entries: entries) => {
+        var out: List[(String, Json)] = []
+        for e in entries {
+          match e.0 {
+            MpStr(s: key) => out.push((key, e.1.to_json()?))
+            _ => return Err("a map key that is not a string")
+          }
+        }
+        Ok(JsonObj(fields: out))
+      }
+      MpExt(..) => Err("an extension")
+    }
+  }
+}
+
+fn mp_number(x: Float64) -> Result[Json, String] {
+  if x.is_nan() or x - x != 0.0 { return Err("a float that is not finite") }
+  Ok(JsonNum(n: x))
+}

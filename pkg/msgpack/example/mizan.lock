@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "msgpack"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:4429dca513abbc5956b24c27e2b5cbb4e7ddbaf6aafe2d6a40f24c3c9acd717a"
+dependencies = []

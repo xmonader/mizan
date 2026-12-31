@@ -1,0 +1,31 @@
+module values
+
+import msgpack.codec.{Msgpack}
+import std.encoding.{Hex}
+
+pub record Vector {
+  pub hex: String
+  pub value: Msgpack
+}
+
+// A long string, list and the like: the first bytes and the length of the whole.
+pub record Sized {
+  pub kind: String
+  pub count: Int
+  pub head: String
+  pub length: Int
+}
+
+// A double and how it is written as a float 32.
+pub record Single {
+  pub bits: Int
+  pub hex: String
+}
+
+pub record Time {
+  pub seconds: Int
+  pub nanos: Int
+  pub hex: String
+}
+
+pub fn raw(hex: String) -> Bytes = Hex.decode(hex).or(Bytes.empty())

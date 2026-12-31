@@ -1,0 +1,3629 @@
+// What the Python library msgpack 1.2.4 packs; written by a generator, not by hand.
+module vectors
+
+import msgpack.codec.{Msgpack}
+import values.{raw, Vector, Sized, Single, Time}
+
+fn packed0(inout out: List[Vector]) {
+  out.push(Vector(hex: "00", value: MpInt(n: 0)))
+  out.push(Vector(hex: "7f", value: MpInt(n: 127)))
+  out.push(Vector(hex: "d081", value: MpInt(n: -127)))
+  out.push(Vector(hex: "cc80", value: MpInt(n: 128)))
+  out.push(Vector(hex: "d080", value: MpInt(n: -128)))
+  out.push(Vector(hex: "cc81", value: MpInt(n: 129)))
+  out.push(Vector(hex: "d1ff7f", value: MpInt(n: -129)))
+  out.push(Vector(hex: "ccff", value: MpInt(n: 255)))
+  out.push(Vector(hex: "d1ff01", value: MpInt(n: -255)))
+  out.push(Vector(hex: "cd0100", value: MpInt(n: 256)))
+  out.push(Vector(hex: "d1ff00", value: MpInt(n: -256)))
+  out.push(Vector(hex: "cd0101", value: MpInt(n: 257)))
+  out.push(Vector(hex: "d1feff", value: MpInt(n: -257)))
+  out.push(Vector(hex: "cd7fff", value: MpInt(n: 32767)))
+  out.push(Vector(hex: "d18001", value: MpInt(n: -32767)))
+  out.push(Vector(hex: "cd8000", value: MpInt(n: 32768)))
+  out.push(Vector(hex: "d18000", value: MpInt(n: -32768)))
+  out.push(Vector(hex: "cd8001", value: MpInt(n: 32769)))
+  out.push(Vector(hex: "d2ffff7fff", value: MpInt(n: -32769)))
+  out.push(Vector(hex: "cdffff", value: MpInt(n: 65535)))
+  out.push(Vector(hex: "d2ffff0001", value: MpInt(n: -65535)))
+  out.push(Vector(hex: "ce00010000", value: MpInt(n: 65536)))
+  out.push(Vector(hex: "d2ffff0000", value: MpInt(n: -65536)))
+  out.push(Vector(hex: "ce00010001", value: MpInt(n: 65537)))
+  out.push(Vector(hex: "d2fffeffff", value: MpInt(n: -65537)))
+  out.push(Vector(hex: "ce7fffffff", value: MpInt(n: 2147483647)))
+  out.push(Vector(hex: "d280000001", value: MpInt(n: -2147483647)))
+  out.push(Vector(hex: "ce80000000", value: MpInt(n: 2147483648)))
+  out.push(Vector(hex: "d280000000", value: MpInt(n: -2147483648)))
+  out.push(Vector(hex: "ce80000001", value: MpInt(n: 2147483649)))
+  out.push(Vector(hex: "d3ffffffff7fffffff", value: MpInt(n: -2147483649)))
+  out.push(Vector(hex: "ceffffffff", value: MpInt(n: 4294967295)))
+  out.push(Vector(hex: "d3ffffffff00000001", value: MpInt(n: -4294967295)))
+  out.push(Vector(hex: "cf0000000100000000", value: MpInt(n: 4294967296)))
+  out.push(Vector(hex: "d3ffffffff00000000", value: MpInt(n: -4294967296)))
+  out.push(Vector(hex: "cf0000000100000001", value: MpInt(n: 4294967297)))
+  out.push(Vector(hex: "d3fffffffeffffffff", value: MpInt(n: -4294967297)))
+  out.push(Vector(hex: "cf7fffffffffffffff", value: MpInt(n: 9223372036854775807)))
+  out.push(Vector(hex: "d38000000000000001", value: MpInt(n: -9223372036854775807)))
+  out.push(Vector(hex: "cf8000000000000000", value: MpUint(n: 9223372036854775808)))
+  out.push(Vector(hex: "d38000000000000000", value: MpInt(n: -9223372036854775807 - 1)))
+  out.push(Vector(hex: "cf8000000000000001", value: MpUint(n: 9223372036854775809)))
+  out.push(Vector(hex: "e0", value: MpInt(n: -32)))
+  out.push(Vector(hex: "d0df", value: MpInt(n: -33)))
+  out.push(Vector(hex: "e1", value: MpInt(n: -31)))
+  out.push(Vector(hex: "cfffffffffffffffff", value: MpUint(n: 18446744073709551615)))
+  out.push(
+    Vector(
+      hex: "de0010009293d66130f90ec7c0d64434a20f0b9001cf1d81fa9ebf026188a26b32d73b7670eb940bd5335fa26b33cb7ff000000000000004c4019ba26b35c400a26b36c42858bbbf2ce03753c9bdfa0ff0169dc9575674066676cfb0b4eb8902c44269da1cf6ba66d3f8b6d4b1a26b37d92a0a612220f09085910a2062f09085915c61626261e6b0b4615c225c620a20245c6220205cf0908591205ca26b38c71152f23a0c9fc5afd7608437816bdd0a7309cba26b39d280000000a36b3130c401e6a36b3131c0a36b3132d937c3a9615c2022615c62625c5c20c3a90a5c2061f0908591610a220ae6b0b4200af090859161c3a9222462220ac3a90a22e6b0b462c3a95ca36b313392c403095066ce00010000a36b3134c20fd53c142b",
+      value: MpMap(
+        entries: [
+          (
+            MpInt(n: 0),
+            MpArray(
+              items: [
+                MpArray(
+                  items: [
+                    MpExt(kind: 97, data: raw("30f90ec7")),
+                    MpNil,
+                    MpExt(kind: 68, data: raw("34a20f0b")),
+                  ],
+                ),
+                MpArray(items: []),
+              ],
+            ),
+          ),
+          (MpInt(n: 1), MpInt(n: 2126256058811965832)),
+          (MpStr(s: "k2"), MpExt(kind: 59, data: raw("7670eb940bd5335f"))),
+          (MpStr(s: "k3"), MpFloat(x: Float64.from_bits(9218868437227405312))),
+          (MpInt(n: 4), MpBin(data: raw("9b"))),
+          (MpStr(s: "k5"), MpBin(data: raw(""))),
+          (
+            MpStr(s: "k6"),
+            MpBin(
+              data: raw(
+                "58bbbf2ce03753c9bdfa0ff0169dc9575674066676cfb0b4eb8902c44269da1cf6ba66d3f8b6d4b1",
+              ),
+            ),
+          ),
+          (MpStr(s: "k7"), MpStr(s: "\na\" 𐅑\n b𐅑\\abba水a\\\"\\b\n \$\\b  \\𐅑 \\")),
+          (MpStr(s: "k8"), MpExt(kind: 82, data: raw("f23a0c9fc5afd7608437816bdd0a7309cb"))),
+          (MpStr(s: "k9"), MpInt(n: -2147483648)),
+          (MpStr(s: "k10"), MpBin(data: raw("e6"))),
+          (MpStr(s: "k11"), MpNil),
+          (MpStr(s: "k12"), MpStr(s: "éa\\ \"a\\bb\\\\ é\n\\ a𐅑a\n\"\n水 \n𐅑aé\"\$b\"\né\n\"水bé\\")),
+          (MpStr(s: "k13"), MpArray(items: [MpBin(data: raw("095066")), MpInt(n: 65536)])),
+          (MpStr(s: "k14"), MpBool(b: false)),
+          (MpInt(n: 15), MpExt(kind: 60, data: raw("142b"))),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "81a26b30ce42557035",
+      value: MpMap(entries: [(MpStr(s: "k0"), MpInt(n: 1112895541))]),
+    ),
+  )
+  out.push(Vector(hex: "a7625c220ae6b0b4", value: MpStr(s: "b\\\"\n水")))
+  out.push(
+    Vector(
+      hex: "de0010a26b309293c40140c2c28001cb8000000000000000a26b32c20390a26b3490a26b35c4013ba26b36cdef6207cb4197f109e468ad50a26b3882a26b3092d92dc3a924c3a96262240ae6b0b4625c220af0908591e6b0b4245c20f0908591225c222224625c62e6b0b4620a2422cb3ff8000000000000a26b31cb8000000000000000a26b39c3a36b313083a26b30c2a26b3192c7037833a727cd0101a26b3282a26b30cb7e37e43c8800759ca26b31c0a36b3131d3fffffcc8670622d9a36b3132230dcb4193bafb9fe13d90a36b3134d18000a36b3135c400",
+      value: MpMap(
+        entries: [
+          (
+            MpStr(s: "k0"),
+            MpArray(
+              items: [
+                MpArray(items: [MpBin(data: raw("40")), MpBool(b: false), MpBool(b: false)]),
+                MpMap(entries: []),
+              ],
+            ),
+          ),
+          (MpInt(n: 1), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+          (MpStr(s: "k2"), MpBool(b: false)),
+          (MpInt(n: 3), MpArray(items: [])),
+          (MpStr(s: "k4"), MpArray(items: [])),
+          (MpStr(s: "k5"), MpBin(data: raw("3b"))),
+          (MpStr(s: "k6"), MpInt(n: 61282)),
+          (MpInt(n: 7), MpFloat(x: Float64.from_bits(4726511358737689936))),
+          (
+            MpStr(s: "k8"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpArray(
+                    items: [
+                      MpStr(s: "é\$ébb\$\n水b\\\"\n𐅑水\$\\ 𐅑\"\\\"\"\$b\\b水b\n\$\""),
+                      MpFloat(x: Float64.from_bits(4609434218613702656)),
+                    ],
+                  ),
+                ),
+                (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+              ],
+            ),
+          ),
+          (MpStr(s: "k9"), MpBool(b: true)),
+          (
+            MpStr(s: "k10"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpBool(b: false)),
+                (
+                  MpStr(s: "k1"),
+                  MpArray(items: [MpExt(kind: 120, data: raw("33a727")), MpInt(n: 257)]),
+                ),
+                (
+                  MpStr(s: "k2"),
+                  MpMap(
+                    entries: [
+                      (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+                      (MpStr(s: "k1"), MpNil),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k11"), MpInt(n: -3537324596519)),
+          (MpStr(s: "k12"), MpInt(n: 35)),
+          (MpInt(n: 13), MpFloat(x: Float64.from_bits(4725326023923678608))),
+          (MpStr(s: "k14"), MpInt(n: -32768)),
+          (MpStr(s: "k15"), MpBin(data: raw(""))),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "93cf7fffffffffffffff81a26b30c428582d77f8035aa2e0737aa0fdf573d3ac8c701824bc51689f9899be54ed2b3fc15a4f80da6f1afdc9d936f090859120f090859161f0908591625c625c62200a62e6b0b422c3a9c3a9c3a92024e6b0b4200ae6b0b42262c3a90af0908591c3a962",
+      value: MpArray(
+        items: [
+          MpInt(n: 9223372036854775807),
+          MpMap(
+            entries: [
+              (
+                MpStr(s: "k0"),
+                MpBin(
+                  data: raw(
+                    "582d77f8035aa2e0737aa0fdf573d3ac8c701824bc51689f9899be54ed2b3fc15a4f80da6f1afdc9",
+                  ),
+                ),
+              ),
+            ],
+          ),
+          MpStr(s: "𐅑 𐅑a𐅑b\\b\\b \nb水\"ééé \$水 \n水\"bé\n𐅑éb"),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cbfff0000000000000", value: MpFloat(x: Float64.from_bits(-4503599627370496))),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "de0010a26b3090a26b31d3ffffff0aa574d757a26b32cecfa6961103d3ffffffff00000000a26b34c2a26b35cf09f01eea2916eaa8a26b36c0a26b37d080a26b38cb7ff0000000000000a26b39c0a36b3130c70559ccadfc39c1a36b3131c00ccd06c50dcb41b82fc4fccf0a1ca36b3134cd035aa36b3135d9350a62e6b0b4225c61c3a920c3a95c20620a61245cc3a9f09085915c20e6b0b45ce6b0b420e6b0b4f0908591615cf0908591620ac3a9",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpArray(items: [])),
+          (MpStr(s: "k1"), MpInt(n: -1053786056873)),
+          (MpStr(s: "k2"), MpInt(n: 3483801105)),
+          (MpInt(n: 3), MpInt(n: -4294967296)),
+          (MpStr(s: "k4"), MpBool(b: false)),
+          (MpStr(s: "k5"), MpInt(n: 716106331812457128)),
+          (MpStr(s: "k6"), MpNil),
+          (MpStr(s: "k7"), MpInt(n: -128)),
+          (MpStr(s: "k8"), MpFloat(x: Float64.from_bits(9218868437227405312))),
+          (MpStr(s: "k9"), MpNil),
+          (MpStr(s: "k10"), MpExt(kind: 89, data: raw("ccadfc39c1"))),
+          (MpStr(s: "k11"), MpNil),
+          (MpInt(n: 12), MpInt(n: 1733)),
+          (MpInt(n: 13), MpFloat(x: Float64.from_bits(4735587531281599004))),
+          (MpStr(s: "k14"), MpInt(n: 858)),
+          (MpStr(s: "k15"), MpStr(s: "\nb水\"\\aé é\\ b\na\$\\é𐅑\\ 水\\水 水𐅑a\\𐅑b\né")),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "939391e193cb7e37e43c8800759cce18b4a36ac2d931f0908591f090859161205cf09085915c240a22c3a9f0908591c3a920e6b0b45c0a24225c0a22610ac3a924c3a9225c2262cf7fffffffffffffffd38000000000000001",
+      value: MpArray(
+        items: [
+          MpArray(
+            items: [
+              MpArray(items: [MpInt(n: -31)]),
+              MpArray(
+                items: [
+                  MpFloat(x: Float64.from_bits(9094988921128908188)),
+                  MpInt(n: 414491498),
+                  MpBool(b: false),
+                ],
+              ),
+              MpStr(s: "𐅑𐅑a \\𐅑\\\$\n\"é𐅑é 水\\\n\$\"\\\n\"a\né\$é\"\\\"b"),
+            ],
+          ),
+          MpInt(n: 9223372036854775807),
+          MpInt(n: -9223372036854775807),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c7032946e1b8", value: MpExt(kind: 41, data: raw("46e1b8"))))
+  out.push(Vector(hex: "c4013b", value: MpBin(data: raw("3b"))))
+  out.push(Vector(hex: "cf002e7024edb7ee1a", value: MpInt(n: 13071152838077978)))
+  out.push(
+    Vector(
+      hex: "91d931622061610a612261e6b0b4f09085910ae6b0b4245c620a206222c3a922e6b0b4e6b0b4c3a92022225ce6b0b4f09085910a",
+      value: MpArray(items: [MpStr(s: "b aa\na\"a水𐅑\n水\$\\b\n b\"é\"水水é \"\"\\水𐅑\n")]),
+    ),
+  )
+  out.push(Vector(hex: "ce000dc17e", value: MpInt(n: 901502)))
+}
+
+fn packed1(inout out: List[Vector]) {
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(
+    Vector(
+      hex: "d92e0a5c22c3a920206161c3a920f0908591610ac3a95c2062e6b0b45c6161f090859161f090859120615c62c3a96222",
+      value: MpStr(s: "\n\\\"é  aaé 𐅑a\né\\ b水\\aa𐅑a𐅑 a\\béb\""),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "9fcd8001d2fffca413cb7e37e43c8800759c80d2ffff0000c0c401d9c2c39191c090d55ea01480ce7fffffffc705062e80a62b9a",
+      value: MpArray(
+        items: [
+          MpInt(n: 32769),
+          MpInt(n: -220141),
+          MpFloat(x: Float64.from_bits(9094988921128908188)),
+          MpMap(entries: []),
+          MpInt(n: -65536),
+          MpNil,
+          MpBin(data: raw("d9")),
+          MpBool(b: false),
+          MpBool(b: true),
+          MpArray(items: [MpArray(items: [MpNil])]),
+          MpArray(items: []),
+          MpExt(kind: 94, data: raw("a014")),
+          MpMap(entries: []),
+          MpInt(n: 2147483647),
+          MpExt(kind: 6, data: raw("2e80a62b9a")),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "9f92d18000c2c381a26b30c4283542e50f955066bdc7a631d1b040211699a0d598a3b48ba6043e4ca2a6a723e78ff5e8bac2281c4493cb7ff0000000000000d92e5ce6b0b40a24f0908591f09085912061205c220a206220c3a90a6162f09085915c62225c620af090859162622220c400d93a5c22220ae6b0b422c3a9e6b0b424f090859122e6b0b4625cc3a92261f0908591c3a9f0908591e6b0b462c3a90af09085910a0ac3a96124e6b0b491c0c2d93b0af09085915cf0908591c3a9f0908591f0908591c3a90a0a5ce6b0b45c20f0908591e6b0b40a20f0908591205c61c3a90a6124c3a9c3a95c61626293d745f6acc6e93bf7b54a7f82a26b30cbfff0000000000000a26b31cb800012688b70e62bd93122e6b0b4c3a9c3a962622022202261625c20e6b0b462c3a9206162c3a90a61f090859122f0908591c3a9246162f0908591c400cb000000000000000080c2d564f536",
+      value: MpArray(
+        items: [
+          MpArray(items: [MpInt(n: -32768), MpBool(b: false)]),
+          MpBool(b: true),
+          MpMap(
+            entries: [
+              (
+                MpStr(s: "k0"),
+                MpBin(
+                  data: raw(
+                    "3542e50f955066bdc7a631d1b040211699a0d598a3b48ba6043e4ca2a6a723e78ff5e8bac2281c44",
+                  ),
+                ),
+              ),
+            ],
+          ),
+          MpArray(
+            items: [
+              MpFloat(x: Float64.from_bits(9218868437227405312)),
+              MpStr(s: "\\水\n\$𐅑𐅑 a \\\"\n b é\nab𐅑\\b\"\\b\n𐅑bb\" "),
+              MpBin(data: raw("")),
+            ],
+          ),
+          MpStr(s: "\\\"\"\n水\"é水\$𐅑\"水b\\é\"a𐅑é𐅑水bé\n𐅑\n\néa\$水"),
+          MpArray(items: [MpNil]),
+          MpBool(b: false),
+          MpStr(s: "\n𐅑\\𐅑é𐅑𐅑é\n\n\\水\\ 𐅑水\n 𐅑 \\aé\na\$éé\\abb"),
+          MpArray(
+            items: [
+              MpExt(kind: 69, data: raw("f6acc6e93bf7b54a")),
+              MpInt(n: 127),
+              MpMap(
+                entries: [
+                  (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-4503599627370496))),
+                  (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+                ],
+              ),
+            ],
+          ),
+          MpStr(s: "\"水éébb \" \"ab\\ 水bé abé\na𐅑\"𐅑é\$ab𐅑"),
+          MpBin(data: raw("")),
+          MpFloat(x: Float64.from_bits(0)),
+          MpMap(entries: []),
+          MpBool(b: false),
+          MpExt(kind: 100, data: raw("f536")),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b302aa26b31cb7e37e43c8800759ca26b32d9356261245c61f0908591e6b0b45c6222f09085915c5c22c3a920205c22c3a9f09085910a61f09085910af090859120c3a95c5ce6b0b4a26b33c71136bcf07bad5a5ce64c1da6456da1fcf5a83ca26b3482a26b30c0a26b31c3a26b35cb0000000000000000a26b36ce07c7122ba26b37cbfff0000000000000a26b38a162a26b3980a36b313090a36b313182a26b30c0a26b31d9432262245c61f0908591246224200a5cc3a9620a0af0908591e6b0b40ac3a9f0908591c3a95c225cf090859120610af090859162202222c3a95cf0908591615cf0908591a36b3132cbfff0000000000000a36b3133a0a36b3134d931f0908591f09085910a610a5ce6b0b42020620a2022e6b0b424245c2020c3a9e6b0b4c3a9620a205c5c0a61f09085916120",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpInt(n: 42)),
+          (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+          (MpStr(s: "k2"), MpStr(s: "ba\$\\a𐅑水\\b\"𐅑\\\\\"é  \\\"é𐅑\na𐅑\n𐅑 é\\\\水")),
+          (MpStr(s: "k3"), MpExt(kind: 54, data: raw("bcf07bad5a5ce64c1da6456da1fcf5a83c"))),
+          (
+            MpStr(s: "k4"),
+            MpMap(entries: [(MpStr(s: "k0"), MpNil), (MpStr(s: "k1"), MpBool(b: true))]),
+          ),
+          (MpStr(s: "k5"), MpFloat(x: Float64.from_bits(0))),
+          (MpStr(s: "k6"), MpInt(n: 130486827)),
+          (MpStr(s: "k7"), MpFloat(x: Float64.from_bits(-4503599627370496))),
+          (MpStr(s: "k8"), MpStr(s: "b")),
+          (MpStr(s: "k9"), MpMap(entries: [])),
+          (MpStr(s: "k10"), MpArray(items: [])),
+          (
+            MpStr(s: "k11"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpNil),
+                (
+                  MpStr(s: "k1"),
+                  MpStr(s: "\"b\$\\a𐅑\$b\$ \n\\éb\n\n𐅑水\né𐅑é\\\"\\𐅑 a\n𐅑b \"\"é\\𐅑a\\𐅑"),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k12"), MpFloat(x: Float64.from_bits(-4503599627370496))),
+          (MpStr(s: "k13"), MpStr(s: "")),
+          (MpStr(s: "k14"), MpStr(s: "𐅑𐅑\na\n\\水  b\n \"水\$\$\\  é水éb\n \\\\\na𐅑a ")),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(Vector(hex: "c403bdd1cf", value: MpBin(data: raw("bdd1cf"))))
+  out.push(Vector(hex: "d50df113", value: MpExt(kind: 13, data: raw("f113"))))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(Vector(hex: "cf0000000100000000", value: MpInt(n: 4294967296)))
+  out.push(
+    Vector(
+      hex: "d92e5c0a24e6b0b4220a2262f09085912420626124c3a9245c610ac3a9c3a9c3a9245c24e6b0b4220af0908591206124",
+      value: MpStr(s: "\\\n\$水\"\n\"b𐅑\$ ba\$é\$\\a\nééé\$\\\$水\"\n𐅑 a\$"),
+    ),
+  )
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "de0010a26b30d943620a61e6b0b422c3a920c3a9226222242422e6b0b4e6b0b424e6b0b422c3a9e6b0b4c3a9f0908591620ae6b0b45c202061c3a9c3a962616220e6b0b4c3a9f09085915c01800293cf320ccdb089a8ca7ecf00000ec47c6d9fb6ce00010000a26b339183a26b30cf05e2a338b36b5de401d1e4f1a26b32c0a26b34c2a26b35d2ff063aeda26b36c4014407d930e6b0b4f0908591c3a9f090859120c3a9c3a922e6b0b45c24205c0a5c200a622424205c5c5c24c3a95c0ae6b0b46120200881a26b30cf00000003b784b022a26b39d6642a274e1da36b3130c4284642257bc3479267cbb65b739849b2fb952d996aed0b9434bee3821d1aa151433439de7d6acb3e6c0bcfffffffffffffffffa36b3132c0a36b313383a26b30cf0000044d39dcba24a26b31ce1d225989a26b32c403fc3242a36b31349393c4037c3027c0c7033061c5b881a26b30c393cd0100d50bca2fcb7ff0000000000000a36b31359393a10acb7ff0000000000000c400c3c0",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpStr(s: "b\na水\"é é\"b\"\$\$\"水水\$水\"é水é𐅑b\n水\\  aéébab 水é𐅑\\")),
+          (MpInt(n: 1), MpMap(entries: [])),
+          (
+            MpInt(n: 2),
+            MpArray(
+              items: [MpInt(n: 3606483559724403326), MpInt(n: 16237063937974), MpInt(n: 65536)],
+            ),
+          ),
+          (
+            MpStr(s: "k3"),
+            MpArray(
+              items: [
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpInt(n: 424080778849902052)),
+                    (MpInt(n: 1), MpInt(n: -6927)),
+                    (MpStr(s: "k2"), MpNil),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k4"), MpBool(b: false)),
+          (MpStr(s: "k5"), MpInt(n: -16368915)),
+          (MpStr(s: "k6"), MpBin(data: raw("44"))),
+          (MpInt(n: 7), MpStr(s: "水𐅑é𐅑 éé\"水\\\$ \\\n\\ \nb\$\$ \\\\\\\$é\\\n水a  ")),
+          (MpInt(n: 8), MpMap(entries: [(MpStr(s: "k0"), MpInt(n: 15963828258))])),
+          (MpStr(s: "k9"), MpExt(kind: 100, data: raw("2a274e1d"))),
+          (
+            MpStr(s: "k10"),
+            MpBin(
+              data: raw(
+                "4642257bc3479267cbb65b739849b2fb952d996aed0b9434bee3821d1aa151433439de7d6acb3e6c",
+              ),
+            ),
+          ),
+          (MpInt(n: 11), MpUint(n: 18446744073709551615)),
+          (MpStr(s: "k12"), MpNil),
+          (
+            MpStr(s: "k13"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpInt(n: 4729729759780)),
+                (MpStr(s: "k1"), MpInt(n: 488790409)),
+                (MpStr(s: "k2"), MpBin(data: raw("fc3242"))),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k14"),
+            MpArray(
+              items: [
+                MpArray(
+                  items: [MpBin(data: raw("7c3027")), MpNil, MpExt(kind: 48, data: raw("61c5b8"))],
+                ),
+                MpMap(entries: [(MpStr(s: "k0"), MpBool(b: true))]),
+                MpArray(
+                  items: [
+                    MpInt(n: 256),
+                    MpExt(kind: 11, data: raw("ca2f")),
+                    MpFloat(x: Float64.from_bits(9218868437227405312)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k15"),
+            MpArray(
+              items: [
+                MpArray(
+                  items: [
+                    MpStr(s: "\n"),
+                    MpFloat(x: Float64.from_bits(9218868437227405312)),
+                    MpBin(data: raw("")),
+                  ],
+                ),
+                MpBool(b: true),
+                MpNil,
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "93d93261240a62e6b0b462f0908591e6b0b424f0908591f09085916120242422200a200a62c3a924f0908591c3a924245c0a246162cd1296cb8000000000000000",
+      value: MpArray(
+        items: [
+          MpStr(s: "a\$\nb水b𐅑水\$𐅑𐅑a \$\$\" \n \nbé\$𐅑é\$\$\\\n\$ab"),
+          MpInt(n: 4758),
+          MpFloat(x: Float64.from_bits(-9223372036854775807 - 1)),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "91c400", value: MpArray(items: [MpBin(data: raw(""))])))
+  out.push(
+    Vector(
+      hex: "83a26b30cb8000000000000000a26b31c0a26b32ce000b2db7",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+          (MpStr(s: "k1"), MpNil),
+          (MpStr(s: "k2"), MpInt(n: 732599)),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cb3ff8000000000000", value: MpFloat(x: Float64.from_bits(4609434218613702656))),
+  )
+  out.push(
+    Vector(
+      hex: "9fc092cf000000010000000193cf00009d61153a3b9bc2e3a1619391c091d081d2e2cf8f72a6c3a962220a208200c428ba0bf90a35ddafad25d763fdf4e6f154899aca84829e0717eaeab676e36bf3ab4ac4df1b38b60482a26b31c0c400a50a61226224908200a16101d3ffffffff00000001ac5cc3a9c3a9f0908591e6b0b491cf000000022b3c992acd369181a26b30a0cb3ff8000000000000",
+      value: MpArray(
+        items: [
+          MpNil,
+          MpArray(
+            items: [
+              MpInt(n: 4294967297),
+              MpArray(items: [MpInt(n: 173040293526427), MpBool(b: false), MpInt(n: -29)]),
+            ],
+          ),
+          MpStr(s: "a"),
+          MpArray(
+            items: [MpArray(items: [MpNil]), MpArray(items: [MpInt(n: -127)]), MpInt(n: -489713806)],
+          ),
+          MpStr(s: "éb\"\n "),
+          MpMap(
+            entries: [
+              (
+                MpInt(n: 0),
+                MpBin(
+                  data: raw(
+                    "ba0bf90a35ddafad25d763fdf4e6f154899aca84829e0717eaeab676e36bf3ab4ac4df1b38b60482",
+                  ),
+                ),
+              ),
+              (MpStr(s: "k1"), MpNil),
+            ],
+          ),
+          MpBin(data: raw("")),
+          MpStr(s: "\na\"b\$"),
+          MpArray(items: []),
+          MpMap(entries: [(MpInt(n: 0), MpStr(s: "a")), (MpInt(n: 1), MpInt(n: -4294967295))]),
+          MpStr(s: "\\éé𐅑水"),
+          MpArray(items: [MpInt(n: 9315326250)]),
+          MpInt(n: 13969),
+          MpMap(entries: [(MpStr(s: "k0"), MpStr(s: ""))]),
+          MpFloat(x: Float64.from_bits(4609434218613702656)),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "7f", value: MpInt(n: 127)))
+  out.push(Vector(hex: "c403faa239", value: MpBin(data: raw("faa239"))))
+  out.push(
+    Vector(hex: "cb800012688b70e62b", value: MpFloat(x: Float64.from_bits(-9223351796629445077))),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "dc001082a26b3080a26b31d1ff01c09190c09090a8610a61f090859122cecb9ceb2581a26b3091d709a7d03d085e2f5e6f81a26b3090d080d1800192c0c381a26b3080c3cec93e98e6",
+      value: MpArray(
+        items: [
+          MpMap(entries: [(MpStr(s: "k0"), MpMap(entries: [])), (MpStr(s: "k1"), MpInt(n: -255))]),
+          MpNil,
+          MpArray(items: [MpArray(items: [])]),
+          MpNil,
+          MpArray(items: []),
+          MpArray(items: []),
+          MpStr(s: "a\na𐅑\""),
+          MpInt(n: 3416058661),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpArray(items: [MpExt(kind: 9, data: raw("a7d03d085e2f5e6f"))])),
+            ],
+          ),
+          MpMap(entries: [(MpStr(s: "k0"), MpArray(items: []))]),
+          MpInt(n: -128),
+          MpInt(n: -32767),
+          MpArray(items: [MpNil, MpBool(b: true)]),
+          MpMap(entries: [(MpStr(s: "k0"), MpMap(entries: []))]),
+          MpBool(b: true),
+          MpInt(n: 3376322790),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c40110", value: MpBin(data: raw("10"))))
+  out.push(
+    Vector(hex: "cb7ff0000000000000", value: MpFloat(x: Float64.from_bits(9218868437227405312))),
+  )
+  out.push(
+    Vector(
+      hex: "d9310ac3a9c3a962c3a922e6b0b424200a622262c3a95cf09085915c2424c3a9e6b0b4242424c3a9e6b0b4f09085916124205c",
+      value: MpStr(s: "\néébé\"水\$ \nb\"bé\\𐅑\\\$\$é水\$\$\$é水𐅑a\$ \\"),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "83a26b30d1ff00a26b31d1ff01a26b32cb7ff0000000000000",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpInt(n: -256)),
+          (MpStr(s: "k1"), MpInt(n: -255)),
+          (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(9218868437227405312))),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8300c3a26b31c2a26b3291c0",
+      value: MpMap(
+        entries: [
+          (MpInt(n: 0), MpBool(b: true)),
+          (MpStr(s: "k1"), MpBool(b: false)),
+          (MpStr(s: "k2"), MpArray(items: [MpNil])),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "91d93624f090859124f090859124246220c3a9615c0a2261225c240ac3a9222461225c0a612262202224f09085915c202022625c0af0908591",
+      value: MpArray(
+        items: [MpStr(s: "\$𐅑\$𐅑\$\$b éa\\\n\"a\"\\\$\né\"\$a\"\\\na\"b \"\$𐅑\\  \"b\\\n𐅑")],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "c428f35db664dd258d697548446a0a53f8b95e19b82a796c2ce164af54096fa1f5121abbffb245f922a3",
+      value: MpBin(
+        data: raw(
+          "f35db664dd258d697548446a0a53f8b95e19b82a796c2ce164af54096fa1f5121abbffb245f922a3",
+        ),
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "cb8000000000000000",
+      value: MpFloat(x: Float64.from_bits(-9223372036854775807 - 1)),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "d926625c622461202422245c5c5ce6b0b4c3a9615c205c6162c3a9c3a90a225c240ae6b0b40a5c0a",
+      value: MpStr(s: "b\\b\$a \$\"\$\\\\\\水éa\\ \\abéé\n\"\\\$\n水\n\\\n"),
+    ),
+  )
+  out.push(Vector(hex: "d2ffff0001", value: MpInt(n: -65535)))
+  out.push(
+    Vector(
+      hex: "83a26b30cf00000f6f075b8caa01cf004a1c640b9fb1bea26b32d77b57fecb06c5e654bf",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpInt(n: 16969539226794)),
+          (MpInt(n: 1), MpInt(n: 20860364293910974)),
+          (MpStr(s: "k2"), MpExt(kind: 123, data: raw("57fecb06c5e654bf"))),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "93c7053c2de2b66352830092a10ad6021ee3536a01c3a26b3282a26b30cbfff0000000000000a26b31cb800012688b70e62bcf2c690e43485444cf",
+      value: MpArray(
+        items: [
+          MpExt(kind: 60, data: raw("2de2b66352")),
+          MpMap(
+            entries: [
+              (MpInt(n: 0), MpArray(items: [MpStr(s: "\n"), MpExt(kind: 2, data: raw("1ee3536a"))])),
+              (MpInt(n: 1), MpBool(b: true)),
+              (
+                MpStr(s: "k2"),
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-4503599627370496))),
+                    (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          MpInt(n: 3200104692362527951),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(Vector(hex: "cf8000000000000000", value: MpUint(n: 9223372036854775808)))
+  out.push(
+    Vector(hex: "d771691b2b3631c646e3", value: MpExt(kind: 113, data: raw("691b2b3631c646e3"))),
+  )
+  out.push(Vector(hex: "d3ffffffff7fffffff", value: MpInt(n: -2147483649)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "d2ffe80418", value: MpInt(n: -1571816)))
+  out.push(Vector(hex: "d38000000000000001", value: MpInt(n: -9223372036854775807)))
+  out.push(Vector(hex: "7f", value: MpInt(n: 127)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(Vector(hex: "59", value: MpInt(n: 89)))
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(
+    Vector(
+      hex: "d847eea93154cddaf44ca34ab34663736ee8",
+      value: MpExt(kind: 71, data: raw("eea93154cddaf44ca34ab34663736ee8")),
+    ),
+  )
+  out.push(Vector(hex: "d1ff7f", value: MpInt(n: -129)))
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(Vector(hex: "ce00010001", value: MpInt(n: 65537)))
+  out.push(Vector(hex: "abc3a961c3a9e6b0b4e6b0b4", value: MpStr(s: "éaé水水")))
+  out.push(
+    Vector(hex: "cbfff0000000000000", value: MpFloat(x: Float64.from_bits(-4503599627370496))),
+  )
+  out.push(
+    Vector(hex: "cbc1c36c24e2d0cde6", value: MpFloat(x: Float64.from_bits(-4484621898250924570))),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b3090a26b31d757eca5f8c96f557b660280a26b33c0a26b3492d92a0ac3a9225c2224c3a9c3a92061c3a9240a0a2222620a24c3a9225c62c3a9612462c3a92062f090859120d2fffeffffa26b35cb7e37e43c8800759ca26b36810080a26b37ce80000000a26b38d931206124202222e6b0b40ae6b0b4616220f0908591e6b0b40a202224205c2462c3a9e6b0b461f0908591e6b0b4222222615ca26b39cf0001306b6e30499a0ac30bc70347dcbeb20cc428bc6964214a797a0a7bc9e9e1301b580316dc8ed44378bfd4af18e842ba1eb23c7d3fdf4c09bb424da36b3133c0a36b3134c400",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpArray(items: [])),
+          (MpStr(s: "k1"), MpExt(kind: 87, data: raw("eca5f8c96f557b66"))),
+          (MpInt(n: 2), MpMap(entries: [])),
+          (MpStr(s: "k3"), MpNil),
+          (
+            MpStr(s: "k4"),
+            MpArray(
+              items: [MpStr(s: "\né\"\\\"\$éé aé\$\n\n\"\"b\n\$é\"\\béa\$bé b𐅑 "), MpInt(n: -65537)],
+            ),
+          ),
+          (MpStr(s: "k5"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+          (MpStr(s: "k6"), MpMap(entries: [(MpInt(n: 0), MpMap(entries: []))])),
+          (MpStr(s: "k7"), MpInt(n: 2147483648)),
+          (MpStr(s: "k8"), MpStr(s: " a\$ \"\"水\n水ab 𐅑水\n \"\$ \\\$bé水a𐅑水\"\"\"a\\")),
+          (MpStr(s: "k9"), MpInt(n: 334712945002906)),
+          (MpInt(n: 10), MpBool(b: true)),
+          (MpInt(n: 11), MpExt(kind: 71, data: raw("dcbeb2"))),
+          (
+            MpInt(n: 12),
+            MpBin(
+              data: raw(
+                "bc6964214a797a0a7bc9e9e1301b580316dc8ed44378bfd4af18e842ba1eb23c7d3fdf4c09bb424d",
+              ),
+            ),
+          ),
+          (MpStr(s: "k13"), MpNil),
+          (MpStr(s: "k14"), MpBin(data: raw(""))),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+}
+
+fn packed2(inout out: List[Vector]) {
+  out.push(
+    Vector(
+      hex: "c4287bc2f4a2e03b226bbd3531b53664382c01dd782e9df91fdb98c8140e8df4e07089a4f4e21c8958e0",
+      value: MpBin(
+        data: raw(
+          "7bc2f4a2e03b226bbd3531b53664382c01dd782e9df91fdb98c8140e8df4e07089a4f4e21c8958e0",
+        ),
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cb3ff8000000000000", value: MpFloat(x: Float64.from_bits(4609434218613702656))),
+  )
+  out.push(
+    Vector(
+      hex: "c428cbf4709c08204bfc3bb8849e9b463646e913e4f0a6be4007678921ec9106880bcd3932a4e52effaf",
+      value: MpBin(
+        data: raw(
+          "cbf4709c08204bfc3bb8849e9b463646e913e4f0a6be4007678921ec9106880bcd3932a4e52effaf",
+        ),
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "81a26b3090", value: MpMap(entries: [(MpStr(s: "k0"), MpArray(items: []))])))
+  out.push(
+    Vector(
+      hex: "dc0010cb7e37e43c8800759c81a26b3080d9350ac3a95c0a205c0a22620a5c6161c3a90a5ce6b0b4c3a9c3a962202261c3a9c3a92424f090859120202222612462e6b0b42422225c83a26b30c0a26b31cb7e37e43c8800759ca26b32c400c7030676fc32c401aa9183a26b30d85bccd70ccc48d9411f95c6dc30678af5d8a26b31a4f0908591a26b32c0c2cb800012688b70e62b80c400cf0000000100000001d43bc093c393cb7ff0000000000000c3cb8000000000000000d75b57b57fa7777f6f9fd93c5c0a61e6b0b45c22202220625cc3a9222020f09085910a6224c3a9222061e6b0b422c3a9625c225cf0908591e6b0b4246262622262f0908591e6b0b4c70302eadd38",
+      value: MpArray(
+        items: [
+          MpFloat(x: Float64.from_bits(9094988921128908188)),
+          MpMap(entries: [(MpStr(s: "k0"), MpMap(entries: []))]),
+          MpStr(s: "\né\\\n \\\n\"b\n\\aaé\n\\水ééb \"aéé\$\$𐅑  \"\"a\$b水\$\"\"\\"),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpNil),
+              (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+              (MpStr(s: "k2"), MpBin(data: raw(""))),
+            ],
+          ),
+          MpExt(kind: 6, data: raw("76fc32")),
+          MpBin(data: raw("aa")),
+          MpArray(
+            items: [
+              MpMap(
+                entries: [
+                  (MpStr(s: "k0"), MpExt(kind: 91, data: raw("ccd70ccc48d9411f95c6dc30678af5d8"))),
+                  (MpStr(s: "k1"), MpStr(s: "𐅑")),
+                  (MpStr(s: "k2"), MpNil),
+                ],
+              ),
+            ],
+          ),
+          MpBool(b: false),
+          MpFloat(x: Float64.from_bits(-9223351796629445077)),
+          MpMap(entries: []),
+          MpBin(data: raw("")),
+          MpInt(n: 4294967297),
+          MpExt(kind: 59, data: raw("c0")),
+          MpArray(
+            items: [
+              MpBool(b: true),
+              MpArray(
+                items: [
+                  MpFloat(x: Float64.from_bits(9218868437227405312)),
+                  MpBool(b: true),
+                  MpFloat(x: Float64.from_bits(-9223372036854775807 - 1)),
+                ],
+              ),
+              MpExt(kind: 91, data: raw("57b57fa7777f6f9f")),
+            ],
+          ),
+          MpStr(s: "\\\na水\\\" \" b\\é\"  𐅑\nb\$é\" a水\"éb\\\"\\𐅑水\$bbb\"b𐅑水"),
+          MpExt(kind: 2, data: raw("eadd38")),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(
+    Vector(
+      hex: "83a26b30cb800012688b70e62b01cb0000000000000000a26b32c0",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+          (MpInt(n: 1), MpFloat(x: Float64.from_bits(0))),
+          (MpStr(s: "k2"), MpNil),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(Vector(hex: "d54d7e38", value: MpExt(kind: 77, data: raw("7e38"))))
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(Vector(hex: "81a26b30c0", value: MpMap(entries: [(MpStr(s: "k0"), MpNil)])))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "d3fcd3eaddea52f4f1", value: MpInt(n: -228580917225786127)))
+  out.push(
+    Vector(
+      hex: "81a26b30820092c400cbfff000000000000001d5475cf5",
+      value: MpMap(
+        entries: [
+          (
+            MpStr(s: "k0"),
+            MpMap(
+              entries: [
+                (
+                  MpInt(n: 0),
+                  MpArray(
+                    items: [MpBin(data: raw("")), MpFloat(x: Float64.from_bits(-4503599627370496))],
+                  ),
+                ),
+                (MpInt(n: 1), MpExt(kind: 71, data: raw("5cf5"))),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c4016a", value: MpBin(data: raw("6a"))))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "d18001", value: MpInt(n: -32767)))
+  out.push(Vector(hex: "c400", value: MpBin(data: raw(""))))
+  out.push(Vector(hex: "d41043", value: MpExt(kind: 16, data: raw("43"))))
+  out.push(
+    Vector(
+      hex: "c4288b166f639bc2990b886153752d6bf5541ace90074d3214dcf3596fef37cf722041adf3fcbcdd7fe2",
+      value: MpBin(
+        data: raw(
+          "8b166f639bc2990b886153752d6bf5541ace90074d3214dcf3596fef37cf722041adf3fcbcdd7fe2",
+        ),
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c403c575c1", value: MpBin(data: raw("c575c1"))))
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(
+    Vector(
+      hex: "9fc7110f3877e8b32eab128dab4255dc9fe27cfac49292c0c3d18001c3c428f134fa2a111e098e12899f5af4ac08e8af7973b11d0be165c94e5b7629ca1459a302e85313d87183d430c1c4288be2ac0c28f1d652dc525888d3f692b1e9cbc0927ab773870a2586c7528781fb0851f738704d39c49190d4068a93cf000061c911dd6c4bd92ec3a95c6222e6b0b4f090859124c3a9c3a9c3a90a5c2020612424c3a9620a240a202062f090859122e6b0b422240acd7fffd1ff01c428fab311260cbc7f4f6dcae38bdaadf6ae291c47f05a2e04210c5d8e63ebcd8a87c435caed7b24a044c0c400d93e610ae6b0b4240a61f090859124c3a9610ae6b0b462c3a9c3a9620a6161f09085910ac3a92420c3a961205cf09085910ac3a9200ae6b0b45c0a0a5c61c3a9c401a5",
+      value: MpArray(
+        items: [
+          MpExt(kind: 15, data: raw("3877e8b32eab128dab4255dc9fe27cfac4")),
+          MpArray(items: [MpArray(items: [MpNil, MpBool(b: true)]), MpInt(n: -32767)]),
+          MpBool(b: true),
+          MpBin(
+            data: raw(
+              "f134fa2a111e098e12899f5af4ac08e8af7973b11d0be165c94e5b7629ca1459a302e85313d87183",
+            ),
+          ),
+          MpExt(kind: 48, data: raw("c1")),
+          MpBin(
+            data: raw(
+              "8be2ac0c28f1d652dc525888d3f692b1e9cbc0927ab773870a2586c7528781fb0851f738704d39c4",
+            ),
+          ),
+          MpArray(items: [MpArray(items: [])]),
+          MpExt(kind: 6, data: raw("8a")),
+          MpArray(
+            items: [
+              MpInt(n: 107516216044619),
+              MpStr(s: "é\\b\"水𐅑\$ééé\n\\  a\$\$éb\n\$\n  b𐅑\"水\"\$\n"),
+              MpInt(n: 32767),
+            ],
+          ),
+          MpInt(n: -255),
+          MpBin(
+            data: raw(
+              "fab311260cbc7f4f6dcae38bdaadf6ae291c47f05a2e04210c5d8e63ebcd8a87c435caed7b24a044",
+            ),
+          ),
+          MpNil,
+          MpBin(data: raw("")),
+          MpStr(s: "a\n水\$\na𐅑\$éa\n水bééb\naa𐅑\né\$ éa \\𐅑\né \n水\\\n\n\\aé"),
+          MpBin(data: raw("a5")),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b30d3ffffffff000000010193c42811945189c68c3f82043d36ef4dee7b791573283731133a1681d44bb13a19c77251fa57b4cb57a624c092d41618cb800012688b70e62ba26b3291d3ffffffff00000001a26b33c0a26b34d8184f8c3abf816ca848720375f7b741d1afa26b35c7051c1b97a3656aa26b36d3d8d62fca604b1e5307ce80000000a26b389291c428483ae16e526e8bbba7b1804c0f7183f608af085966847525dabcbd613602c8ada8d2af83ce8db426ce000f8d5da26b39c0a36b3130c0a36b31318300c400a26b318100c42832d154fc6e9e12989647809bf344dfaaa46b8e149f96fe9987519486ab4c84c6e2fd56c4142f69a2a26b32cb80000000000000000ca161a36b3133d932c3a922f090859162612461e6b0b461205c0a22c3a95c206161e6b0b4c3a9f090859162c3a95cc3a9612224c3a90a0ae6b0b4a36b3134c3",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpInt(n: -4294967295)),
+          (
+            MpInt(n: 1),
+            MpArray(
+              items: [
+                MpBin(
+                  data: raw(
+                    "11945189c68c3f82043d36ef4dee7b791573283731133a1681d44bb13a19c77251fa57b4cb57a624",
+                  ),
+                ),
+                MpNil,
+                MpArray(
+                  items: [
+                    MpExt(kind: 22, data: raw("18")),
+                    MpFloat(x: Float64.from_bits(-9223351796629445077)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k2"), MpArray(items: [MpInt(n: -4294967295)])),
+          (MpStr(s: "k3"), MpNil),
+          (MpStr(s: "k4"), MpExt(kind: 24, data: raw("4f8c3abf816ca848720375f7b741d1af"))),
+          (MpStr(s: "k5"), MpExt(kind: 28, data: raw("1b97a3656a"))),
+          (MpStr(s: "k6"), MpInt(n: -2822015570255602093)),
+          (MpInt(n: 7), MpInt(n: 2147483648)),
+          (
+            MpStr(s: "k8"),
+            MpArray(
+              items: [
+                MpArray(
+                  items: [
+                    MpBin(
+                      data: raw(
+                        "483ae16e526e8bbba7b1804c0f7183f608af085966847525dabcbd613602c8ada8d2af83ce8db426",
+                      ),
+                    ),
+                  ],
+                ),
+                MpInt(n: 1019229),
+              ],
+            ),
+          ),
+          (MpStr(s: "k9"), MpNil),
+          (MpStr(s: "k10"), MpNil),
+          (
+            MpStr(s: "k11"),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpBin(data: raw(""))),
+                (
+                  MpStr(s: "k1"),
+                  MpMap(
+                    entries: [
+                      (
+                        MpInt(n: 0),
+                        MpBin(
+                          data: raw(
+                            "32d154fc6e9e12989647809bf344dfaaa46b8e149f96fe9987519486ab4c84c6e2fd56c4142f69a2",
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+              ],
+            ),
+          ),
+          (MpInt(n: 12), MpStr(s: "a")),
+          (MpStr(s: "k13"), MpStr(s: "é\"𐅑ba\$a水a \\\n\"é\\ aa水é𐅑bé\\éa\"\$é\n\n水")),
+          (MpStr(s: "k14"), MpBool(b: true)),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c40178", value: MpBin(data: raw("78"))))
+  out.push(
+    Vector(
+      hex: "d812ca6f82009010852b5c81e5de9c33981b",
+      value: MpExt(kind: 18, data: raw("ca6f82009010852b5c81e5de9c33981b")),
+    ),
+  )
+  out.push(Vector(hex: "d18000", value: MpInt(n: -32768)))
+  out.push(Vector(hex: "cd1159", value: MpInt(n: 4441)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(hex: "cbfff0000000000000", value: MpFloat(x: Float64.from_bits(-4503599627370496))),
+  )
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(Vector(hex: "cdacc1", value: MpInt(n: 44225)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "8fa26b30c0a26b31cc80a26b32c40151a26b33c705556282c67e95a26b34cfffffffffffffffffa26b35cb7e37e43c8800759ca26b3680a26b37d2ffff0001a26b38c0a26b39cb800012688b70e62ba36b313091c7056fbbcfb665920bd72748c71f248526fc6aa36b3132c0a36b313393c428bbf863ddc894312952acbbdbc33fc01ade663975f4c458447031b1a5e155c1f75e13657f433d8c0692cf00001bb61170837bc2c4034225620e83a26b30d52cff7ca26b31cd800002cf0000000100000001",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpNil),
+          (MpStr(s: "k1"), MpInt(n: 128)),
+          (MpStr(s: "k2"), MpBin(data: raw("51"))),
+          (MpStr(s: "k3"), MpExt(kind: 85, data: raw("6282c67e95"))),
+          (MpStr(s: "k4"), MpUint(n: 18446744073709551615)),
+          (MpStr(s: "k5"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+          (MpStr(s: "k6"), MpMap(entries: [])),
+          (MpStr(s: "k7"), MpInt(n: -65535)),
+          (MpStr(s: "k8"), MpNil),
+          (MpStr(s: "k9"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+          (MpStr(s: "k10"), MpArray(items: [MpExt(kind: 111, data: raw("bbcfb66592"))])),
+          (MpInt(n: 11), MpExt(kind: 39, data: raw("48c71f248526fc6a"))),
+          (MpStr(s: "k12"), MpNil),
+          (
+            MpStr(s: "k13"),
+            MpArray(
+              items: [
+                MpBin(
+                  data: raw(
+                    "bbf863ddc894312952acbbdbc33fc01ade663975f4c458447031b1a5e155c1f75e13657f433d8c06",
+                  ),
+                ),
+                MpArray(items: [MpInt(n: 30468790584187), MpBool(b: false)]),
+                MpBin(data: raw("422562")),
+              ],
+            ),
+          ),
+          (
+            MpInt(n: 14),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpExt(kind: 44, data: raw("ff7c"))),
+                (MpStr(s: "k1"), MpInt(n: 32768)),
+                (MpInt(n: 2), MpInt(n: 4294967297)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(
+    Vector(hex: "cbc1c31da3be599e22", value: MpFloat(x: Float64.from_bits(-4484708214820463070))),
+  )
+  out.push(Vector(hex: "cf00014097f52bdae5", value: MpInt(n: 352496374242021)))
+  out.push(Vector(hex: "c40372e3c8", value: MpBin(data: raw("72e3c8"))))
+  out.push(Vector(hex: "cc80", value: MpInt(n: 128)))
+  out.push(
+    Vector(
+      hex: "93c71129bfb44fea66f4906a417090362d74d96d99c0ce0065b34b",
+      value: MpArray(
+        items: [
+          MpExt(kind: 41, data: raw("bfb44fea66f4906a417090362d74d96d99")),
+          MpNil,
+          MpInt(n: 6665035),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cbfff0000000000000", value: MpFloat(x: Float64.from_bits(-4503599627370496))),
+  )
+  out.push(
+    Vector(
+      hex: "9fc4013580c40108d77cda0edfc779041666a0830083a26b30c400a26b31c428bb6b13d170f665567964ad98f4786d903f0512a12d5be929d1471647a3b7e761cced2bc9bb05916ca26b32c0a26b31cb800012688b70e62ba26b32ce00351e3b8090d38000000000000001d93d615c0af09085915c62226120c3a9245ce6b0b461c3a9625cc3a92222f09085910ac3a90a5c616120e6b0b42024620a22f0908591f09085912020c3a920a1208080cb7ff000000000000091c0",
+      value: MpArray(
+        items: [
+          MpBin(data: raw("35")),
+          MpMap(entries: []),
+          MpBin(data: raw("08")),
+          MpExt(kind: 124, data: raw("da0edfc779041666")),
+          MpStr(s: ""),
+          MpMap(
+            entries: [
+              (
+                MpInt(n: 0),
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpBin(data: raw(""))),
+                    (
+                      MpStr(s: "k1"),
+                      MpBin(
+                        data: raw(
+                          "bb6b13d170f665567964ad98f4786d903f0512a12d5be929d1471647a3b7e761cced2bc9bb05916c",
+                        ),
+                      ),
+                    ),
+                    (MpStr(s: "k2"), MpNil),
+                  ],
+                ),
+              ),
+              (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+              (MpStr(s: "k2"), MpInt(n: 3481147)),
+            ],
+          ),
+          MpMap(entries: []),
+          MpArray(items: []),
+          MpInt(n: -9223372036854775807),
+          MpStr(s: "a\\\n𐅑\\b\"a é\$\\水aéb\\é\"\"𐅑\né\n\\aa 水 \$b\n\"𐅑𐅑  é "),
+          MpStr(s: " "),
+          MpMap(entries: []),
+          MpMap(entries: []),
+          MpFloat(x: Float64.from_bits(9218868437227405312)),
+          MpArray(items: [MpNil]),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "9fc4289e44c8dab8e5b395f35f89049f751bff1e0328ed017d43c8c6718d5d6f522ea9b12c3e7668a8e52aa120c383a26b30c40120a26b31cb7ff0000000000000a26b32c3d930e6b0b42462e6b0b42461225cc3a920225cf09085910a61200a5c61625c0a6220f0908591e6b0b40a22e6b0b4c3a96120d9395cc3a9620ac3a920f090859122c3a9e6b0b4620a24f0908591f09085912061222261242222f0908591f0908591c3a9f0908591c3a920226122c0cf00000001000000019082a26b30d1ff7fa26b31d93061f090859161e6b0b461245c5cc3a95cc3a9e6b0b45c620a6162c3a96222626122e6b0b4622224225c5ce6b0b4e6b0b4d3fffd9f193e2c8467c092c70534d45ecac0ed8100cbc1bb9cdbe563906ec2c3",
+      value: MpArray(
+        items: [
+          MpBin(
+            data: raw(
+              "9e44c8dab8e5b395f35f89049f751bff1e0328ed017d43c8c6718d5d6f522ea9b12c3e7668a8e52a",
+            ),
+          ),
+          MpStr(s: " "),
+          MpBool(b: true),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpBin(data: raw("20"))),
+              (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(9218868437227405312))),
+              (MpStr(s: "k2"), MpBool(b: true)),
+            ],
+          ),
+          MpStr(s: "水\$b水\$a\"\\é \"\\𐅑\na \n\\ab\\\nb 𐅑水\n\"水éa "),
+          MpStr(s: "\\éb\né 𐅑\"é水b\n\$𐅑𐅑 a\"\"a\$\"\"𐅑𐅑é𐅑é \"a\""),
+          MpNil,
+          MpInt(n: 4294967297),
+          MpArray(items: []),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpInt(n: -129)),
+              (MpStr(s: "k1"), MpStr(s: "a𐅑a水a\$\\\\é\\é水\\b\nabéb\"ba\"水b\"\$\"\\\\水水")),
+            ],
+          ),
+          MpInt(n: -669494164028313),
+          MpNil,
+          MpArray(
+            items: [
+              MpExt(kind: 52, data: raw("d45ecac0ed")),
+              MpMap(entries: [(MpInt(n: 0), MpFloat(x: Float64.from_bits(-4486820135484288914)))]),
+            ],
+          ),
+          MpBool(b: false),
+          MpBool(b: true),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c401d7", value: MpBin(data: raw("d7"))))
+  out.push(
+    Vector(
+      hex: "91c428bf482251176cee9e9af3440ae7deb0dfba6f8a68ecf28ad4918de32138a6e59374a37f4f50827fd2",
+      value: MpArray(
+        items: [
+          MpBin(
+            data: raw(
+              "bf482251176cee9e9af3440ae7deb0dfba6f8a68ecf28ad4918de32138a6e59374a37f4f50827fd2",
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "9fd3fffffc93454fa116c40195c40304914c93cb0000000000000000d1ff7f8300c0a26b31cb800012688b70e62b02a8f0908591225c5c20d93362612020c3a92424e6b0b4205c615c61f09085910a0a61c3a9f0908591e6b0b4610af0908591c3a962620a0a61c3a962e6b0b482a26b30d6510441f1f1a26b31c3cb0000000000000000d2ffff000080a0d94862220a2420202462225cf09085910a62e6b0b40ae6b0b4f0908591e6b0b4c3a924f0908591f0908591e6b0b4202061205c2020222022e6b0b42062e6b0b4f0908591f0908591c3a9c428f08ff44065c1128c47e16f4fc7e21fb1734f92faa94e21c92525000f262c43801f6adcac8eb56651c3d555051c83a26b30cf000009173af2333aa26b31c0a26b32cb3ff8000000000000",
+      value: MpArray(
+        items: [
+          MpInt(n: -3765523472106),
+          MpBin(data: raw("95")),
+          MpBin(data: raw("04914c")),
+          MpArray(
+            items: [
+              MpFloat(x: Float64.from_bits(0)),
+              MpInt(n: -129),
+              MpMap(
+                entries: [
+                  (MpInt(n: 0), MpNil),
+                  (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+                  (MpInt(n: 2), MpStr(s: "𐅑\"\\\\ ")),
+                ],
+              ),
+            ],
+          ),
+          MpStr(s: "ba  é\$\$水 \\a\\a𐅑\n\naé𐅑水a\n𐅑ébb\n\naéb水"),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpExt(kind: 81, data: raw("0441f1f1"))),
+              (MpStr(s: "k1"), MpBool(b: true)),
+            ],
+          ),
+          MpFloat(x: Float64.from_bits(0)),
+          MpInt(n: -65536),
+          MpMap(entries: []),
+          MpStr(s: ""),
+          MpStr(s: "b\"\n\$  \$b\"\\𐅑\nb水\n水𐅑水é\$𐅑𐅑水  a \\  \" \"水 b水𐅑𐅑é"),
+          MpBin(
+            data: raw(
+              "f08ff44065c1128c47e16f4fc7e21fb1734f92faa94e21c92525000f262c43801f6adcac8eb56651",
+            ),
+          ),
+          MpBool(b: true),
+          MpExt(kind: 85, data: raw("051c")),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpInt(n: 9995377849146)),
+              (MpStr(s: "k1"), MpNil),
+              (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(4609434218613702656))),
+            ],
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "9380a082a26b30d67f2743920fa26b3181a26b30cf0000ef777714bc4d",
+      value: MpArray(
+        items: [
+          MpMap(entries: []),
+          MpStr(s: ""),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpExt(kind: 127, data: raw("2743920f"))),
+              (MpStr(s: "k1"), MpMap(entries: [(MpStr(s: "k0"), MpInt(n: 263296377994317))])),
+            ],
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "91d948205c62625c22c3a95cf0908591205c205cf0908591625cf09085916222e6b0b4c3a96261c3a9e6b0b4615ce6b0b4e6b0b4242022e6b0b4f090859122f0908591f09085912220c3a9",
+      value: MpArray(items: [MpStr(s: " \\bb\\\"é\\𐅑 \\ \\𐅑b\\𐅑b\"水ébaé水a\\水水\$ \"水𐅑\"𐅑𐅑\" é")]),
+    ),
+  )
+  out.push(Vector(hex: "d3fffffffeead794fd", value: MpInt(n: -4649937667)))
+  out.push(
+    Vector(
+      hex: "91929083a26b30c71171e5be1468844237d466a734027265c4639b01a161a26b32cb8000000000000000",
+      value: MpArray(
+        items: [
+          MpArray(
+            items: [
+              MpArray(items: []),
+              MpMap(
+                entries: [
+                  (
+                    MpStr(s: "k0"),
+                    MpExt(kind: 113, data: raw("e5be1468844237d466a734027265c4639b")),
+                  ),
+                  (MpInt(n: 1), MpStr(s: "a")),
+                  (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "93e1c428e93973b31f2a7b5765da47c1cdb42a13e9b593bea8bf053ac69a8b1df58d1afba2dbe9705715cd8382a26b3091c403422f84a26b31ce80000001",
+      value: MpArray(
+        items: [
+          MpInt(n: -31),
+          MpBin(
+            data: raw(
+              "e93973b31f2a7b5765da47c1cdb42a13e9b593bea8bf053ac69a8b1df58d1afba2dbe9705715cd83",
+            ),
+          ),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpArray(items: [MpBin(data: raw("422f84"))])),
+              (MpStr(s: "k1"), MpInt(n: 2147483649)),
+            ],
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "83a26b3083a26b30d80b3696d3ed37dad20d861f9584a60e471ca26b31c3a26b32cc8101c30283a26b30cb8000000000000000a26b31900282a26b30e1a26b31c3",
+      value: MpMap(
+        entries: [
+          (
+            MpStr(s: "k0"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpExt(kind: 11, data: raw("3696d3ed37dad20d861f9584a60e471c"))),
+                (MpStr(s: "k1"), MpBool(b: true)),
+                (MpStr(s: "k2"), MpInt(n: 129)),
+              ],
+            ),
+          ),
+          (MpInt(n: 1), MpBool(b: true)),
+          (
+            MpInt(n: 2),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+                (MpStr(s: "k1"), MpArray(items: [])),
+                (
+                  MpInt(n: 2),
+                  MpMap(
+                    entries: [(MpStr(s: "k0"), MpInt(n: -31)), (MpStr(s: "k1"), MpBool(b: true))],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cb7ff0000000000000", value: MpFloat(x: Float64.from_bits(9218868437227405312))),
+  )
+  out.push(
+    Vector(hex: "cbc1a63c49d58cffc0", value: MpFloat(x: Float64.from_bits(-4492837290442424384))),
+  )
+}
+
+fn packed3(inout out: List[Vector]) {
+  out.push(Vector(hex: "a80ac3a92020e6b0b4", value: MpStr(s: "\né  水")))
+  out.push(
+    Vector(hex: "cbc1a15cddda085e2c", value: MpFloat(x: Float64.from_bits(-4494208845223535060))),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "c7115843e44af24d77aa23ba57d7d19b8a7105f5",
+      value: MpExt(kind: 88, data: raw("43e44af24d77aa23ba57d7d19b8a7105f5")),
+    ),
+  )
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "c42817da81f94ca44b69c33e38a449f0e54ffc4f1f60ccab84f99412df296d0da3cf957e99ddb3e2a68e",
+      value: MpBin(
+        data: raw(
+          "17da81f94ca44b69c33e38a449f0e54ffc4f1f60ccab84f99412df296d0da3cf957e99ddb3e2a68e",
+        ),
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "939280cb7ff000000000000093cb7ff000000000000083a26b30d450eea26b31a122a26b32cb7e37e43c8800759cc0c71146ecf0badad82273b01ca635c4ffa9486723",
+      value: MpArray(
+        items: [
+          MpArray(items: [MpMap(entries: []), MpFloat(x: Float64.from_bits(9218868437227405312))]),
+          MpArray(
+            items: [
+              MpFloat(x: Float64.from_bits(9218868437227405312)),
+              MpMap(
+                entries: [
+                  (MpStr(s: "k0"), MpExt(kind: 80, data: raw("ee"))),
+                  (MpStr(s: "k1"), MpStr(s: "\"")),
+                  (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+                ],
+              ),
+              MpNil,
+            ],
+          ),
+          MpExt(kind: 70, data: raw("ecf0badad82273b01ca635c4ffa9486723")),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "c7117ca3ee29fc8f3a43d52f4ac331d86f4b0139",
+      value: MpExt(kind: 124, data: raw("a3ee29fc8f3a43d52f4ac331d86f4b0139")),
+    ),
+  )
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(
+    Vector(
+      hex: "d930c3a962c3a9e6b0b45cc3a9e6b0b4c3a90af09085910a20e6b0b40ae6b0b4c3a962245c205c616220616124246120c3a9",
+      value: MpStr(s: "ébé水\\é水é\n𐅑\n 水\n水éb\$\\ \\ab aa\$\$a é"),
+    ),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "c400", value: MpBin(data: raw(""))))
+  out.push(Vector(hex: "c400", value: MpBin(data: raw(""))))
+  out.push(
+    Vector(
+      hex: "9183a26b30d2ffff7fffa26b31cf0000000100000001a26b3281a26b30c0",
+      value: MpArray(
+        items: [
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpInt(n: -32769)),
+              (MpStr(s: "k1"), MpInt(n: 4294967297)),
+              (MpStr(s: "k2"), MpMap(entries: [(MpStr(s: "k0"), MpNil)])),
+            ],
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b30d93bc3a9f090859161c3a922c3a95c0a61f09085912462f090859122c3a95c20f0908591e6b0b40af0908591245c626224c3a9e6b0b424c3a9f0908591a26b31c002a162a26b3391d61f4aeb2655a26b34a122a26b35c705747d059bf04ca26b3682a26b3083a26b30cb3ff8000000000000a26b31c202a161a26b31ce80000001a26b37c401aca26b389182a26b30c001c009cf004e0cf781523141a36b31308100d1ff00a36b3131c0a36b3132d93d5c0a20f09085910af0908591612262e6b0b4e6b0b422f090859124625c205cc3a95c62616124f0908591206124206161615c22615ce6b0b40ae6b0b424a36b313381a26b30c2a36b313483a26b30c3a26b3192a0a4f0908591a26b32cb8000000000000000",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpStr(s: "é𐅑aé\"é\\\na𐅑\$b𐅑\"é\\ 𐅑水\n𐅑\$\\bb\$é水\$é𐅑")),
+          (MpStr(s: "k1"), MpNil),
+          (MpInt(n: 2), MpStr(s: "b")),
+          (MpStr(s: "k3"), MpArray(items: [MpExt(kind: 31, data: raw("4aeb2655"))])),
+          (MpStr(s: "k4"), MpStr(s: "\"")),
+          (MpStr(s: "k5"), MpExt(kind: 116, data: raw("7d059bf04c"))),
+          (
+            MpStr(s: "k6"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpMap(
+                    entries: [
+                      (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(4609434218613702656))),
+                      (MpStr(s: "k1"), MpBool(b: false)),
+                      (MpInt(n: 2), MpStr(s: "a")),
+                    ],
+                  ),
+                ),
+                (MpStr(s: "k1"), MpInt(n: 2147483649)),
+              ],
+            ),
+          ),
+          (MpStr(s: "k7"), MpBin(data: raw("ac"))),
+          (
+            MpStr(s: "k8"),
+            MpArray(items: [MpMap(entries: [(MpStr(s: "k0"), MpNil), (MpInt(n: 1), MpNil)])]),
+          ),
+          (MpInt(n: 9), MpInt(n: 21969305349534017)),
+          (MpStr(s: "k10"), MpMap(entries: [(MpInt(n: 0), MpInt(n: -256))])),
+          (MpStr(s: "k11"), MpNil),
+          (MpStr(s: "k12"), MpStr(s: "\\\n 𐅑\n𐅑a\"b水水\"𐅑\$b\\ \\é\\baa\$𐅑 a\$ aaa\\\"a\\水\n水\$")),
+          (MpStr(s: "k13"), MpMap(entries: [(MpStr(s: "k0"), MpBool(b: false))])),
+          (
+            MpStr(s: "k14"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpBool(b: true)),
+                (MpStr(s: "k1"), MpArray(items: [MpStr(s: ""), MpStr(s: "𐅑")])),
+                (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b308100c3a26b31cb41a8440c1cdfc598029003d87b6caa4c89a66417ce88a4374368bff0a6a26b349383a26b30cb3ff8000000000000a26b31d3ffffa01785f8aeec02c4012dc0ce7fffffffa26b35c4012fa26b3601a26b37aef090859161f0908591f09085915ca26b38c40157a26b399393c0c2c3c403b6807bd18001a36b3130c0a36b3131d3fffffffeffffffffa36b313291c00da7c3a92224c3a962a36b3134d2ffff0000",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpMap(entries: [(MpInt(n: 0), MpBool(b: true))])),
+          (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(4731106227367429528))),
+          (MpInt(n: 2), MpArray(items: [])),
+          (MpInt(n: 3), MpExt(kind: 123, data: raw("6caa4c89a66417ce88a4374368bff0a6"))),
+          (
+            MpStr(s: "k4"),
+            MpArray(
+              items: [
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(4609434218613702656))),
+                    (MpStr(s: "k1"), MpInt(n: -105452084351252)),
+                    (MpInt(n: 2), MpBin(data: raw("2d"))),
+                  ],
+                ),
+                MpNil,
+                MpInt(n: 2147483647),
+              ],
+            ),
+          ),
+          (MpStr(s: "k5"), MpBin(data: raw("2f"))),
+          (MpStr(s: "k6"), MpInt(n: 1)),
+          (MpStr(s: "k7"), MpStr(s: "𐅑a𐅑𐅑\\")),
+          (MpStr(s: "k8"), MpBin(data: raw("57"))),
+          (
+            MpStr(s: "k9"),
+            MpArray(
+              items: [
+                MpArray(items: [MpNil, MpBool(b: false), MpBool(b: true)]),
+                MpBin(data: raw("b6807b")),
+                MpInt(n: -32767),
+              ],
+            ),
+          ),
+          (MpStr(s: "k10"), MpNil),
+          (MpStr(s: "k11"), MpInt(n: -4294967297)),
+          (MpStr(s: "k12"), MpArray(items: [MpNil])),
+          (MpInt(n: 13), MpStr(s: "é\"\$éb")),
+          (MpStr(s: "k14"), MpInt(n: -65536)),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(
+    Vector(
+      hex: "c4288625eaef4c8607b9d879b3eea9e1054a7b32738bba725ee3b7bc135dc7b4b1d19a85ea2a1b35899e",
+      value: MpBin(
+        data: raw(
+          "8625eaef4c8607b9d879b3eea9e1054a7b32738bba725ee3b7bc135dc7b4b1d19a85ea2a1b35899e",
+        ),
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b3081a26b30c40395f82fa26b31ce0004f88702c3a26b33c3a26b3480a26b3590a26b3683a26b30c0a26b31c2a26b32a0a26b377f08c0a26b39c400a36b3130cbfff00000000000000b93c0c383a26b30c2a26b31c302cb0000000000000000a36b3132a4f0908591a36b3133c0a36b3134c70324a1cce2",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpMap(entries: [(MpStr(s: "k0"), MpBin(data: raw("95f82f")))])),
+          (MpStr(s: "k1"), MpInt(n: 325767)),
+          (MpInt(n: 2), MpBool(b: true)),
+          (MpStr(s: "k3"), MpBool(b: true)),
+          (MpStr(s: "k4"), MpMap(entries: [])),
+          (MpStr(s: "k5"), MpArray(items: [])),
+          (
+            MpStr(s: "k6"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpNil),
+                (MpStr(s: "k1"), MpBool(b: false)),
+                (MpStr(s: "k2"), MpStr(s: "")),
+              ],
+            ),
+          ),
+          (MpStr(s: "k7"), MpInt(n: 127)),
+          (MpInt(n: 8), MpNil),
+          (MpStr(s: "k9"), MpBin(data: raw(""))),
+          (MpStr(s: "k10"), MpFloat(x: Float64.from_bits(-4503599627370496))),
+          (
+            MpInt(n: 11),
+            MpArray(
+              items: [
+                MpNil,
+                MpBool(b: true),
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpBool(b: false)),
+                    (MpStr(s: "k1"), MpBool(b: true)),
+                    (MpInt(n: 2), MpFloat(x: Float64.from_bits(0))),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k12"), MpStr(s: "𐅑")),
+          (MpStr(s: "k13"), MpNil),
+          (MpStr(s: "k14"), MpExt(kind: 36, data: raw("a1cce2"))),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "d85e2a0b6e727eb1dd312a0e77a97a66532b",
+      value: MpExt(kind: 94, data: raw("2a0b6e727eb1dd312a0e77a97a66532b")),
+    ),
+  )
+  out.push(Vector(hex: "cc80", value: MpInt(n: 128)))
+  out.push(
+    Vector(hex: "cb7ff0000000000000", value: MpFloat(x: Float64.from_bits(9218868437227405312))),
+  )
+  out.push(Vector(hex: "c4036900ff", value: MpBin(data: raw("6900ff"))))
+  out.push(Vector(hex: "81a26b3080", value: MpMap(entries: [(MpStr(s: "k0"), MpMap(entries: []))])))
+  out.push(Vector(hex: "a2c3a9", value: MpStr(s: "é")))
+  out.push(Vector(hex: "cd03e7", value: MpInt(n: 999)))
+  out.push(Vector(hex: "cf009052bf4b529fc5", value: MpInt(n: 40623378202271685)))
+  out.push(
+    Vector(
+      hex: "de001000d3ffffe3ac67ec466ba26b31a10aa26b3281008300c7052e88b3e27c16a26b31cf0000000124e39dc302c40378b8fa0383a26b30a0a26b31ce80000000a26b3293c42830671ec86a6cddf1bf35c096bca05ad77e6126742b82d772fc8311c9b0cdedd5681b92764d49ac97c7056cbfa08474e8a0a26b3480a26b3581a26b3083a26b30c0a26b31a0a26b32120691c3a26b37cf001166f0da1de011a26b389293d662601fae64cb41bd4ba31ee4a910c40081a26b30c400a26b3993d2ffff7fff8100cf0000001f68b8e272c0a36b3130a7c3a961c3a96220a36b3131cbc1c306ce582e7e7ea36b3132d93ef0908591f090859122f09085912022c3a962225c5cf0908591e6b0b424e6b0b461e6b0b4e6b0b42061c3a9c3a9205cf0908591c3a9220ac3a96122e6b0b40dd54f1da1a36b313492cf29af7f3505725205d8777ccf5a357c919b750c3669db92fd8f9ca36b3135cd8001",
+      value: MpMap(
+        entries: [
+          (MpInt(n: 0), MpInt(n: -31145359292821)),
+          (MpStr(s: "k1"), MpStr(s: "\n")),
+          (
+            MpStr(s: "k2"),
+            MpMap(
+              entries: [
+                (
+                  MpInt(n: 0),
+                  MpMap(
+                    entries: [
+                      (MpInt(n: 0), MpExt(kind: 46, data: raw("88b3e27c16"))),
+                      (MpStr(s: "k1"), MpInt(n: 4913864131)),
+                      (MpInt(n: 2), MpBin(data: raw("78b8fa"))),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (
+            MpInt(n: 3),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpStr(s: "")),
+                (MpStr(s: "k1"), MpInt(n: 2147483648)),
+                (
+                  MpStr(s: "k2"),
+                  MpArray(
+                    items: [
+                      MpBin(
+                        data: raw(
+                          "30671ec86a6cddf1bf35c096bca05ad77e6126742b82d772fc8311c9b0cdedd5681b92764d49ac97",
+                        ),
+                      ),
+                      MpExt(kind: 108, data: raw("bfa08474e8")),
+                      MpStr(s: ""),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k4"), MpMap(entries: [])),
+          (
+            MpStr(s: "k5"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpMap(
+                    entries: [
+                      (MpStr(s: "k0"), MpNil),
+                      (MpStr(s: "k1"), MpStr(s: "")),
+                      (MpStr(s: "k2"), MpInt(n: 18)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpInt(n: 6), MpArray(items: [MpBool(b: true)])),
+          (MpStr(s: "k7"), MpInt(n: 4898259241656337)),
+          (
+            MpStr(s: "k8"),
+            MpArray(
+              items: [
+                MpArray(
+                  items: [
+                    MpExt(kind: 98, data: raw("601fae64")),
+                    MpFloat(x: Float64.from_bits(4737025547033684240)),
+                    MpBin(data: raw("")),
+                  ],
+                ),
+                MpMap(entries: [(MpStr(s: "k0"), MpBin(data: raw("")))]),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k9"),
+            MpArray(
+              items: [
+                MpInt(n: -32769),
+                MpMap(entries: [(MpInt(n: 0), MpInt(n: 134900933234))]),
+                MpNil,
+              ],
+            ),
+          ),
+          (MpStr(s: "k10"), MpStr(s: "éaéb ")),
+          (MpStr(s: "k11"), MpFloat(x: Float64.from_bits(-4484733320618410370))),
+          (MpStr(s: "k12"), MpStr(s: "𐅑𐅑\"𐅑 \"éb\"\\\\𐅑水\$水a水水 aéé \\𐅑é\"\néa\"水")),
+          (MpInt(n: 13), MpExt(kind: 79, data: raw("1da1"))),
+          (
+            MpStr(s: "k14"),
+            MpArray(
+              items: [
+                MpInt(n: 3003759342180782597),
+                MpExt(kind: 119, data: raw("7ccf5a357c919b750c3669db92fd8f9c")),
+              ],
+            ),
+          ),
+          (MpStr(s: "k15"), MpInt(n: 32769)),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cb7ff0000000000000", value: MpFloat(x: Float64.from_bits(9218868437227405312))),
+  )
+  out.push(
+    Vector(
+      hex: "9382a26b30e0a26b31a86120f09085915c24c4011aa10a",
+      value: MpArray(
+        items: [
+          MpMap(entries: [(MpStr(s: "k0"), MpInt(n: -32)), (MpStr(s: "k1"), MpStr(s: "a 𐅑\\\$"))]),
+          MpBin(data: raw("1a")),
+          MpStr(s: "\n"),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b30c400a26b319383a26b30c3a26b31cd8000a26b32cbc1a47e896487b0d8d93624f0908591240a6120c3a922e6b0b4245c22620a5c5cf0908591615ce6b0b4e6b0b420620af0908591f090859122610a0af090859124c2a26b32cd0100a26b33d93e220ae6b0b4206122616162c3a924c3a9222061c3a9612261c3a9622424f09085910a20c3a9f09085916224e6b0b461e6b0b422c3a9f090859162c3a90a0aa26b34cbc1bff98488939e6705c006c4014aa26b378300c001d93562c3a9206120615c5c246162202022242220e6b0b422c3a924205c0a20e6b0b4610a20626120c3a95cf09085912261620af0908591a26b32c403f0e1eea26b38c2a26b39d3fffe2d92a6831e97a36b313083a26b30d3fffffffeffffffffa26b31d2ffff10b4a26b32d47c7fa36b3131d3ffffffff00000001a36b31329292cb3ff8000000000000c0c3a36b3133cd0101a36b313490",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpBin(data: raw(""))),
+          (
+            MpStr(s: "k1"),
+            MpArray(
+              items: [
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpBool(b: true)),
+                    (MpStr(s: "k1"), MpInt(n: 32768)),
+                    (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(-4493327399646678824))),
+                  ],
+                ),
+                MpStr(s: "\$𐅑\$\na é\"水\$\\\"b\n\\\\𐅑a\\水水 b\n𐅑𐅑\"a\n\n𐅑\$"),
+                MpBool(b: false),
+              ],
+            ),
+          ),
+          (MpStr(s: "k2"), MpInt(n: 256)),
+          (MpStr(s: "k3"), MpStr(s: "\"\n水 a\"aabé\$é\" aéa\"aéb\$\$𐅑\n é𐅑b\$水a水\"é𐅑bé\n\n")),
+          (MpStr(s: "k4"), MpFloat(x: Float64.from_bits(-4485592356215349657))),
+          (MpInt(n: 5), MpNil),
+          (MpInt(n: 6), MpBin(data: raw("4a"))),
+          (
+            MpStr(s: "k7"),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpNil),
+                (MpInt(n: 1), MpStr(s: "bé a a\\\\\$ab  \"\$\" 水\"é\$ \\\n 水a\n ba é\\𐅑\"ab\n𐅑")),
+                (MpStr(s: "k2"), MpBin(data: raw("f0e1ee"))),
+              ],
+            ),
+          ),
+          (MpStr(s: "k8"), MpBool(b: false)),
+          (MpStr(s: "k9"), MpInt(n: -512842071335273)),
+          (
+            MpStr(s: "k10"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpInt(n: -4294967297)),
+                (MpStr(s: "k1"), MpInt(n: -61260)),
+                (MpStr(s: "k2"), MpExt(kind: 124, data: raw("7f"))),
+              ],
+            ),
+          ),
+          (MpStr(s: "k11"), MpInt(n: -4294967295)),
+          (
+            MpStr(s: "k12"),
+            MpArray(
+              items: [
+                MpArray(items: [MpFloat(x: Float64.from_bits(4609434218613702656)), MpNil]),
+                MpBool(b: true),
+              ],
+            ),
+          ),
+          (MpStr(s: "k13"), MpInt(n: 257)),
+          (MpStr(s: "k14"), MpArray(items: [])),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(
+    Vector(
+      hex: "d93361f0908591f090859162e6b0b4e6b0b40a615c24e6b0b462246220200a610ac3a9220a2220e6b0b46224f0908591e6b0b40a62",
+      value: MpStr(s: "a𐅑𐅑b水水\na\\\$水b\$b  \na\né\"\n\" 水b\$𐅑水\nb"),
+    ),
+  )
+  out.push(Vector(hex: "d3ffffffff00000001", value: MpInt(n: -4294967295)))
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "dc001092c7114993e0ec4c9b8a279211ca42faa5863e94df81a26b30c382a26b30ce4a50dfa5a26b318100d568ef12cf0000455bfbf1ae2c8300900192c703536be16de3a26b3282a26b30c2a26b31ffccffd93bc3a90a22f090859162e6b0b4226262e6b0b45c0af09085915c61240ac3a922c3a920f09085910ae6b0b462e6b0b45cc3a9f09085910af090859162c292c092c428f550cc1585cbc8c5e7077c4225ffce6b36ec64cecfde0d8f0b16f9d6425a60c0912815d34aef5198cb0000000000000000a761e6b0b462200ac711430bd7119719b166af5c7d462e14304f9da1d805c2784835d5c57204a1d1c66f43df5a38c2d2ffff0000c705297a8724a67dd2fffc745381a26b3093c7030dc1ffa0cb7ff0000000000000c401ba",
+      value: MpArray(
+        items: [
+          MpArray(
+            items: [
+              MpExt(kind: 73, data: raw("93e0ec4c9b8a279211ca42faa5863e94df")),
+              MpMap(entries: [(MpStr(s: "k0"), MpBool(b: true))]),
+            ],
+          ),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpInt(n: 1246814117)),
+              (MpStr(s: "k1"), MpMap(entries: [(MpInt(n: 0), MpExt(kind: 104, data: raw("ef12")))])),
+            ],
+          ),
+          MpInt(n: 76261371260460),
+          MpMap(
+            entries: [
+              (MpInt(n: 0), MpArray(items: [])),
+              (MpInt(n: 1), MpArray(items: [MpExt(kind: 83, data: raw("6be16d")), MpInt(n: -29)])),
+              (
+                MpStr(s: "k2"),
+                MpMap(entries: [(MpStr(s: "k0"), MpBool(b: false)), (MpStr(s: "k1"), MpInt(n: -1))]),
+              ),
+            ],
+          ),
+          MpInt(n: 255),
+          MpStr(s: "é\n\"𐅑b水\"bb水\\\n𐅑\\a\$\né\"é 𐅑\n水b水\\é𐅑\n𐅑b"),
+          MpBool(b: false),
+          MpArray(
+            items: [
+              MpNil,
+              MpArray(
+                items: [
+                  MpBin(
+                    data: raw(
+                      "f550cc1585cbc8c5e7077c4225ffce6b36ec64cecfde0d8f0b16f9d6425a60c0912815d34aef5198",
+                    ),
+                  ),
+                  MpFloat(x: Float64.from_bits(0)),
+                ],
+              ),
+            ],
+          ),
+          MpStr(s: "a水b \n"),
+          MpExt(kind: 67, data: raw("0bd7119719b166af5c7d462e14304f9da1")),
+          MpExt(kind: 5, data: raw("c2784835d5c57204a1d1c66f43df5a38")),
+          MpBool(b: false),
+          MpInt(n: -65536),
+          MpExt(kind: 41, data: raw("7a8724a67d")),
+          MpInt(n: -232365),
+          MpMap(
+            entries: [
+              (
+                MpStr(s: "k0"),
+                MpArray(
+                  items: [
+                    MpExt(kind: 13, data: raw("c1ffa0")),
+                    MpFloat(x: Float64.from_bits(9218868437227405312)),
+                    MpBin(data: raw("ba")),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "9380cb7ff0000000000000c0",
+      value: MpArray(
+        items: [MpMap(entries: []), MpFloat(x: Float64.from_bits(9218868437227405312)), MpNil],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "dc001083a26b30c2a26b31c2a26b32ce00010001ccffd080c4015d8200900180cf000000f13557bda2c4034cadbec400d0c1ce42d59e4fcf004c2ad29de1a56c810082a26b30cf000883ddc6a7328ba26b31d63a1cbe5653cf0000006c54a27422ce0002e935d1ff01d9375c0a61f0908591226124e6b0b46122c3a962e6b0b4c3a9e6b0b4f0908591f090859122e6b0b46222205c0a5c6162c3a96122f090859124",
+      value: MpArray(
+        items: [
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpBool(b: false)),
+              (MpStr(s: "k1"), MpBool(b: false)),
+              (MpStr(s: "k2"), MpInt(n: 65537)),
+            ],
+          ),
+          MpInt(n: 255),
+          MpInt(n: -128),
+          MpBin(data: raw("5d")),
+          MpMap(entries: [(MpInt(n: 0), MpArray(items: [])), (MpInt(n: 1), MpMap(entries: []))]),
+          MpInt(n: 1035982060962),
+          MpBin(data: raw("4cadbe")),
+          MpBin(data: raw("")),
+          MpInt(n: -63),
+          MpInt(n: 1121295951),
+          MpInt(n: 21439182310319468),
+          MpMap(
+            entries: [
+              (
+                MpInt(n: 0),
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpInt(n: 2396788357542539)),
+                    (MpStr(s: "k1"), MpExt(kind: 58, data: raw("1cbe5653"))),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          MpInt(n: 465276400674),
+          MpInt(n: 190773),
+          MpInt(n: -255),
+          MpStr(s: "\\\na𐅑\"a\$水a\"éb水é水𐅑𐅑\"水b\" \\\n\\abéa\"𐅑\$"),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "cf00003e9483c53124", value: MpInt(n: 68807586820388)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "c4281c1e94b57764ebf0f013613ca499db7f508d88bf36b8d9d9e7f572325ae7ef1d342bcdcc8861fbb7",
+      value: MpBin(
+        data: raw(
+          "1c1e94b57764ebf0f013613ca499db7f508d88bf36b8d9d9e7f572325ae7ef1d342bcdcc8861fbb7",
+        ),
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c400", value: MpBin(data: raw(""))))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "8fa26b30cbfff00000000000000191cd010102c30393cd0100d3800000000000000101a26b34c0a26b35cf000000d48cc1fc2da26b36c400a26b37cb800012688b70e62ba26b38c400a26b398200c7112862c4f02fe23e5f839ed2969866b6426e3501cf00005cc6e360a15ba36b3130c2a36b3131cb00000000000000000c9192e000a36b313391ce004dd016a36b313493a0d938e6b0b4e6b0b4e6b0b42420c3a961f0908591245c0a6161c3a920e6b0b422c3a9f09085910ae6b0b42022f0908591610a20c3a9e6b0b40a6180",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-4503599627370496))),
+          (MpInt(n: 1), MpArray(items: [MpInt(n: 257)])),
+          (MpInt(n: 2), MpBool(b: true)),
+          (
+            MpInt(n: 3),
+            MpArray(items: [MpInt(n: 256), MpInt(n: -9223372036854775807), MpInt(n: 1)]),
+          ),
+          (MpStr(s: "k4"), MpNil),
+          (MpStr(s: "k5"), MpInt(n: 912894589997)),
+          (MpStr(s: "k6"), MpBin(data: raw(""))),
+          (MpStr(s: "k7"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+          (MpStr(s: "k8"), MpBin(data: raw(""))),
+          (
+            MpStr(s: "k9"),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpExt(kind: 40, data: raw("62c4f02fe23e5f839ed2969866b6426e35"))),
+                (MpInt(n: 1), MpInt(n: 102009288040795)),
+              ],
+            ),
+          ),
+          (MpStr(s: "k10"), MpBool(b: false)),
+          (MpStr(s: "k11"), MpFloat(x: Float64.from_bits(0))),
+          (MpInt(n: 12), MpArray(items: [MpArray(items: [MpInt(n: -32), MpInt(n: 0)])])),
+          (MpStr(s: "k13"), MpArray(items: [MpInt(n: 5099542)])),
+          (
+            MpStr(s: "k14"),
+            MpArray(
+              items: [
+                MpStr(s: ""),
+                MpStr(s: "水水水\$ éa𐅑\$\\\naaé 水\"é𐅑\n水 \"𐅑a\n é水\na"),
+                MpMap(entries: []),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c400", value: MpBin(data: raw(""))))
+  out.push(Vector(hex: "c400", value: MpBin(data: raw(""))))
+  out.push(Vector(hex: "81a26b30a162", value: MpMap(entries: [(MpStr(s: "k0"), MpStr(s: "b"))])))
+  out.push(Vector(hex: "c403102767", value: MpBin(data: raw("102767"))))
+  out.push(
+    Vector(
+      hex: "d94261c3a90a5cc3a95cf09085912020f09085910a20610a61c3a92222e6b0b46261c3a920f09085915cf0908591e6b0b4200a0ac3a9225c246262f090859162e6b0b461",
+      value: MpStr(s: "aé\n\\é\\𐅑  𐅑\n a\naé\"\"水baé 𐅑\\𐅑水 \n\né\"\\\$bb𐅑b水a"),
+    ),
+  )
+  out.push(Vector(hex: "c4031c36ed", value: MpBin(data: raw("1c36ed"))))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "d949e6b0b4205ce6b0b461205cf0908591620a6262c3a9c3a9f090859162c3a924f09085910a200ae6b0b4e6b0b40af0908591c3a95ce6b0b4e6b0b422220af09085912220615c61e6b0b4",
+      value: MpStr(s: "水 \\水a \\𐅑b\nbbéé𐅑bé\$𐅑\n \n水水\n𐅑é\\水水\"\"\n𐅑\" a\\a水"),
+    ),
+  )
+  out.push(Vector(hex: "cd7fff", value: MpInt(n: 32767)))
+  out.push(
+    Vector(hex: "cb3ff8000000000000", value: MpFloat(x: Float64.from_bits(4609434218613702656))),
+  )
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "8fa26b308300cf0000000100000001a26b31d93e6122205c6162220a61c3a90a61f090859161200a61f0908591e6b0b4c3a92024c3a9220ae6b0b4f09085915c62f09085915c615cf0908591615c61622424a26b32d4461ca26b31a7225ce6b0b45c62a26b32d829eade71e929cac26066441349e9b3b430a26b33820092d7432a0689d94f76bec5cf000171ae1c7a59b20180a26b34ce001d3f86a26b35c0a26b36cf08f80a8e4dae1a0ca26b3790a26b3893cd3460d38000000000000001cb7ff0000000000000a26b39938200a0a26b31c403b67b9ccb7ff000000000000081a26b30e0a36b3130c42886bb9ee2e51ce8d2003f985c25397ab9e5bb944c8e3442faa976b4131c3c5efee82fcf1f4c259b05a36b3131d3ffffbb1cb18cbce3a36b3132cf7fffffffffffffff0d81a26b3092d57311e5c4031e1313a36b3134cb800012688b70e62b",
+      value: MpMap(
+        entries: [
+          (
+            MpStr(s: "k0"),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpInt(n: 4294967297)),
+                (
+                  MpStr(s: "k1"),
+                  MpStr(s: "a\" \\ab\"\naé\na𐅑a \na𐅑水é \$é\"\n水𐅑\\b𐅑\\a\\𐅑a\\ab\$\$"),
+                ),
+                (MpStr(s: "k2"), MpExt(kind: 70, data: raw("1c"))),
+              ],
+            ),
+          ),
+          (MpStr(s: "k1"), MpStr(s: "\"\\水\\b")),
+          (MpStr(s: "k2"), MpExt(kind: 41, data: raw("eade71e929cac26066441349e9b3b430"))),
+          (
+            MpStr(s: "k3"),
+            MpMap(
+              entries: [
+                (
+                  MpInt(n: 0),
+                  MpArray(
+                    items: [
+                      MpExt(kind: 67, data: raw("2a0689d94f76bec5")),
+                      MpInt(n: 406467592739250),
+                    ],
+                  ),
+                ),
+                (MpInt(n: 1), MpMap(entries: [])),
+              ],
+            ),
+          ),
+          (MpStr(s: "k4"), MpInt(n: 1916806)),
+          (MpStr(s: "k5"), MpNil),
+          (MpStr(s: "k6"), MpInt(n: 646278152832555532)),
+          (MpStr(s: "k7"), MpArray(items: [])),
+          (
+            MpStr(s: "k8"),
+            MpArray(
+              items: [
+                MpInt(n: 13408),
+                MpInt(n: -9223372036854775807),
+                MpFloat(x: Float64.from_bits(9218868437227405312)),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k9"),
+            MpArray(
+              items: [
+                MpMap(
+                  entries: [
+                    (MpInt(n: 0), MpStr(s: "")),
+                    (MpStr(s: "k1"), MpBin(data: raw("b67b9c"))),
+                  ],
+                ),
+                MpFloat(x: Float64.from_bits(9218868437227405312)),
+                MpMap(entries: [(MpStr(s: "k0"), MpInt(n: -32))]),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k10"),
+            MpBin(
+              data: raw(
+                "86bb9ee2e51ce8d2003f985c25397ab9e5bb944c8e3442faa976b4131c3c5efee82fcf1f4c259b05",
+              ),
+            ),
+          ),
+          (MpStr(s: "k11"), MpInt(n: -75743064441629)),
+          (MpStr(s: "k12"), MpInt(n: 9223372036854775807)),
+          (
+            MpInt(n: 13),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpArray(items: [MpExt(kind: 115, data: raw("11e5")), MpBin(data: raw("1e1313"))]),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k14"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+}
+
+fn packed4(inout out: List[Vector]) {
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "9381a26b30d45921cb3ff800000000000092cb3ff8000000000000c0",
+      value: MpArray(
+        items: [
+          MpMap(entries: [(MpStr(s: "k0"), MpExt(kind: 89, data: raw("21")))]),
+          MpFloat(x: Float64.from_bits(4609434218613702656)),
+          MpArray(items: [MpFloat(x: Float64.from_bits(4609434218613702656)), MpNil]),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "ce00010001", value: MpInt(n: 65537)))
+  out.push(
+    Vector(
+      hex: "d93af0908591c3a9e6b0b4e6b0b424c3a9626262222422610a0a610a24220ac3a9c3a96161c3a90a5c0a246262242024c3a9e6b0b42020c3a9e6b0b4",
+      value: MpStr(s: "𐅑é水水\$ébbb\"\$\"a\n\na\n\$\"\nééaaé\n\\\n\$bb\$ \$é水  é水"),
+    ),
+  )
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(Vector(hex: "d1feff", value: MpInt(n: -257)))
+  out.push(Vector(hex: "e0", value: MpInt(n: -32)))
+  out.push(
+    Vector(
+      hex: "dc0010c091cbfff0000000000000c401e79081a26b3083a26b30c7035462d72fa26b31a002d6018eb6b70e81a26b30d576126bc3d2ff9f4630ce80000000c293cd8000c0c081a26b30c2c403c1e090a120cb8000000000000000d8595e102bfc1ec94f465d23c962c8b5d459",
+      value: MpArray(
+        items: [
+          MpNil,
+          MpArray(items: [MpFloat(x: Float64.from_bits(-4503599627370496))]),
+          MpBin(data: raw("e7")),
+          MpArray(items: []),
+          MpMap(
+            entries: [
+              (
+                MpStr(s: "k0"),
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpExt(kind: 84, data: raw("62d72f"))),
+                    (MpStr(s: "k1"), MpStr(s: "")),
+                    (MpInt(n: 2), MpExt(kind: 1, data: raw("8eb6b70e"))),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          MpMap(entries: [(MpStr(s: "k0"), MpExt(kind: 118, data: raw("126b")))]),
+          MpBool(b: true),
+          MpInt(n: -6339024),
+          MpInt(n: 2147483648),
+          MpBool(b: false),
+          MpArray(items: [MpInt(n: 32768), MpNil, MpNil]),
+          MpMap(entries: [(MpStr(s: "k0"), MpBool(b: false))]),
+          MpBin(data: raw("c1e090")),
+          MpStr(s: " "),
+          MpFloat(x: Float64.from_bits(-9223372036854775807 - 1)),
+          MpExt(kind: 89, data: raw("5e102bfc1ec94f465d23c962c8b5d459")),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cb7ff0000000000000", value: MpFloat(x: Float64.from_bits(9218868437227405312))),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(hex: "cb800012688b70e62b", value: MpFloat(x: Float64.from_bits(-9223351796629445077))),
+  )
+  out.push(Vector(hex: "8100c0", value: MpMap(entries: [(MpInt(n: 0), MpNil)])))
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(Vector(hex: "d6631bd4561a", value: MpExt(kind: 99, data: raw("1bd4561a"))))
+  out.push(Vector(hex: "c7030b616a52", value: MpExt(kind: 11, data: raw("616a52"))))
+  out.push(Vector(hex: "81a26b30c0", value: MpMap(entries: [(MpStr(s: "k0"), MpNil)])))
+  out.push(Vector(hex: "a824202424f0908591", value: MpStr(s: "\$ \$\$𐅑")))
+  out.push(
+    Vector(
+      hex: "d93e6124e6b0b420626161e6b0b46222c3a90af0908591c3a90a625cf0908591c3a961e6b0b42261f0908591615cc3a96224240ac3a9610a5c20226120e6b0b4",
+      value: MpStr(s: "a\$水 baa水b\"é\n𐅑é\nb\\𐅑éa水\"a𐅑a\\éb\$\$\néa\n\\ \"a 水"),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "dc0010c400c0cfffffffffffffffffd4100481a26b3091c400a5202222622282a26b30ce7993a3550181a26b30c400cc80c0c0d66a39b4ab848200d852381821209fd7c5bea82d4be1d57381d4a26b31d08190c2a66224c3a96220c71116af3fa432327cfd7cf8ac16551f07dba99c",
+      value: MpArray(
+        items: [
+          MpBin(data: raw("")),
+          MpNil,
+          MpUint(n: 18446744073709551615),
+          MpExt(kind: 16, data: raw("04")),
+          MpMap(entries: [(MpStr(s: "k0"), MpArray(items: [MpBin(data: raw(""))]))]),
+          MpStr(s: " \"\"b\""),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpInt(n: 2039718741)),
+              (MpInt(n: 1), MpMap(entries: [(MpStr(s: "k0"), MpBin(data: raw("")))])),
+            ],
+          ),
+          MpInt(n: 128),
+          MpNil,
+          MpNil,
+          MpExt(kind: 106, data: raw("39b4ab84")),
+          MpMap(
+            entries: [
+              (MpInt(n: 0), MpExt(kind: 82, data: raw("381821209fd7c5bea82d4be1d57381d4"))),
+              (MpStr(s: "k1"), MpInt(n: -127)),
+            ],
+          ),
+          MpArray(items: []),
+          MpBool(b: false),
+          MpStr(s: "b\$éb "),
+          MpExt(kind: 22, data: raw("af3fa432327cfd7cf8ac16551f07dba99c")),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "d3ffed79abfeea4171", value: MpInt(n: -5214244934368911)))
+  out.push(Vector(hex: "d2fffc4774", value: MpInt(n: -243852)))
+  out.push(
+    Vector(hex: "cb7e37e43c8800759c", value: MpFloat(x: Float64.from_bits(9094988921128908188))),
+  )
+  out.push(Vector(hex: "cd0101", value: MpInt(n: 257)))
+  out.push(
+    Vector(
+      hex: "8fa26b30cb3ff8000000000000a26b31cb7e37e43c8800759ca26b32c0a26b339392d8256e50b7592386beab189c4ff61aeed52cc09091d3ffcd5032a3a8411da26b34cf000000446a17828f0582a26b30d3fffffffeffffffffa26b3192d47ff4c0a26b36a8c3a9206262e6b0b407a162a26b38c70300978f9ba26b39c0a36b313093c40080c400a36b3131c00c83a26b30c0a26b31c401e7a26b3291cb8000000000000000a36b313393d526fa808093ce00010000cfffffffffffffffffaa5ce6b0b4205cf0908591a36b313480",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(4609434218613702656))),
+          (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+          (MpStr(s: "k2"), MpNil),
+          (
+            MpStr(s: "k3"),
+            MpArray(
+              items: [
+                MpArray(
+                  items: [MpExt(kind: 37, data: raw("6e50b7592386beab189c4ff61aeed52c")), MpNil],
+                ),
+                MpArray(items: []),
+                MpArray(items: [MpInt(n: -14267045387943651)]),
+              ],
+            ),
+          ),
+          (MpStr(s: "k4"), MpInt(n: 293837701775)),
+          (
+            MpInt(n: 5),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpInt(n: -4294967297)),
+                (MpStr(s: "k1"), MpArray(items: [MpExt(kind: 127, data: raw("f4")), MpNil])),
+              ],
+            ),
+          ),
+          (MpStr(s: "k6"), MpStr(s: "é bb水")),
+          (MpInt(n: 7), MpStr(s: "b")),
+          (MpStr(s: "k8"), MpExt(kind: 0, data: raw("978f9b"))),
+          (MpStr(s: "k9"), MpNil),
+          (
+            MpStr(s: "k10"),
+            MpArray(items: [MpBin(data: raw("")), MpMap(entries: []), MpBin(data: raw(""))]),
+          ),
+          (MpStr(s: "k11"), MpNil),
+          (
+            MpInt(n: 12),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpNil),
+                (MpStr(s: "k1"), MpBin(data: raw("e7"))),
+                (
+                  MpStr(s: "k2"),
+                  MpArray(items: [MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))]),
+                ),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k13"),
+            MpArray(
+              items: [
+                MpExt(kind: 38, data: raw("fa80")),
+                MpMap(entries: []),
+                MpArray(
+                  items: [MpInt(n: 65536), MpUint(n: 18446744073709551615), MpStr(s: "\\水 \\𐅑")],
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k14"), MpMap(entries: [])),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c400", value: MpBin(data: raw(""))))
+  out.push(
+    Vector(
+      hex: "93c3d3fff9b6717a15c894c3",
+      value: MpArray(items: [MpBool(b: true), MpInt(n: -1769726341166956), MpBool(b: true)]),
+    ),
+  )
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "9fd841eef2c2c431c0aa052358fcdc0f2bc6a990c0d280000000c400d1ff45c400c3d1800083a26b30c3a26b31c00290d82880b496a5815f6d3750813d671646e83ad3ffffff57479a796b92c0cd0100cd0337d2ffff0001",
+      value: MpArray(
+        items: [
+          MpExt(kind: 65, data: raw("eef2c2c431c0aa052358fcdc0f2bc6a9")),
+          MpArray(items: []),
+          MpNil,
+          MpInt(n: -2147483648),
+          MpBin(data: raw("")),
+          MpInt(n: -187),
+          MpBin(data: raw("")),
+          MpBool(b: true),
+          MpInt(n: -32768),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpBool(b: true)),
+              (MpStr(s: "k1"), MpNil),
+              (MpInt(n: 2), MpArray(items: [])),
+            ],
+          ),
+          MpExt(kind: 40, data: raw("80b496a5815f6d3750813d671646e83a")),
+          MpInt(n: -724648167061),
+          MpArray(items: [MpNil, MpInt(n: 256)]),
+          MpInt(n: 823),
+          MpInt(n: -65535),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "d2fbe5f274", value: MpInt(n: -68816268)))
+  out.push(Vector(hex: "c70339217fe8", value: MpExt(kind: 57, data: raw("217fe8"))))
+  out.push(
+    Vector(
+      hex: "8fa26b30c2a26b31c0a26b32c003cbfff0000000000000a26b3492c42864784e23946933b3894671b7b3513535649b782115aac16dba27ebefa995aa092c41540a0d7e68ddd1ff7fa26b35c00680a26b37ce26db9e84a26b38a00980a36b313083a26b30a3e6b0b4a26b31c002d456e2a36b3131c7057c1eec762f9a0c83a26b3082a26b30cf0c9224af484dec68a26b31cb800012688b70e62ba26b31c0a26b32c00dd837a599f9838652caceff7378d0e426c61ca36b313482a26b30c00180",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpBool(b: false)),
+          (MpStr(s: "k1"), MpNil),
+          (MpStr(s: "k2"), MpNil),
+          (MpInt(n: 3), MpFloat(x: Float64.from_bits(-4503599627370496))),
+          (
+            MpStr(s: "k4"),
+            MpArray(
+              items: [
+                MpBin(
+                  data: raw(
+                    "64784e23946933b3894671b7b3513535649b782115aac16dba27ebefa995aa092c41540a0d7e68dd",
+                  ),
+                ),
+                MpInt(n: -129),
+              ],
+            ),
+          ),
+          (MpStr(s: "k5"), MpNil),
+          (MpInt(n: 6), MpMap(entries: [])),
+          (MpStr(s: "k7"), MpInt(n: 651927172)),
+          (MpStr(s: "k8"), MpStr(s: "")),
+          (MpInt(n: 9), MpMap(entries: [])),
+          (
+            MpStr(s: "k10"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpStr(s: "水")),
+                (MpStr(s: "k1"), MpNil),
+                (MpInt(n: 2), MpExt(kind: 86, data: raw("e2"))),
+              ],
+            ),
+          ),
+          (MpStr(s: "k11"), MpExt(kind: 124, data: raw("1eec762f9a"))),
+          (
+            MpInt(n: 12),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpMap(
+                    entries: [
+                      (MpStr(s: "k0"), MpInt(n: 905826810305834088)),
+                      (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+                    ],
+                  ),
+                ),
+                (MpStr(s: "k1"), MpNil),
+                (MpStr(s: "k2"), MpNil),
+              ],
+            ),
+          ),
+          (MpInt(n: 13), MpExt(kind: 55, data: raw("a599f9838652caceff7378d0e426c61c"))),
+          (
+            MpStr(s: "k14"),
+            MpMap(entries: [(MpStr(s: "k0"), MpNil), (MpInt(n: 1), MpMap(entries: []))]),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "d2ffff0001", value: MpInt(n: -65535)))
+  out.push(
+    Vector(
+      hex: "dc0010cf004d86ab0430e1d5d180009190d3ffffd668a0f35fe7830090a26b31c0a26b3293c2cb0000000000000000cb7e37e43c8800759c82a26b30cb800012688b70e62ba26b31c381a26b30f2d71a26ee81f31e0aaaf4c081a26b3091cb800000000000000092cd8000d3ffffffff7fffffff93c092c403f91ae1c40082a26b30cf8000000000000000a26b31cb7ff0000000000000d624d56e352980c093c3cd0101c400",
+      value: MpArray(
+        items: [
+          MpInt(n: 21821642274562517),
+          MpInt(n: -32768),
+          MpArray(items: [MpArray(items: [])]),
+          MpInt(n: -45730111463449),
+          MpMap(
+            entries: [
+              (MpInt(n: 0), MpArray(items: [])),
+              (MpStr(s: "k1"), MpNil),
+              (
+                MpStr(s: "k2"),
+                MpArray(
+                  items: [
+                    MpBool(b: false),
+                    MpFloat(x: Float64.from_bits(0)),
+                    MpFloat(x: Float64.from_bits(9094988921128908188)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+              (MpStr(s: "k1"), MpBool(b: true)),
+            ],
+          ),
+          MpMap(entries: [(MpStr(s: "k0"), MpInt(n: -14))]),
+          MpExt(kind: 26, data: raw("26ee81f31e0aaaf4")),
+          MpNil,
+          MpMap(
+            entries: [
+              (
+                MpStr(s: "k0"),
+                MpArray(items: [MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))]),
+              ),
+            ],
+          ),
+          MpArray(items: [MpInt(n: 32768), MpInt(n: -2147483649)]),
+          MpArray(
+            items: [
+              MpNil,
+              MpArray(items: [MpBin(data: raw("f91ae1")), MpBin(data: raw(""))]),
+              MpMap(
+                entries: [
+                  (MpStr(s: "k0"), MpUint(n: 9223372036854775808)),
+                  (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(9218868437227405312))),
+                ],
+              ),
+            ],
+          ),
+          MpExt(kind: 36, data: raw("d56e3529")),
+          MpMap(entries: []),
+          MpNil,
+          MpArray(items: [MpBool(b: true), MpInt(n: 257), MpBin(data: raw(""))]),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(
+    Vector(
+      hex: "d936200a24200a22c3a92422f0908591f0908591625ce6b0b4220ae6b0b4205c612022e6b0b4f09085912261c3a924e6b0b4f0908591c3a9",
+      value: MpStr(s: " \n\$ \n\"é\$\"𐅑𐅑b\\水\"\n水 \\a \"水𐅑\"aé\$水𐅑é"),
+    ),
+  )
+  out.push(Vector(hex: "81a26b3090", value: MpMap(entries: [(MpStr(s: "k0"), MpArray(items: []))])))
+  out.push(
+    Vector(
+      hex: "8fa26b308300c2a26b3181a26b30c4037dc1d0a26b32d1fe7da26b31c40141a26b32d93424f0908591c3a96124622461220a2420f09085910a5ce6b0b4f090859120c3a924246120200a24e6b0b4e6b0b4f0908591226224a26b33c0a26b34cb8000000000000000a26b35c2a26b36c0a26b3701a26b38810092cb3ff8000000000000d76c1f9b2aed71516b95a26b39c705493281525a550acbfff0000000000000a36b313183a26b30a122a26b31c2a26b3280a36b313291c400a36b313391c4037a51f0a36b3134cd03cc",
+      value: MpMap(
+        entries: [
+          (
+            MpStr(s: "k0"),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpBool(b: false)),
+                (MpStr(s: "k1"), MpMap(entries: [(MpStr(s: "k0"), MpBin(data: raw("7dc1d0")))])),
+                (MpStr(s: "k2"), MpInt(n: -387)),
+              ],
+            ),
+          ),
+          (MpStr(s: "k1"), MpBin(data: raw("41"))),
+          (MpStr(s: "k2"), MpStr(s: "\$𐅑éa\$b\$a\"\n\$ 𐅑\n\\水𐅑 é\$\$a  \n\$水水𐅑\"b\$")),
+          (MpStr(s: "k3"), MpNil),
+          (MpStr(s: "k4"), MpFloat(x: Float64.from_bits(-9223372036854775807 - 1))),
+          (MpStr(s: "k5"), MpBool(b: false)),
+          (MpStr(s: "k6"), MpNil),
+          (MpStr(s: "k7"), MpInt(n: 1)),
+          (
+            MpStr(s: "k8"),
+            MpMap(
+              entries: [
+                (
+                  MpInt(n: 0),
+                  MpArray(
+                    items: [
+                      MpFloat(x: Float64.from_bits(4609434218613702656)),
+                      MpExt(kind: 108, data: raw("1f9b2aed71516b95")),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k9"), MpExt(kind: 73, data: raw("3281525a55"))),
+          (MpInt(n: 10), MpFloat(x: Float64.from_bits(-4503599627370496))),
+          (
+            MpStr(s: "k11"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpStr(s: "\"")),
+                (MpStr(s: "k1"), MpBool(b: false)),
+                (MpStr(s: "k2"), MpMap(entries: [])),
+              ],
+            ),
+          ),
+          (MpStr(s: "k12"), MpArray(items: [MpBin(data: raw(""))])),
+          (MpStr(s: "k13"), MpArray(items: [MpBin(data: raw("7a51f0"))])),
+          (MpStr(s: "k14"), MpInt(n: 972)),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cb3ff8000000000000", value: MpFloat(x: Float64.from_bits(4609434218613702656))),
+  )
+  out.push(
+    Vector(hex: "91cf7fffffffffffffff", value: MpArray(items: [MpInt(n: 9223372036854775807)])),
+  )
+  out.push(
+    Vector(
+      hex: "dc0010cfffffffffffffffff92d18001cfffffffffffffffff8100c7033f6a17ab83a26b30ccffa26b3192c0cb7ff0000000000000a26b32cf000000c1aa90183682a26b30a661622220c3a9a26b3180c428b2bdfc0481271dcfd0bfcd5e9b642d9b0fd913ea02ce67f3830c6b7247a97a86a912c59408ef0dd99081a26b30d5276d61a56222226220cb7ff0000000000000d92f5cc3a9242262e6b0b4225c61f09085910a2422240a5c24222424f0908591f09085915cc3a962c3a922e6b0b40a2222d47018d3ffffffff00000001c3d2ffff0001c4284a83707ec1bc199aedb0024cf3ff0910c8df3768d9bedce6c4d920ff5d6d5f33d9b8705cc5b5bd48",
+      value: MpArray(
+        items: [
+          MpUint(n: 18446744073709551615),
+          MpArray(items: [MpInt(n: -32767), MpUint(n: 18446744073709551615)]),
+          MpMap(entries: [(MpInt(n: 0), MpExt(kind: 63, data: raw("6a17ab")))]),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpInt(n: 255)),
+              (
+                MpStr(s: "k1"),
+                MpArray(items: [MpNil, MpFloat(x: Float64.from_bits(9218868437227405312))]),
+              ),
+              (MpStr(s: "k2"), MpInt(n: 831790258230)),
+            ],
+          ),
+          MpMap(
+            entries: [(MpStr(s: "k0"), MpStr(s: "ab\" é")), (MpStr(s: "k1"), MpMap(entries: []))],
+          ),
+          MpBin(
+            data: raw(
+              "b2bdfc0481271dcfd0bfcd5e9b642d9b0fd913ea02ce67f3830c6b7247a97a86a912c59408ef0dd9",
+            ),
+          ),
+          MpArray(items: []),
+          MpMap(entries: [(MpStr(s: "k0"), MpExt(kind: 39, data: raw("6d61")))]),
+          MpStr(s: "b\"\"b "),
+          MpFloat(x: Float64.from_bits(9218868437227405312)),
+          MpStr(s: "\\é\$\"b水\"\\a𐅑\n\$\"\$\n\\\$\"\$\$𐅑𐅑\\ébé\"水\n\"\""),
+          MpExt(kind: 112, data: raw("18")),
+          MpInt(n: -4294967295),
+          MpBool(b: true),
+          MpInt(n: -65535),
+          MpBin(
+            data: raw(
+              "4a83707ec1bc199aedb0024cf3ff0910c8df3768d9bedce6c4d920ff5d6d5f33d9b8705cc5b5bd48",
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "d18001", value: MpInt(n: -32767)))
+  out.push(Vector(hex: "cf001479b28af74479", value: MpInt(n: 5763307276813433)))
+  out.push(
+    Vector(
+      hex: "de0010a26b309280c301cf0000006d4bc003fc028300c2a26b31cb800012688b70e62ba26b32d3ffc3a5c44fdecc6303d673dd8dc22ca26b34c400a26b35d92fe6b0b4e6b0b42222202262610a20e6b0b4245c5c62220af0908591205c22620a5cf0908591c3a9240af09085912420a26b36d2fff40511a26b37ce7fffffff08c0a26b3993c0c70574cccea981f9900a82a26b30c0a26b31a120a36b313182a26b3081a26b30c71167ee8708eee5e8da6fbbdf5759eab50b6e38a26b3193d93b6262f090859124226224202224225c22f0908591c3a90a61615c5ce6b0b462e6b0b4c3a95c626124e6b0b424f09085910a5c22c3a9c3a9200a2462c71148bc67a8c4bc57e3b980417151aa013f4766c0a36b313281a26b30c3a36b31339192d3fffffffeffffffffd93c620ae6b0b462f09085916122f090859124e6b0b46222610a61f0908591625c61c3a9f090859120f09085910a0a5c2061610a2222206224615c620a20a36b31349183a26b30c0a26b31c002c71141b6adedd578bfeef5fd0360aa6233abee17a36b3135d18000",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpArray(items: [MpMap(entries: []), MpBool(b: true)])),
+          (MpInt(n: 1), MpInt(n: 469422310396)),
+          (
+            MpInt(n: 2),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpBool(b: false)),
+                (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+                (MpStr(s: "k2"), MpInt(n: -16987711007175581)),
+              ],
+            ),
+          ),
+          (MpInt(n: 3), MpExt(kind: 115, data: raw("dd8dc22c"))),
+          (MpStr(s: "k4"), MpBin(data: raw(""))),
+          (MpStr(s: "k5"), MpStr(s: "水水\"\" \"ba\n 水\$\\\\b\"\n𐅑 \\\"b\n\\𐅑é\$\n𐅑\$ ")),
+          (MpStr(s: "k6"), MpInt(n: -785135)),
+          (MpStr(s: "k7"), MpInt(n: 2147483647)),
+          (MpInt(n: 8), MpNil),
+          (
+            MpStr(s: "k9"),
+            MpArray(items: [MpNil, MpExt(kind: 116, data: raw("cccea981f9")), MpArray(items: [])]),
+          ),
+          (MpInt(n: 10), MpMap(entries: [(MpStr(s: "k0"), MpNil), (MpStr(s: "k1"), MpStr(s: " "))])),
+          (
+            MpStr(s: "k11"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpMap(
+                    entries: [
+                      (
+                        MpStr(s: "k0"),
+                        MpExt(kind: 103, data: raw("ee8708eee5e8da6fbbdf5759eab50b6e38")),
+                      ),
+                    ],
+                  ),
+                ),
+                (
+                  MpStr(s: "k1"),
+                  MpArray(
+                    items: [
+                      MpStr(s: "bb𐅑\$\"b\$ \"\$\"\\\"𐅑é\naa\\\\水b水é\\ba\$水\$𐅑\n\\\"éé \n\$b"),
+                      MpExt(kind: 72, data: raw("bc67a8c4bc57e3b980417151aa013f4766")),
+                      MpNil,
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k12"), MpMap(entries: [(MpStr(s: "k0"), MpBool(b: true))])),
+          (
+            MpStr(s: "k13"),
+            MpArray(
+              items: [
+                MpArray(
+                  items: [
+                    MpInt(n: -4294967297),
+                    MpStr(s: "b\n水b𐅑a\"𐅑\$水b\"a\na𐅑b\\aé𐅑 𐅑\n\n\\ aa\n\"\" b\$a\\b\n "),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k14"),
+            MpArray(
+              items: [
+                MpMap(
+                  entries: [
+                    (MpStr(s: "k0"), MpNil),
+                    (MpStr(s: "k1"), MpNil),
+                    (MpInt(n: 2), MpExt(kind: 65, data: raw("b6adedd578bfeef5fd0360aa6233abee17"))),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k15"), MpInt(n: -32768)),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "cf000037eb9d0872a7", value: MpInt(n: 61485091418791)))
+  out.push(
+    Vector(
+      hex: "de001000d9355cf09085915c5cf0908591f0908591c3a922f090859122245c5c0a240ac3a95c220a0a62e6b0b42024f09085910a20f09085910a6201ab62f0908591f09085912222a26b32d2ffff0000a26b33d1ff00a26b3481a26b3093d7690ea15b4076d6f958c3c3a26b3590a26b369303c7057734acae20e9c403c9a922a26b37c0a26b38830083a26b30d930f090859120c3a9620ac3a92422616222c3a962610a2424c3a962200a202222e6b0b422f090859120e6b0b45ce6b0b422a26b31c0a26b32c0a26b31a0a26b3280a26b39d3ffffebe4fcec4523a36b3130c00bc0a36b3132ce03e8b63aa36b3133cb7e37e43c8800759ca36b3134c0a36b3135cc80",
+      value: MpMap(
+        entries: [
+          (MpInt(n: 0), MpStr(s: "\\𐅑\\\\𐅑𐅑é\"𐅑\"\$\\\\\n\$\né\\\"\n\nb水 \$𐅑\n 𐅑\nb")),
+          (MpInt(n: 1), MpStr(s: "b𐅑𐅑\"\"")),
+          (MpStr(s: "k2"), MpInt(n: -65536)),
+          (MpStr(s: "k3"), MpInt(n: -256)),
+          (
+            MpStr(s: "k4"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpArray(
+                    items: [
+                      MpExt(kind: 105, data: raw("0ea15b4076d6f958")),
+                      MpBool(b: true),
+                      MpBool(b: true),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k5"), MpArray(items: [])),
+          (
+            MpStr(s: "k6"),
+            MpArray(
+              items: [
+                MpInt(n: 3),
+                MpExt(kind: 119, data: raw("34acae20e9")),
+                MpBin(data: raw("c9a922")),
+              ],
+            ),
+          ),
+          (MpStr(s: "k7"), MpNil),
+          (
+            MpStr(s: "k8"),
+            MpMap(
+              entries: [
+                (
+                  MpInt(n: 0),
+                  MpMap(
+                    entries: [
+                      (MpStr(s: "k0"), MpStr(s: "𐅑 éb\né\$\"ab\"éba\n\$\$éb \n \"\"水\"𐅑 水\\水\"")),
+                      (MpStr(s: "k1"), MpNil),
+                      (MpStr(s: "k2"), MpNil),
+                    ],
+                  ),
+                ),
+                (MpStr(s: "k1"), MpStr(s: "")),
+                (MpStr(s: "k2"), MpMap(entries: [])),
+              ],
+            ),
+          ),
+          (MpStr(s: "k9"), MpInt(n: -22106248297181)),
+          (MpStr(s: "k10"), MpNil),
+          (MpInt(n: 11), MpNil),
+          (MpStr(s: "k12"), MpInt(n: 65582650)),
+          (MpStr(s: "k13"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+          (MpStr(s: "k14"), MpNil),
+          (MpStr(s: "k15"), MpInt(n: 128)),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "810081a26b3081a26b30cbfff0000000000000",
+      value: MpMap(
+        entries: [
+          (
+            MpInt(n: 0),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpMap(
+                    entries: [(MpStr(s: "k0"), MpFloat(x: Float64.from_bits(-4503599627370496)))],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "de0010a26b30e0a26b31e0a26b32d3ffffffff00000000a26b3383a26b3092c7112049cbc8390f54637f88c28e1512f6e429ddc40109a26b31c0a26b32ce3e34f79fa26b34d3f7d7da3251ad567205c2a26b36c0a26b3783a26b30cf5504fa366ed9cbc701c400a26b32d38000000000000000a26b38c40132a26b39c7053e5f55e5e3630ac30bd280000000a36b3132918300c400a26b31c40361d716a26b32cb800012688b70e62ba36b3133cc80a36b313483a26b30c0a26b3193d3fffffffaae247a96d92b62e6b0b40ac3a9242261625c610a22c3a922f09085910a2261625c620a61f09085916120e6b0b420616122d3ffffffff0fdc7111a26b32ce00010001a36b3135d92f61246122e6b0b40ac3a922e6b0b45c20245c62610af0908591f0908591c3a9f0908591c3a90a0a0a6220205c24615c",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpInt(n: -32)),
+          (MpStr(s: "k1"), MpInt(n: -32)),
+          (MpStr(s: "k2"), MpInt(n: -4294967296)),
+          (
+            MpStr(s: "k3"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpArray(
+                    items: [
+                      MpExt(kind: 32, data: raw("49cbc8390f54637f88c28e1512f6e429dd")),
+                      MpBin(data: raw("09")),
+                    ],
+                  ),
+                ),
+                (MpStr(s: "k1"), MpNil),
+                (MpStr(s: "k2"), MpInt(n: 1043658655)),
+              ],
+            ),
+          ),
+          (MpStr(s: "k4"), MpInt(n: -587761316695026062)),
+          (MpInt(n: 5), MpBool(b: false)),
+          (MpStr(s: "k6"), MpNil),
+          (
+            MpStr(s: "k7"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpInt(n: 6126296504825662407)),
+                (MpInt(n: 1), MpBin(data: raw(""))),
+                (MpStr(s: "k2"), MpInt(n: -9223372036854775807 - 1)),
+              ],
+            ),
+          ),
+          (MpStr(s: "k8"), MpBin(data: raw("32"))),
+          (MpStr(s: "k9"), MpExt(kind: 62, data: raw("5f55e5e363"))),
+          (MpInt(n: 10), MpBool(b: true)),
+          (MpInt(n: 11), MpInt(n: -2147483648)),
+          (
+            MpStr(s: "k12"),
+            MpArray(
+              items: [
+                MpMap(
+                  entries: [
+                    (MpInt(n: 0), MpBin(data: raw(""))),
+                    (MpStr(s: "k1"), MpBin(data: raw("61d716"))),
+                    (MpStr(s: "k2"), MpFloat(x: Float64.from_bits(-9223351796629445077))),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k13"), MpInt(n: 128)),
+          (
+            MpStr(s: "k14"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpNil),
+                (
+                  MpStr(s: "k1"),
+                  MpArray(
+                    items: [
+                      MpInt(n: -22848177514),
+                      MpStr(s: "b水\né\$\"ab\\a\n\"é\"𐅑\n\"ab\\b\na𐅑a 水 aa\""),
+                      MpInt(n: -4028862191),
+                    ],
+                  ),
+                ),
+                (MpStr(s: "k2"), MpInt(n: 65537)),
+              ],
+            ),
+          ),
+          (MpStr(s: "k15"), MpStr(s: "a\$a\"水\né\"水\\ \$\\ba\n𐅑𐅑é𐅑é\n\n\nb  \\\$a\\")),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "8fa26b30c20191c002830081a26b30d29fdb3b1da26b3191c0a26b32d3cccececc0c045c55a26b3383a26b3090a26b3190a26b32c71145337f729fd3f50b97f6e067c94b5a5921a204c0a26b35c006d92d2220220af090859124222420c3a9e6b0b420c3a924245c5c222462240a200a205c20f0908591f09085915c0a22a26b37ce0b2aa01fa26b38c70350bc9e02a26b39c42891b54a413b2b2d355c72b81c70bdd2d481e0c706b0ebc524b736b3e4903bd893f6ddeb4960bf60cca36b3130c0a36b313190a36b3132ce00201a2fa36b3133d38000000000000001a36b313480",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpBool(b: false)),
+          (MpInt(n: 1), MpArray(items: [MpNil])),
+          (
+            MpInt(n: 2),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpMap(entries: [(MpStr(s: "k0"), MpInt(n: -1613022435))])),
+                (MpStr(s: "k1"), MpArray(items: [MpNil])),
+                (MpStr(s: "k2"), MpInt(n: -3688783668999594923)),
+              ],
+            ),
+          ),
+          (
+            MpStr(s: "k3"),
+            MpMap(
+              entries: [
+                (MpStr(s: "k0"), MpArray(items: [])),
+                (MpStr(s: "k1"), MpArray(items: [])),
+                (MpStr(s: "k2"), MpExt(kind: 69, data: raw("337f729fd3f50b97f6e067c94b5a5921a2"))),
+              ],
+            ),
+          ),
+          (MpInt(n: 4), MpNil),
+          (MpStr(s: "k5"), MpNil),
+          (MpInt(n: 6), MpStr(s: "\" \"\n𐅑\$\"\$ é水 é\$\$\\\\\"\$b\$\n \n \\ 𐅑𐅑\\\n\"")),
+          (MpStr(s: "k7"), MpInt(n: 187342879)),
+          (MpStr(s: "k8"), MpExt(kind: 80, data: raw("bc9e02"))),
+          (
+            MpStr(s: "k9"),
+            MpBin(
+              data: raw(
+                "91b54a413b2b2d355c72b81c70bdd2d481e0c706b0ebc524b736b3e4903bd893f6ddeb4960bf60cc",
+              ),
+            ),
+          ),
+          (MpStr(s: "k10"), MpNil),
+          (MpStr(s: "k11"), MpArray(items: [])),
+          (MpStr(s: "k12"), MpInt(n: 2103855)),
+          (MpStr(s: "k13"), MpInt(n: -9223372036854775807)),
+          (MpStr(s: "k14"), MpMap(entries: [])),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(
+    Vector(
+      hex: "9f82a26b30c301c2c703529f1590c0ce0a6e1f5bc3d86e12ad033a61c67896f4deb8cae1e9df2bcbc181ecbeefd9c07091c3c401be80c083a26b30c2a26b31a0a26b32c0ceffffffffce617dd893c0",
+      value: MpArray(
+        items: [
+          MpMap(entries: [(MpStr(s: "k0"), MpBool(b: true)), (MpInt(n: 1), MpBool(b: false))]),
+          MpExt(kind: 82, data: raw("9f1590")),
+          MpNil,
+          MpInt(n: 174989147),
+          MpBool(b: true),
+          MpExt(kind: 110, data: raw("12ad033a61c67896f4deb8cae1e9df2b")),
+          MpFloat(x: Float64.from_bits(-4503057847581818768)),
+          MpArray(items: [MpBool(b: true)]),
+          MpBin(data: raw("be")),
+          MpMap(entries: []),
+          MpNil,
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpBool(b: false)),
+              (MpStr(s: "k1"), MpStr(s: "")),
+              (MpStr(s: "k2"), MpNil),
+            ],
+          ),
+          MpInt(n: 4294967295),
+          MpInt(n: 1635637395),
+          MpNil,
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(Vector(hex: "d47bba", value: MpExt(kind: 123, data: raw("ba"))))
+  out.push(Vector(hex: "d45cb0", value: MpExt(kind: 92, data: raw("b0"))))
+  out.push(
+    Vector(
+      hex: "81a26b3092c403878a3f03",
+      value: MpMap(
+        entries: [(MpStr(s: "k0"), MpArray(items: [MpBin(data: raw("878a3f")), MpInt(n: 3)]))],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "81a26b30a15c", value: MpMap(entries: [(MpStr(s: "k0"), MpStr(s: "\\"))])))
+  out.push(
+    Vector(
+      hex: "91d92a22c3a9615c5c6124205c0ac3a95c225c24e6b0b45c5ce6b0b42222225cc3a96161f09085916224c3a924",
+      value: MpArray(items: [MpStr(s: "\"éa\\\\a\$ \\\né\\\"\\\$水\\\\水\"\"\"\\éaa𐅑b\$é\$")]),
+    ),
+  )
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(Vector(hex: "c0", value: MpNil))
+}
+
+fn packed5(inout out: List[Vector]) {
+  out.push(
+    Vector(
+      hex: "de0010a26b30d9362424f09085915c615c5ce6b0b4c3a90a0ac3a961f09085910a5c61f0908591225c61c3a92224e6b0b45cc3a95c62f0908591f0908591a26b318100d442d9a26b32d2ffff0001a26b33c7113a2ab2dd56b337a9236c193e443c68a847eea26b349382a26b30d8712913b542a7f9d301b23e1fb37f681ac3a26b31c4008081a26b30a7e6b0b40a246161a26b35c3069007d93222f0908591f09085912222e6b0b4e6b0b40ae6b0b4c3a961615c225c225c245c0a0a24625cf090859122c3a9200ac3a9200aa26b3892c2c2a26b3991cb7ff00000000000000acf000389837b22646fa36b3131cbc1a7825a02ed5ae00ccf000000762cbc4bbca36b3133c2a36b313481a26b3081a26b30c703106b63f3a36b3135c0",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpStr(s: "\$\$𐅑\\a\\\\水é\n\néa𐅑\n\\a𐅑\"\\aé\"\$水\\é\\b𐅑𐅑")),
+          (MpStr(s: "k1"), MpMap(entries: [(MpInt(n: 0), MpExt(kind: 66, data: raw("d9")))])),
+          (MpStr(s: "k2"), MpInt(n: -65535)),
+          (MpStr(s: "k3"), MpExt(kind: 58, data: raw("2ab2dd56b337a9236c193e443c68a847ee"))),
+          (
+            MpStr(s: "k4"),
+            MpArray(
+              items: [
+                MpMap(
+                  entries: [
+                    (
+                      MpStr(s: "k0"),
+                      MpExt(kind: 113, data: raw("2913b542a7f9d301b23e1fb37f681ac3")),
+                    ),
+                    (MpStr(s: "k1"), MpBin(data: raw(""))),
+                  ],
+                ),
+                MpMap(entries: []),
+                MpMap(entries: [(MpStr(s: "k0"), MpStr(s: "水\n\$aa"))]),
+              ],
+            ),
+          ),
+          (MpStr(s: "k5"), MpBool(b: true)),
+          (MpInt(n: 6), MpArray(items: [])),
+          (MpInt(n: 7), MpStr(s: "\"𐅑𐅑\"\"水水\n水éaa\\\"\\\"\\\$\\\n\n\$b\\𐅑\"é \né \n")),
+          (MpStr(s: "k8"), MpArray(items: [MpBool(b: false), MpBool(b: false)])),
+          (MpStr(s: "k9"), MpArray(items: [MpFloat(x: Float64.from_bits(9218868437227405312))])),
+          (MpInt(n: 10), MpInt(n: 995622729704559)),
+          (MpStr(s: "k11"), MpFloat(x: Float64.from_bits(-4492478780171003168))),
+          (MpInt(n: 12), MpInt(n: 507556678588)),
+          (MpStr(s: "k13"), MpBool(b: false)),
+          (
+            MpStr(s: "k14"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpMap(entries: [(MpStr(s: "k0"), MpExt(kind: 16, data: raw("6b63f3")))]),
+                ),
+              ],
+            ),
+          ),
+          (MpStr(s: "k15"), MpNil),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "91cd7fff", value: MpArray(items: [MpInt(n: 32767)])))
+  out.push(Vector(hex: "d38000000000000001", value: MpInt(n: -9223372036854775807)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(
+    Vector(
+      hex: "d92e222262c3a95c626124f090859120245ce6b0b4e6b0b45c62e6b0b45c24f090859122c3a9625c22c3a95c62220a22",
+      value: MpStr(s: "\"\"bé\\ba\$𐅑 \$\\水水\\b水\\\$𐅑\"éb\\\"é\\b\"\n\""),
+    ),
+  )
+  out.push(Vector(hex: "c4030401f4", value: MpBin(data: raw("0401f4"))))
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(Vector(hex: "cf00037d6eb748d839", value: MpInt(n: 982339405011001)))
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(Vector(hex: "cb0000000000000000", value: MpFloat(x: Float64.from_bits(0))))
+  out.push(Vector(hex: "ce00010000", value: MpInt(n: 65536)))
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(Vector(hex: "d409ce", value: MpExt(kind: 9, data: raw("ce"))))
+  out.push(
+    Vector(
+      hex: "9fc2c428344a99c472c2e7c2f3d3543f1a703e1ff4bc5674f81cd5efbe8e596bfe71edaf6c3f5b591b30df36d1fcee93d87235e205dd121ece1ce7d8ae1de3ff86dbd52b41a4c28082a26b30d3ffffffdee5c5afe1a26b3190c4289b7f408f8978073c17ab4530e9a484207398d19a555f947f584872eff4bd05aeca18bd7aa0f30cfdc380c3ce0003040bc7112da9d4658dcce12c036db82a105dfafdc775c7115c790b5958ee5f753f18ce146ca3436648c791cb41c6ecf6e24eca14cf000001147c0ce76e",
+      value: MpArray(
+        items: [
+          MpBool(b: false),
+          MpBin(
+            data: raw(
+              "344a99c472c2e7c2f3d3543f1a703e1ff4bc5674f81cd5efbe8e596bfe71edaf6c3f5b591b30df36",
+            ),
+          ),
+          MpInt(n: -786),
+          MpArray(
+            items: [
+              MpExt(kind: 114, data: raw("35e205dd121ece1ce7d8ae1de3ff86db")),
+              MpExt(kind: 43, data: raw("41a4")),
+              MpBool(b: false),
+            ],
+          ),
+          MpMap(entries: []),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpInt(n: -142173949983)),
+              (MpStr(s: "k1"), MpArray(items: [])),
+            ],
+          ),
+          MpBin(
+            data: raw(
+              "9b7f408f8978073c17ab4530e9a484207398d19a555f947f584872eff4bd05aeca18bd7aa0f30cfd",
+            ),
+          ),
+          MpBool(b: true),
+          MpMap(entries: []),
+          MpBool(b: true),
+          MpInt(n: 197643),
+          MpExt(kind: 45, data: raw("a9d4658dcce12c036db82a105dfafdc775")),
+          MpExt(kind: 92, data: raw("790b5958ee5f753f18ce146ca3436648c7")),
+          MpArray(items: [MpFloat(x: Float64.from_bits(4739736202956950036))]),
+          MpInt(n: 1187492194158),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(hex: "cb3ff8000000000000", value: MpFloat(x: Float64.from_bits(4609434218613702656))),
+  )
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(Vector(hex: "d625786eb475", value: MpExt(kind: 37, data: raw("786eb475"))))
+  out.push(Vector(hex: "a0", value: MpStr(s: "")))
+  out.push(
+    Vector(
+      hex: "d93d0a20f09085915c20e6b0b4245cc3a961e6b0b4f09085915cc3a90a2461245c226161f0908591225c226224e6b0b40a62f090859161222224c3a9622222",
+      value: MpStr(s: "\n 𐅑\\ 水\$\\éa水𐅑\\é\n\$a\$\\\"aa𐅑\"\\\"b\$水\nb𐅑a\"\"\$éb\"\""),
+    ),
+  )
+  out.push(Vector(hex: "d1ff7f", value: MpInt(n: -129)))
+  out.push(Vector(hex: "d3f0190dd21d172835", value: MpInt(n: -1145869434106730443)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(Vector(hex: "d2cac1bbc7", value: MpInt(n: -893273145)))
+  out.push(Vector(hex: "d6055547d3b0", value: MpExt(kind: 5, data: raw("5547d3b0"))))
+  out.push(Vector(hex: "d38000000000000000", value: MpInt(n: -9223372036854775807 - 1)))
+  out.push(Vector(hex: "d55437c4", value: MpExt(kind: 84, data: raw("37c4"))))
+  out.push(
+    Vector(
+      hex: "9391c428601eca4976b61dbaa89c6d10ace0629803f71bdb1cbd90d890de8d17c76b126a363212a06f9fd0f292c3c0d930246120c3a920625cc3a92061220ac3a9c3a95c24c3a920f09085915c0a62206161e6b0b462f0908591f09085915c5c0a",
+      value: MpArray(
+        items: [
+          MpArray(
+            items: [
+              MpBin(
+                data: raw(
+                  "601eca4976b61dbaa89c6d10ace0629803f71bdb1cbd90d890de8d17c76b126a363212a06f9fd0f2",
+                ),
+              ),
+            ],
+          ),
+          MpArray(items: [MpBool(b: true), MpNil]),
+          MpStr(s: "\$a é b\\é a\"\néé\\\$é 𐅑\\\nb aa水b𐅑𐅑\\\\\n"),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "d3ffffffff7fffffff", value: MpInt(n: -2147483649)))
+  out.push(
+    Vector(
+      hex: "81a26b30cb3ff8000000000000",
+      value: MpMap(entries: [(MpStr(s: "k0"), MpFloat(x: Float64.from_bits(4609434218613702656)))]),
+    ),
+  )
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "c2", value: MpBool(b: false)))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "d3ffffffff00000001", value: MpInt(n: -4294967295)))
+  out.push(
+    Vector(
+      hex: "dc001083a26b30c001c3a26b32c403547e00c0cf0000173f531d58a3c09280c2c2c0c40081a26b3092d1ff00c40143d93bc3a90a0ae6b0b45cf09085915ce6b0b45c6161245c20c3a9c3a9c3a9e6b0b4e6b0b4f090859161f09085912222e6b0b4226162e6b0b40ac3a9c3a9a96124f0908591c3a924c400c7030cae9f0ec400c400d3fff55e295e3f8836",
+      value: MpArray(
+        items: [
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpNil),
+              (MpInt(n: 1), MpBool(b: true)),
+              (MpStr(s: "k2"), MpBin(data: raw("547e00"))),
+            ],
+          ),
+          MpNil,
+          MpInt(n: 25560744810659),
+          MpNil,
+          MpArray(items: [MpMap(entries: []), MpBool(b: false)]),
+          MpBool(b: false),
+          MpNil,
+          MpBin(data: raw("")),
+          MpMap(
+            entries: [(MpStr(s: "k0"), MpArray(items: [MpInt(n: -256), MpBin(data: raw("43"))]))],
+          ),
+          MpStr(s: "é\n\n水\\𐅑\\水\\aa\$\\ ééé水水𐅑a𐅑\"\"水\"ab水\néé"),
+          MpStr(s: "a\$𐅑é\$"),
+          MpBin(data: raw("")),
+          MpExt(kind: 12, data: raw("ae9f0e")),
+          MpBin(data: raw("")),
+          MpBin(data: raw("")),
+          MpInt(n: -2992692975925194),
+        ],
+      ),
+    ),
+  )
+  out.push(
+    Vector(
+      hex: "dc0010c0cb800012688b70e62b90c082a26b309001d3fffffffeffffffff80c428cfd56a54fe5b2c6473096b74e150f377ea2959b8abec6025ed341417bc3b9744a9be7e54392eaf6591cf800000000000000191c70374f43823c2c428a7b211b9a9e41150534435539ab37876b00ea94e242abcb2f2eeb32de9d61fc4659613a771ca08c9c403e36cc4cb000000000000000083a26b3092cd01010ca26b31cb7e37e43c8800759c02d2fd3a1e61cf000000010000000180",
+      value: MpArray(
+        items: [
+          MpNil,
+          MpFloat(x: Float64.from_bits(-9223351796629445077)),
+          MpArray(items: []),
+          MpNil,
+          MpMap(
+            entries: [(MpStr(s: "k0"), MpArray(items: [])), (MpInt(n: 1), MpInt(n: -4294967297))],
+          ),
+          MpMap(entries: []),
+          MpBin(
+            data: raw(
+              "cfd56a54fe5b2c6473096b74e150f377ea2959b8abec6025ed341417bc3b9744a9be7e54392eaf65",
+            ),
+          ),
+          MpArray(items: [MpUint(n: 9223372036854775809)]),
+          MpArray(items: [MpExt(kind: 116, data: raw("f43823"))]),
+          MpBool(b: false),
+          MpBin(
+            data: raw(
+              "a7b211b9a9e41150534435539ab37876b00ea94e242abcb2f2eeb32de9d61fc4659613a771ca08c9",
+            ),
+          ),
+          MpBin(data: raw("e36cc4")),
+          MpFloat(x: Float64.from_bits(0)),
+          MpMap(
+            entries: [
+              (MpStr(s: "k0"), MpArray(items: [MpInt(n: 257), MpInt(n: 12)])),
+              (MpStr(s: "k1"), MpFloat(x: Float64.from_bits(9094988921128908188))),
+              (MpInt(n: 2), MpInt(n: -46522783)),
+            ],
+          ),
+          MpInt(n: 4294967297),
+          MpMap(entries: []),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c3", value: MpBool(b: true)))
+  out.push(Vector(hex: "80", value: MpMap(entries: [])))
+  out.push(
+    Vector(
+      hex: "de0010a26b30c40178a26b31c711215ad9be980bc12b8b46f6039a5bbb522588a26b32d934f0908591206222e6b0b45c2222e6b0b422f09085916262c3a9c3a9c3a90af0908591e6b0b420e6b0b40a5c62225c62245c246261a26b3391c428667fdfda41b48db83f17c2bffb5ea329e87d9dd5cccc426f620851b14498a4290c191f84626078ab04c40129a26b358006d939f0908591f0908591205c6222246124c3a962220a6161e6b0b45cf090859122f090859161c3a9e6b0b420e6b0b4f09085916161205ce6b0b40aa26b37c0a26b3881a26b3093c0cb7e37e43c8800759cd1ff7f09ffa36b3130a2c3a90b8200cb3ff8000000000000a26b3181a26b30a10aa36b3132c00dcb3ff8000000000000a36b3134c2a36b3135c400",
+      value: MpMap(
+        entries: [
+          (MpStr(s: "k0"), MpBin(data: raw("78"))),
+          (MpStr(s: "k1"), MpExt(kind: 33, data: raw("5ad9be980bc12b8b46f6039a5bbb522588"))),
+          (MpStr(s: "k2"), MpStr(s: "𐅑 b\"水\\\"\"水\"𐅑bbééé\n𐅑水 水\n\\b\"\\b\$\\\$ba")),
+          (
+            MpStr(s: "k3"),
+            MpArray(
+              items: [
+                MpBin(
+                  data: raw(
+                    "667fdfda41b48db83f17c2bffb5ea329e87d9dd5cccc426f620851b14498a4290c191f84626078ab",
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpInt(n: 4), MpBin(data: raw("29"))),
+          (MpStr(s: "k5"), MpMap(entries: [])),
+          (MpInt(n: 6), MpStr(s: "𐅑𐅑 \\b\"\$a\$éb\"\naa水\\𐅑\"𐅑aé水 水𐅑aa \\水\n")),
+          (MpStr(s: "k7"), MpNil),
+          (
+            MpStr(s: "k8"),
+            MpMap(
+              entries: [
+                (
+                  MpStr(s: "k0"),
+                  MpArray(
+                    items: [
+                      MpNil,
+                      MpFloat(x: Float64.from_bits(9094988921128908188)),
+                      MpInt(n: -129),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          (MpInt(n: 9), MpInt(n: -1)),
+          (MpStr(s: "k10"), MpStr(s: "é")),
+          (
+            MpInt(n: 11),
+            MpMap(
+              entries: [
+                (MpInt(n: 0), MpFloat(x: Float64.from_bits(4609434218613702656))),
+                (MpStr(s: "k1"), MpMap(entries: [(MpStr(s: "k0"), MpStr(s: "\n"))])),
+              ],
+            ),
+          ),
+          (MpStr(s: "k12"), MpNil),
+          (MpInt(n: 13), MpFloat(x: Float64.from_bits(4609434218613702656))),
+          (MpStr(s: "k14"), MpBool(b: false)),
+          (MpStr(s: "k15"), MpBin(data: raw(""))),
+        ],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "90", value: MpArray(items: [])))
+  out.push(Vector(hex: "c0", value: MpNil))
+  out.push(Vector(hex: "c4034a5a1c", value: MpBin(data: raw("4a5a1c"))))
+  out.push(
+    Vector(
+      hex: "93c29180cf00588127ed76492a",
+      value: MpArray(
+        items: [MpBool(b: false), MpArray(items: [MpMap(entries: [])]), MpInt(n: 24911806438197546)],
+      ),
+    ),
+  )
+  out.push(Vector(hex: "c403fcc461", value: MpBin(data: raw("fcc461"))))
+  out.push(Vector(hex: "cf00000003a5e0ddbe", value: MpInt(n: 15667879358)))
+  out.push(Vector(hex: "d1fa54", value: MpInt(n: -1452)))
+}
+
+pub fn packed() -> List[Vector] {
+  var out: List[Vector] = []
+  packed0(inout out)
+  packed1(inout out)
+  packed2(inout out)
+  packed3(inout out)
+  packed4(inout out)
+  packed5(inout out)
+  out
+}
+
+fn sized0(inout out: List[Sized]) {
+  out.push(Sized(kind: "str", count: 0, head: "a0", length: 1))
+  out.push(Sized(kind: "str", count: 1, head: "a161", length: 2))
+  out.push(Sized(kind: "str", count: 15, head: "af616161616161", length: 16))
+  out.push(Sized(kind: "str", count: 16, head: "b0616161616161", length: 17))
+  out.push(Sized(kind: "str", count: 31, head: "bf616161616161", length: 32))
+  out.push(Sized(kind: "str", count: 32, head: "d9206161616161", length: 34))
+  out.push(Sized(kind: "str", count: 255, head: "d9ff6161616161", length: 257))
+  out.push(Sized(kind: "str", count: 256, head: "da010061616161", length: 259))
+  out.push(Sized(kind: "str", count: 65535, head: "daffff61616161", length: 65538))
+  out.push(Sized(kind: "str", count: 65536, head: "db000100006161", length: 65541))
+  out.push(Sized(kind: "bin", count: 0, head: "c400", length: 2))
+  out.push(Sized(kind: "bin", count: 1, head: "c40161", length: 3))
+  out.push(Sized(kind: "bin", count: 15, head: "c40f6161616161", length: 17))
+  out.push(Sized(kind: "bin", count: 16, head: "c4106161616161", length: 18))
+  out.push(Sized(kind: "bin", count: 31, head: "c41f6161616161", length: 33))
+  out.push(Sized(kind: "bin", count: 32, head: "c4206161616161", length: 34))
+  out.push(Sized(kind: "bin", count: 255, head: "c4ff6161616161", length: 257))
+  out.push(Sized(kind: "bin", count: 256, head: "c5010061616161", length: 259))
+  out.push(Sized(kind: "bin", count: 65535, head: "c5ffff61616161", length: 65538))
+  out.push(Sized(kind: "bin", count: 65536, head: "c6000100006161", length: 65541))
+  out.push(Sized(kind: "array", count: 0, head: "90", length: 1))
+  out.push(Sized(kind: "array", count: 1, head: "91c0", length: 2))
+  out.push(Sized(kind: "array", count: 15, head: "9fc0c0c0c0c0c0", length: 16))
+  out.push(Sized(kind: "array", count: 16, head: "dc0010c0c0c0c0", length: 19))
+  out.push(Sized(kind: "array", count: 31, head: "dc001fc0c0c0c0", length: 34))
+  out.push(Sized(kind: "array", count: 32, head: "dc0020c0c0c0c0", length: 35))
+  out.push(Sized(kind: "array", count: 255, head: "dc00ffc0c0c0c0", length: 258))
+  out.push(Sized(kind: "array", count: 256, head: "dc0100c0c0c0c0", length: 259))
+  out.push(Sized(kind: "array", count: 65535, head: "dcffffc0c0c0c0", length: 65538))
+  out.push(Sized(kind: "array", count: 65536, head: "dd00010000c0c0", length: 65541))
+  out.push(Sized(kind: "map", count: 0, head: "80", length: 1))
+  out.push(Sized(kind: "map", count: 1, head: "8100c0", length: 3))
+  out.push(Sized(kind: "map", count: 15, head: "8f00c001c002c0", length: 31))
+  out.push(Sized(kind: "map", count: 16, head: "de001000c001c0", length: 35))
+  out.push(Sized(kind: "map", count: 31, head: "de001f00c001c0", length: 65))
+  out.push(Sized(kind: "map", count: 32, head: "de002000c001c0", length: 67))
+  out.push(Sized(kind: "map", count: 255, head: "de00ff00c001c0", length: 640))
+  out.push(Sized(kind: "map", count: 256, head: "de010000c001c0", length: 643))
+  out.push(Sized(kind: "map", count: 65535, head: "deffff00c001c0", length: 261759))
+  out.push(Sized(kind: "map", count: 65536, head: "df0001000000c0", length: 261765))
+  out.push(Sized(kind: "ext", count: 1, head: "d40561", length: 3))
+  out.push(Sized(kind: "ext", count: 15, head: "c70f0561616161", length: 18))
+  out.push(Sized(kind: "ext", count: 16, head: "d8056161616161", length: 18))
+  out.push(Sized(kind: "ext", count: 31, head: "c71f0561616161", length: 34))
+  out.push(Sized(kind: "ext", count: 32, head: "c7200561616161", length: 35))
+  out.push(Sized(kind: "ext", count: 255, head: "c7ff0561616161", length: 258))
+  out.push(Sized(kind: "ext", count: 256, head: "c8010005616161", length: 260))
+  out.push(Sized(kind: "ext", count: 65535, head: "c8ffff05616161", length: 65539))
+  out.push(Sized(kind: "ext", count: 65536, head: "c9000100000561", length: 65542))
+}
+
+pub fn sized() -> List[Sized] {
+  var out: List[Sized] = []
+  sized0(inout out)
+  out
+}
+
+fn singles0(inout out: List[Single]) {
+  out.push(Single(bits: 0, hex: "ca00000000"))
+  out.push(Single(bits: -9223372036854775807 - 1, hex: "ca80000000"))
+  out.push(Single(bits: 4609434218613702656, hex: "ca3fc00000"))
+  out.push(Single(bits: 4591870180066957722, hex: "ca3dcccccd"))
+  out.push(Single(bits: 5183643170566569984, hex: "ca7f7fffff"))
+  out.push(Single(bits: 5183643170835005440, hex: "ca7f800000"))
+  out.push(Single(bits: 5183643170920245180, hex: "ca7f800000"))
+  out.push(Single(bits: 5190260616003865117, hex: "ca7f800000"))
+  out.push(Single(bits: -128383115725867620, hex: "caff800000"))
+  out.push(Single(bits: 3936146074321813504, hex: "ca00000001"))
+  out.push(Single(bits: 3931642474694443008, hex: "ca00000000"))
+  out.push(Single(bits: 3931642474694443009, hex: "ca00000001"))
+  out.push(Single(bits: 3918770277926589793, hex: "ca00000000"))
+  out.push(Single(bits: 20240225330731, hex: "ca00000000"))
+  out.push(Single(bits: 9218868437227405312, hex: "ca7f800000"))
+  out.push(Single(bits: -4503599627370496, hex: "caff800000"))
+  out.push(Single(bits: 4715268810125344768, hex: "ca4b800000"))
+  out.push(Single(bits: 4715268810662215680, hex: "ca4b800002"))
+  out.push(Single(bits: -4803668741880493522, hex: "caaaaf85d7"))
+  out.push(Single(bits: 4036590401383641319, hex: "ca00536655"))
+  out.push(Single(bits: 5010461658439483392, hex: "ca6c45e2a8"))
+  out.push(Single(bits: 4033243084492898304, hex: "ca0031ea6f"))
+  out.push(Single(bits: -4035967121964535922, hex: "caff800000"))
+  out.push(Single(bits: -4040922129750347889, hex: "caff5e15dd"))
+  out.push(Single(bits: -4043474431777191681, hex: "caff158b6c"))
+  out.push(Single(bits: -5233660193958526976, hex: "ca80000f27"))
+  out.push(Single(bits: -5210414973978401953, hex: "ca80021c66"))
+  out.push(Single(bits: 5176205158282952704, hex: "ca7eac9956"))
+  out.push(Single(bits: 5171435105719941916, hex: "ca7e2506a2"))
+  out.push(Single(bits: -4037260203241588933, hex: "caff800000"))
+  out.push(Single(bits: 3952060086506596834, hex: "ca0000000c"))
+  out.push(Single(bits: -4766327897004703744, hex: "caaed4d03f"))
+  out.push(Single(bits: -4898819374511979489, hex: "caa01f2ddf"))
+  out.push(Single(bits: 4214793012368113664, hex: "ca13ef9f50"))
+  out.push(Single(bits: -4230493188580854306, hex: "caea5226df"))
+  out.push(Single(bits: -4335614526214776657, hex: "cadea66c7a"))
+  out.push(Single(bits: 4646544894712315856, hex: "ca43debfb5"))
+  out.push(Single(bits: 5183674931581288448, hex: "ca7f800000"))
+  out.push(Single(bits: -5109336897814003712, hex: "ca88bfe94c"))
+  out.push(Single(bits: -4048949360466382822, hex: "cafe79f012"))
+  out.push(Single(bits: 5183320511148457984, hex: "ca7f76d457"))
+  out.push(Single(bits: 4003945030963169206, hex: "ca000086f6"))
+  out.push(Single(bits: -4045208125556590681, hex: "cafee44523"))
+  out.push(Single(bits: 3948122153882222592, hex: "ca00000007"))
+  out.push(Single(bits: -4036796031605715346, hex: "caff800000"))
+  out.push(Single(bits: -4037919092241290342, hex: "caff800000"))
+  out.push(Single(bits: -4930001362149196759, hex: "ca9ca8ef0d"))
+  out.push(Single(bits: 5185016873174958080, hex: "ca7f800000"))
+  out.push(Single(bits: -5196374082307751936, hex: "ca8012c54e"))
+  out.push(Single(bits: -4335147950662483968, hex: "cadeb3af42"))
+  out.push(Single(bits: 4911118639402695869, hex: "ca613e630f"))
+  out.push(Single(bits: 5178780323499999232, hex: "ca7ef5ca20"))
+  out.push(Single(bits: 5170623412342620160, hex: "ca7e0df4ca"))
+  out.push(Single(bits: -5210718567193107309, hex: "ca8001fcf1"))
+  out.push(Single(bits: 3924549139987402814, hex: "ca00000000"))
+  out.push(Single(bits: 5175153985169915904, hex: "ca7e8eb90b"))
+  out.push(Single(bits: 3989429363552998570, hex: "ca00000ea6"))
+  out.push(Single(bits: -5229632573881188352, hex: "ca80001c9d"))
+  out.push(Single(bits: 4690782656110002176, hex: "ca48c80fc8"))
+  out.push(Single(bits: -5268752232035123200, hex: "ca80000012"))
+}
+
+fn singles1(inout out: List[Single]) {
+  out.push(Single(bits: -5274867721614393344, hex: "ca80000007"))
+  out.push(Single(bits: -4039165040928411542, hex: "caff800000"))
+  out.push(Single(bits: 3971729401486661519, hex: "ca000000f3"))
+  out.push(Single(bits: -4609335392758398976, hex: "cac042cf0e"))
+  out.push(Single(bits: 4827370423836475392, hex: "ca57f21e98"))
+  out.push(Single(bits: -4352575186877284352, hex: "cadcc45f6e"))
+  out.push(Single(bits: 3936509913617924096, hex: "ca00000001"))
+  out.push(Single(bits: -5182777770079310123, hex: "ca8098989f"))
+  out.push(Single(bits: -5236715648456851456, hex: "ca800009b9"))
+  out.push(Single(bits: -4752908366714503168, hex: "cab052382e"))
+  out.push(Single(bits: 4011845114452592203, hex: "ca0001cefe"))
+  out.push(Single(bits: 3952707893148516352, hex: "ca0000000d"))
+  out.push(Single(bits: 3949863965875706552, hex: "ca00000008"))
+  out.push(Single(bits: -5269260436377361347, hex: "ca80000010"))
+  out.push(Single(bits: -5239724796496838656, hex: "ca80000631"))
+  out.push(Single(bits: 3937820908898484224, hex: "ca00000001"))
+  out.push(Single(bits: -5064131530185363941, hex: "ca8dc4b9a2"))
+  out.push(Single(bits: -5237461968793738585, hex: "ca80000866"))
+  out.push(Single(bits: 3930200965021433856, hex: "ca00000000"))
+  out.push(Single(bits: -5209468699425301430, hex: "ca800287fa"))
+  out.push(Single(bits: 5187891711413583872, hex: "ca7f800000"))
+  out.push(Single(bits: -4387375490405666263, hex: "cad8e749e5"))
+  out.push(Single(bits: 4021746673582328218, hex: "ca00080ea5"))
+  out.push(Single(bits: 5181856795264638925, hex: "ca7f4d3a68"))
+  out.push(Single(bits: 4026814035370049792, hex: "ca00121e08"))
+  out.push(Single(bits: 4022092781296969679, hex: "ca0008ac0a"))
+  out.push(Single(bits: -4047217737695494144, hex: "cafeab2749"))
+  out.push(Single(bits: 4730931234438090156, hex: "ca4d3d2723"))
+  out.push(Single(bits: -4914064499819174622, hex: "ca9e6de2fc"))
+  out.push(Single(bits: -4045211420764143616, hex: "cafee42d2a"))
+  out.push(Single(bits: -4080273955368206336, hex: "cafaffa3a6"))
+  out.push(Single(bits: 4021569812533408291, hex: "ca0007df1c"))
+  out.push(Single(bits: -4488076266674585600, hex: "cacdb93350"))
+  out.push(Single(bits: 3983598413767615093, hex: "ca00000625"))
+  out.push(Single(bits: -5081546887331613368, hex: "ca8bd5c03c"))
+  out.push(Single(bits: 4897160613702934704, hex: "ca5fb1ad0e"))
+  out.push(Single(bits: -5286281581167723925, hex: "ca80000001"))
+  out.push(Single(bits: -5233521369878102016, hex: "ca80000f66"))
+  out.push(Single(bits: -4038587083756136979, hex: "caff800000"))
+  out.push(Single(bits: 5175687779006283776, hex: "ca7e9de4e8"))
+  out.push(Single(bits: -4050223795462824071, hex: "cafe55b756"))
+  out.push(Single(bits: 5171899036151578624, hex: "ca7e32362c"))
+  out.push(Single(bits: 5180481773880567939, hex: "ca7f2625cf"))
+  out.push(Single(bits: 5173157457059251843, hex: "ca7e55fa64"))
+  out.push(Single(bits: -4918242325781132838, hex: "ca9df7254d"))
+  out.push(Single(bits: 4524603911260078080, hex: "ca3654fa48"))
+  out.push(Single(bits: -4640390913745442790, hex: "cabcd02866"))
+  out.push(Single(bits: -5284153325747641222, hex: "ca80000002"))
+  out.push(Single(bits: 4030273216344752128, hex: "ca001e6823"))
+  out.push(Single(bits: 5174200017587150049, hex: "ca7e739c04"))
+  out.push(Single(bits: -5238492974241174986, hex: "ca80000749"))
+  out.push(Single(bits: -5291693432090132480, hex: "ca80000001"))
+  out.push(Single(bits: -4045730410385113088, hex: "cafed56d04"))
+  out.push(Single(bits: -4216091314141265920, hex: "caebeb7a4d"))
+  out.push(Single(bits: 5183169493387444224, hex: "ca7f72898a"))
+  out.push(Single(bits: 3948981295249358848, hex: "ca00000007"))
+  out.push(Single(bits: 4418876148614038479, hex: "ca2a98038f"))
+  out.push(Single(bits: 4752384650669858983, hex: "ca4f9ee549"))
+  out.push(Single(bits: -5226526229389115392, hex: "ca80002f4c"))
+  out.push(Single(bits: 5185221698648778370, hex: "ca7f800000"))
+}
+
+fn singles2(inout out: List[Single]) {
+  out.push(Single(bits: -4631256848928866304, hex: "cabdd3c378"))
+  out.push(Single(bits: 4035838640811411077, hex: "ca0048b772"))
+  out.push(Single(bits: 5186218354842533888, hex: "ca7f800000"))
+  out.push(Single(bits: -5254188740963729408, hex: "ca800000ab"))
+  out.push(Single(bits: -4048050814812425804, hex: "cafe9379da"))
+  out.push(Single(bits: 4720872239812165369, hex: "ca4c1f4252"))
+  out.push(Single(bits: 4605680085679210496, hex: "ca3f554d16"))
+  out.push(Single(bits: 5129819787437801472, hex: "ca79863f58"))
+  out.push(Single(bits: -4575493030984282304, hex: "cac404aaa4"))
+  out.push(Single(bits: 4329915446362594865, hex: "ca20b79943"))
+  out.push(Single(bits: 4997238428018933760, hex: "ca6ace0efe"))
+  out.push(Single(bits: 5176403874902981050, hex: "ca7eb23f30"))
+  out.push(Single(bits: -4035538351435865782, hex: "caff800000"))
+  out.push(Single(bits: 5174514813496970902, hex: "ca7e7c8e75"))
+  out.push(Single(bits: 4415497764207560264, hex: "ca2a37fe94"))
+  out.push(Single(bits: -5252887126965485568, hex: "ca800000d0"))
+  out.push(Single(bits: 4005434864273719296, hex: "ca0000b14e"))
+  out.push(Single(bits: 5179125898716119040, hex: "ca7eff9c84"))
+  out.push(Single(bits: -4042356863322804099, hex: "caff354ecd"))
+  out.push(Single(bits: 3948299124788428800, hex: "ca00000007"))
+  out.push(Single(bits: 3942365039875584904, hex: "ca00000003"))
+  out.push(Single(bits: 4467352258609315070, hex: "ca2ff9c9ae"))
+  out.push(Single(bits: 3985328056213438464, hex: "ca000007af"))
+  out.push(Single(bits: 5176678552683698203, hex: "ca7eba0dbb"))
+  out.push(Single(bits: -4046921824380911616, hex: "cafeb39056"))
+  out.push(Single(bits: -4047034952797368929, hex: "cafeb05938"))
+  out.push(Single(bits: -4047361332036467391, hex: "cafea71280"))
+  out.push(Single(bits: 5186054311251017728, hex: "ca7f800000"))
+  out.push(Single(bits: -4642348118837245969, hex: "cabc9887db"))
+  out.push(Single(bits: 4373609954042409097, hex: "ca259178a6"))
+  out.push(Single(bits: -4168341403365278985, hex: "caf1389ca1"))
+  out.push(Single(bits: 5187685524418977778, hex: "ca7f800000"))
+  out.push(Single(bits: 3976895979654742016, hex: "ca00000219"))
+  out.push(Single(bits: -4602759454230839296, hex: "cac0fdb54e"))
+  out.push(Single(bits: -5253000767660527540, hex: "ca800000cd"))
+  out.push(Single(bits: 5185451599320363403, hex: "ca7f800000"))
+  out.push(Single(bits: 3955016474793869666, hex: "ca00000013"))
+  out.push(Single(bits: -5293245359466741760, hex: "ca80000000"))
+  out.push(Single(bits: -5295354450670518272, hex: "ca80000000"))
+  out.push(Single(bits: -4386757221345365930, hex: "cad8f8dc65"))
+  out.push(Single(bits: 5173943584465879040, hex: "ca7e6c5238"))
+  out.push(Single(bits: 3986339415220191492, hex: "ca00000929"))
+  out.push(Single(bits: -4894105733883647174, hex: "caa0a5261f"))
+  out.push(Single(bits: 4570664515200352256, hex: "ca3b721948"))
+  out.push(Single(bits: 4500463817477154758, hex: "ca33a6dffb"))
+  out.push(Single(bits: 4884795625327034368, hex: "ca5e523dec"))
+  out.push(Single(bits: -4231033195961831232, hex: "caea42cdcd"))
+  out.push(Single(bits: -4051407764456200346, hex: "cafe3410d4"))
+  out.push(Single(bits: 5185333114301317120, hex: "ca7f800000"))
+  out.push(Single(bits: -4036318840227889152, hex: "caff800000"))
+  out.push(Single(bits: 4017415937538916352, hex: "ca00042ea1"))
+  out.push(Single(bits: 5171416066273837056, hex: "ca7e247c1a"))
+  out.push(Single(bits: 5174561017645934932, hex: "ca7e7ddea3"))
+  out.push(Single(bits: -5202003748564357301, hex: "ca8007b14a"))
+  out.push(Single(bits: -4288672710198094027, hex: "cae3dc9724"))
+  out.push(Single(bits: 3938307933493788672, hex: "ca00000001"))
+  out.push(Single(bits: -4050473299015106560, hex: "cafe4e9ff6"))
+  out.push(Single(bits: 4771741903830741849, hex: "ca51c50fd7"))
+  out.push(Single(bits: 4896018769471602688, hex: "ca5f91390c"))
+  out.push(Single(bits: 5188119105366684077, hex: "ca7f800000"))
+}
+
+fn singles3(inout out: List[Single]) {
+  out.push(Single(bits: -4047559622192529408, hex: "cafea16fc0"))
+  out.push(Single(bits: -4570423668198342656, hex: "cac494bf1c"))
+  out.push(Single(bits: 3982493083593186638, hex: "ca0000052a"))
+  out.push(Single(bits: -4052592767634751340, hex: "cafe1262cc"))
+  out.push(Single(bits: -4330358020597874688, hex: "cadf3bd296"))
+  out.push(Single(bits: 3938610509118199188, hex: "ca00000002"))
+  out.push(Single(bits: -4391645329281604034, hex: "cad86deeba"))
+  out.push(Single(bits: -4053217012975927296, hex: "cafe00a4d0"))
+  out.push(Single(bits: 4304175229169548800, hex: "ca1ddc0488"))
+  out.push(Single(bits: -4610039212001984512, hex: "cac02ece18"))
+  out.push(Single(bits: 4255625204943794044, hex: "ca1878249d"))
+  out.push(Single(bits: 4767683314863570944, hex: "ca5151b5b8"))
+  out.push(Single(bits: 5171705257118928160, hex: "ca7e2cb43e"))
+  out.push(Single(bits: -5077927046729084129, hex: "ca8c3ca20a"))
+  out.push(Single(bits: 3996799683664237553, hex: "ca00002ef8"))
+  out.push(Single(bits: 3942899146695901184, hex: "ca00000003"))
+  out.push(Single(bits: -5014140610387378176, hex: "ca93518d72"))
+  out.push(Single(bits: -4049998320192454656, hex: "cafe5c1fe2"))
+  out.push(Single(bits: 4697988027103685799, hex: "ca4994d9c2"))
+  out.push(Single(bits: -4052857810923047835, hex: "cafe0ada5a"))
+  out.push(Single(bits: 5183757393611194368, hex: "ca7f800000"))
+  out.push(Single(bits: 3992247279259939440, hex: "ca00001750"))
+  out.push(Single(bits: 3926708778115792896, hex: "ca00000000"))
+  out.push(Single(bits: -5254213186097942892, hex: "ca800000aa"))
+  out.push(Single(bits: 5028238869603041935, hex: "ca6e3f24e4"))
+  out.push(Single(bits: 4736807631417507840, hex: "ca4de42b8e"))
+  out.push(Single(bits: 3951337818713751552, hex: "ca0000000b"))
+  out.push(Single(bits: -4035272909122437120, hex: "caff800000"))
+  out.push(Single(bits: 5172810915945152151, hex: "ca7e4c20f8"))
+  out.push(Single(bits: 5170202041727974237, hex: "ca7e01faea"))
+  out.push(Single(bits: -5298148107584798720, hex: "ca80000000"))
+  out.push(Single(bits: 5174088784201146536, hex: "ca7e7072b0"))
+  out.push(Single(bits: -4849304192472208741, hex: "caa59e7c3d"))
+  out.push(Single(bits: -4049005346033762304, hex: "cafe7858b9"))
+  out.push(Single(bits: 5177759004840883840, hex: "ca7ed8c30e"))
+  out.push(Single(bits: -5175348013944082314, hex: "ca816bc336"))
+  out.push(Single(bits: -4042556794595923096, hex: "caff2fa01c"))
+  out.push(Single(bits: 5172709297032790016, hex: "ca7e493d98"))
+}
+
+pub fn singles() -> List[Single] {
+  var out: List[Single] = []
+  singles0(inout out)
+  singles1(inout out)
+  singles2(inout out)
+  singles3(inout out)
+  out
+}
+
+fn times0(inout out: List[Time]) {
+  out.push(Time(seconds: 0, nanos: 0, hex: "d6ff00000000"))
+  out.push(Time(seconds: 1, nanos: 0, hex: "d6ff00000001"))
+  out.push(Time(seconds: 4294967295, nanos: 0, hex: "d6ffffffffff"))
+  out.push(Time(seconds: 4294967296, nanos: 0, hex: "d7ff0000000100000000"))
+  out.push(Time(seconds: 0, nanos: 1, hex: "d7ff0000000400000000"))
+  out.push(Time(seconds: 17179869183, nanos: 999999999, hex: "d7ffee6b27ffffffffff"))
+  out.push(Time(seconds: 17179869184, nanos: 0, hex: "c70cff000000000000000400000000"))
+  out.push(Time(seconds: -1, nanos: 0, hex: "c70cff00000000ffffffffffffffff"))
+  out.push(Time(seconds: -1, nanos: 999999999, hex: "c70cff3b9ac9ffffffffffffffffff"))
+  out.push(Time(seconds: 1767225600, nanos: 5, hex: "d7ff000000146955b900"))
+  out.push(Time(seconds: -62135596800, nanos: 0, hex: "c70cff00000000fffffff1886e0900"))
+  out.push(Time(seconds: 253402300799, nanos: 999999999, hex: "c70cff3b9ac9ff0000003afff4417f"))
+}
+
+pub fn times() -> List[Time] {
+  var out: List[Time] = []
+  times0(inout out)
+  out
+}
