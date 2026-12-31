@@ -9,6 +9,11 @@ fn build(dir: &Path, cache: &str, extra: &[&str], out: &str) -> Vec<u8> {
     assert!(o.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&o.stderr));
     let run = Command::new(dir.join(out)).output().expect("run the program");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "12 [1, 2]\n", "{extra:?}");
+    // The linker of macOS writes the paths and times of the object files into the program, so only
+    // what it prints can be compared there.
+    if cfg!(target_os = "macos") {
+        return run.stdout;
+    }
     std::fs::read(dir.join(out)).unwrap()
 }
 
