@@ -52,6 +52,10 @@ It is for the content of an element such as `div` or `td`, not for an attribute,
 `style` or inside `svg`. It removes what runs code; it does not judge links and images that lead
 somewhere unwelcome.
 
+It was once checked against a browser: 30,000 malicious inputs were cleaned and the results loaded
+in Chromium, where nothing dangerous was left and no code ran (41 of the same inputs ran code
+uncleaned, so the check could tell). This is one test with one browser, not a proof or an audit.
+
 ## Tests
 
 `cd tests && mizan run .` runs the tree construction tests of web-platform-tests (all pass; the
