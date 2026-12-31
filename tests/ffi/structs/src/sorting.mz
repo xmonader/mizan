@@ -1,0 +1,35 @@
+// `qsort` of the C library, ordered by a closure.
+@trusted
+module sorting
+
+foreign "C" lib "c" header "stdlib.h" {
+  struct Item = "struct { int key; int id; }" {
+    key: CInt
+    id: CInt
+  }
+  struct Items = "struct { struct { int key; int id; } at[6]; }" {
+    at: Item[6]
+  }
+  callback Order(a: Ptr[Item], b: Ptr[Item]) -> CInt
+  fn qsort(base: Ptr[Item], n: CSize, size: CSize, order: Order)
+}
+
+pub fn by_distance(ffi: Foreign, out: Out, keys: List[Int], from: Int) -> Unit
+  requires keys.len() == 6
+{
+  let items = Items.new()
+  for i in keys.indices {
+    Item.set_key_at(items.at_ptr(i), v: keys[i])
+    Item.set_id_at(items.at_ptr(i), v: i)
+  }
+  qsort(items.at_ptr(0), n: keys.len(), size: Item.size(), order: fn(a, b) {
+    let d = (Item.key_at(a) - from).abs() - (Item.key_at(b) - from).abs()
+    // `qsort` does not keep equal items in their order: the position settles it.
+    if d != 0 { d } else { Item.id_at(a) - Item.id_at(b) }
+  })
+  var line = "by distance from ${from}:"
+  for i in keys.indices {
+    line += " ${Item.key_at(items.at_ptr(i))}"
+  }
+  out.print_line(line)
+}
