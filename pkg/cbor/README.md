@@ -8,6 +8,8 @@ cbor = { path = "../cbor" }
 ```
 
 ```mizan
+module main
+
 import cbor.codec.{Cbor}
 
 fn main(sys: System) {
