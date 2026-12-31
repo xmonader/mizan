@@ -16,11 +16,14 @@ fn answer[T: ProtoMessage](request: ConformanceRequest, witness: T, types: Proto
   var message = T.proto_new()
   match request.payload {
     Some(ConformanceRequest_payload_protobuf_payload(value: data)) => match T.decode(data) {
-      Ok(got) => message = got
+      Ok(got) => { message = got }
       Err(e) => return ConformanceResponse_result_parse_error(value: e.message)
     }
-    Some(ConformanceRequest_payload_json_payload(value: text)) => match T.from_json(text, options: options) {
-      Ok(got) => message = got
+    Some(ConformanceRequest_payload_json_payload(value: text)) => match T.from_json(
+      text,
+      options: options,
+    ) {
+      Ok(got) => { message = got }
       Err(e) => return ConformanceResponse_result_parse_error(value: e)
     }
     _ => return ConformanceResponse_result_skipped(value: "no text format or JSPB")
