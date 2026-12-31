@@ -987,7 +987,7 @@ fn binary_bodies_from_python_and_curl_clients() {
         }
         if curl {
             let data = pattern(BIG);
-            let heads = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("curl-heads-{}-{b:?}", std::process::id()));
+            let heads = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("curl-heads-{}-{b:?}", std::process::id()));
             let mut c = Command::new("curl")
                 .args(["-sS", "--noproxy", "*", "--max-time", "60", "--data-binary", "@-", "-D"])
                 .arg(&heads)
