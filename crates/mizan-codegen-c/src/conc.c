@@ -1764,7 +1764,7 @@ static void mz_chan_free(MzChan *c) {
         mz_rdrop(v, c->site);
         mz_drop(v);
     }
-    free(c->buf); free(c->origin); free(c);
+    mz_gfree(c->buf); mz_gfree(c->origin); mz_gfree(c);
 }
 static V mz_channel(V capv, const char *csite, const char *site) {
     int64_t cap = capv.t == T_INT ? capv.u.i : 0;
@@ -2191,7 +2191,7 @@ static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
 /* ---------- freeing and showing ---------- */
 static void mz_conc_free(V v) {
     switch (v.t) {
-    case T_SCOPE: { MzScope *s = SCOPE(v); free(s->tasks); free(s->actors); free(s->marks); free(s); break; }
+    case T_SCOPE: { MzScope *s = SCOPE(v); mz_gfree(s->tasks); mz_gfree(s->actors); mz_gfree(s->marks); mz_gfree(s); break; }
     case T_TASK: mz_lock(); mz_task_unref(((MzTaskV *)v.u.o)->t); mz_unlock(); free(v.u.o); break;
     case T_SEND: {
         MzChan *c = CHAN(v);
@@ -2218,7 +2218,7 @@ static void mz_conc_free(V v) {
         if (a->reg) mz_region_end(a->reg);
         else for (int i = 0; a->f && i < a->d->nf; i++) mz_drop(a->f[i]);
         mz_drop(a->reply);
-        free(a->f); free(a->q); free(a->failed);
+        mz_gfree(a->f); mz_gfree(a->q); mz_gfree(a->failed);
         mz_drop_own(mz_obj(T_SCOPE, a->sc));
         free(a);
         break;

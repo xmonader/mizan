@@ -193,7 +193,7 @@ static void mz_net_free(V v) {
     mz_net_close(n);
     mz_tls_destroy(n);
     mz_proc_free(n);
-    free(n->phost); free(n->buf); free(n->faddr[0]); free(n->faddr[1]); free(n->root); free(n);
+    mz_gfree(n->phost); mz_gfree(n->buf); mz_gfree(n->faddr[0]); mz_gfree(n->faddr[1]); mz_gfree(n->root); mz_gfree(n);
 }
 static void mz_net_describe(MzSB *b, MzNet *n) {
     if (n->pnothing || (n->root && (n->phost || n->pport >= 0))) sb_puts(b, "nothing");

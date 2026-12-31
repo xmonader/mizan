@@ -1,0 +1,109 @@
+// Handles made by an isolated task and used after it ended, by other tasks: what they hold is not
+// part of the task's memory. A TCP listener and stream, an open file, a channel and a child
+// process (which needs `sh`, so Unix).
+// expect-output: tcp: hello after the task ended, then more
+// expect-output: fake: hello after the task ended, then more
+// expect-output: file: line one, line two
+// expect-output: channel: 3 6
+// expect-output: child: ready, got ping
+import std.file.{File}
+import std.fs.{Fs, FsError, Path}
+import std.net.{Net, NetError, TcpListener, TcpStream}
+import std.process.{Child, Command, Process, ProcessError}
+
+// What `make` gives, made and returned by a task that is over when this returns: one item, none
+// when the task panicked.
+fn isolated[T](make: fn() -> T) -> List[T] {
+  let got = scope(deadline: 20.seconds) { s =>
+    s.spawn_isolated(make).join()
+  }
+  match got {
+    Ok(v) => [v]
+    Err(_) => []
+  }
+}
+
+fn talk(net: Net) -> Result[String, NetError] {
+  let listener = isolated(fn() => net.listen("127.0.0.1:0"))[0]?
+  let port = listener.port()
+  let client = isolated(fn() => net.connect("127.0.0.1:${port}"))[0]?
+  let server = isolated(fn() => listener.accept())[0]?
+  // Read a little in one task, so that bytes stay in the stream's buffer for the next.
+  client.write_text("hello after the task ended\nthen more\n")?
+  let first = isolated(fn() => server.read_line())[0]?.or("?")
+  let second: Result[Option[String], NetError] = scope(deadline: 20.seconds) { s =>
+    s.spawn(fn() => server.read_line()).join()
+  }
+  client.close()
+  server.close()
+  listener.close()
+  Ok("${first}, ${second?.or("?")}")
+}
+
+// A file and a child process are resources: a task hands them on over a channel.
+fn open_elsewhere(fs: Fs, path: Path) -> Receiver[Result[File, FsError]] {
+  let (tx, rx) = channel[Result[File, FsError]](capacity: 1)
+  scope(deadline: 20.seconds) { s =>
+    let _ = s.spawn_isolated(fn() => tx.send(File.create_new(fs, path: path)))
+  }
+  rx
+}
+
+fn use_file(fs: Fs, sink file: File, path: Path) -> Result[String, FsError] {
+  file.write_at(0, data: Bytes.from_text("line one, "))?
+  file.write_at(10, data: Bytes.from_text("line two"))?
+  let all = file.read_at(0, count: 100)?
+  file.close()
+  fs.remove_file(path)?
+  Ok(all.to_text().or("?"))
+}
+
+fn files(fs: Fs) -> String {
+  let p = Path.from("test_handles_outlive.tmp")
+  match open_elsewhere(fs, path: p).recv() {
+    Some(Ok(file)) => use_file(fs, file: file, path: p).map_err(fn(e) => e.message()).or("error")
+    other => "no file"
+  }
+}
+
+fn start_elsewhere(process: Process) -> Receiver[Result[Child, ProcessError]] {
+  let (tx, rx) = channel[Result[Child, ProcessError]](capacity: 1)
+  let script = "echo ready; read x; echo got \$x"
+  scope(deadline: 20.seconds) { s =>
+    let _ = s.spawn_isolated(
+      fn() => tx.send(Command.new(process, program: "sh").args(["-c", script]).stdin_pipe().spawn()),
+    )
+  }
+  rx
+}
+
+fn use_child(c: Child) -> Result[String, ProcessError] {
+  let ready = c.read_line()?.or("?")
+  c.write_text("ping\n")?
+  let answer = c.read_line()?.or("?")
+  let _ = c.wait()?
+  Ok("${ready}, ${answer}")
+}
+
+fn child(process: Process) -> String = match start_elsewhere(process).recv() {
+  Some(Ok(c)) => use_child(c).map_err(fn(e) => e.message()).or("error")
+  other => "no child"
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line(
+    "tcp: " + talk(sys.net.only("127.0.0.1")).map_err(fn(e) => e.message()).or("error"),
+  )
+  out.print_line("fake: " + talk(Net.fake()).map_err(fn(e) => e.message()).or("error"))
+  out.print_line("file: " + files(sys.fs))
+  let numbers = isolated(fn() {
+    let (tx, rx) = channel[Int](capacity: 4)
+    tx.send(3)
+    (tx, rx)
+  })[0]
+  let first = numbers.1.recv().or(0)
+  numbers.0.send(6)
+  out.print_line("channel: ${first} ${numbers.1.recv().or(0)}")
+  out.print_line("child: " + child(sys.process))
+}

@@ -154,22 +154,22 @@ static void mz_ino_release(MzIno *i) {
 static void mz_store_release(MzStore *s) {
     if (__atomic_sub_fetch(&s->rc, 1, __ATOMIC_ACQ_REL)) return;
     for (size_t i = 0; i < s->cap; i++)
-        if (s->t[i]) { mz_ino_release(s->t[i]->ino); mz_ino_release(s->t[i]->dino); free(s->t[i]->k); free(s->t[i]); }
+        if (s->t[i]) { mz_ino_release(s->t[i]->ino); mz_ino_release(s->t[i]->dino); mz_gfree(s->t[i]->k); mz_gfree(s->t[i]); }
     pthread_mutex_destroy(&s->mu);
-    free(s->t); free(s);
+    mz_gfree(s->t); mz_gfree(s);
 }
 static void mz_clock_gone(MzOs *o);
 static void mz_os_free(V v) {
     MzOs *o = OSO(v);
-    for (int64_t i = 0; i < o->nenv; i++) { free(o->env[i].k.p); free(o->env[i].v.p); }
-    free(o->env);
+    for (int64_t i = 0; i < o->nenv; i++) { mz_gfree(o->env[i].k.p); mz_gfree(o->env[i].v.p); }
+    mz_gfree(o->env);
     if (o->kind == OK_FILE) mz_file_shut(o);
     if (o->kind == OK_CLOCK) mz_clock_gone(o);
     mz_runner_free(o->runner);
     if (o->store) mz_store_release(o->store);
-    free(o->root.p);
+    mz_gfree(o->root.p);
     pthread_mutex_destroy(&o->mu);
-    free(o);
+    mz_gfree(o);
 }
 static void mz_os_show(MzSB *b, V v) {
     MzOs *o = OSO(v);

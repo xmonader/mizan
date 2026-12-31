@@ -153,7 +153,7 @@ static int mz_tls_swr(void *ctx, const unsigned char *data, size_t n) {
         while (cap < c->len + n) cap *= 2;
         unsigned char *out = mz_galloc(cap);
         if (c->len) memcpy(out, c->out, c->len);
-        free(c->out);
+        mz_gfree(c->out);
         c->out = out;
         c->cap = cap;
     }
@@ -436,7 +436,7 @@ static int mz_tls_flush(MzTlsConn *c, MzTlsIo *x, int must) {
         r = 1;
         break;
     }
-    if (c->sent == c->len) { free(c->out); c->out = NULL; c->sent = c->len = c->cap = 0; }
+    if (c->sent == c->len) { mz_gfree(c->out); c->out = NULL; c->sent = c->len = c->cap = 0; }
     c->flushing = 0;
     mz_tls_ulk(c);
     return r;
@@ -572,7 +572,7 @@ static void mz_tls_free(MzNet *n) {
             if (k <= 0) break;
             c->sent += (size_t)k;
         }
-        free(c->out);
+        mz_gfree(c->out);
         c->out = NULL;
         c->sent = c->len = c->cap = 0;
     }
@@ -585,8 +585,8 @@ static void mz_tls_destroy(MzNet *n) {
 #ifdef MZ_THREADS
     pthread_mutex_destroy(&c->lk);
 #endif
-    free(c->out);
-    free(c);
+    mz_gfree(c->out);
+    mz_gfree(c);
     n->tls = NULL;
 }
 /* `close()` on a stream another task is using does nothing, as in the interpreter. */

@@ -319,6 +319,16 @@ static void *mz_realloc(void *q, size_t n) {
 }
 static void *mz_grealloc(void *q, size_t n) { return q ? mz_realloc(q, n) : mz_galloc(n); }
 #define free(p) mz_release(p)
+/* Frees a block that an object shared between tasks holds (a channel, an actor, a scope, a
+ * socket), or the runtime itself. Such a block comes from `mz_galloc` or `mz_grealloc`, never
+ * from `mz_alloc`: a task's region is released when the task ends, and only its own thread may
+ * change its list. Under `-DMZ_REGION_CHECK` a block of a region ends the program here. */
+static inline void mz_gfree(void *p) {
+#ifdef MZ_REGION_CHECK
+    if (p && MZ_TRACKED(p)) { fputs("region: a task's block is held by an object that outlives the task\n", stderr); abort(); }
+#endif
+    free(p);
+}
 
 /* ---------- small objects (docs/native.md, "Small objects") ----------
  * Records, variants, tuples, lists, strings, closures and `dyn` boxes of up to `MZ_SMALL` bytes
