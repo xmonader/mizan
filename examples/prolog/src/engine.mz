@@ -427,6 +427,13 @@ impl Engine {
           self.cont = next
         }
         KPopCatch(outer: outer, depth: _, next: next) => {
+          // A goal that left no choice points leaves none for its `catch/3` either.
+          match self.handlers {
+            Handler(catcher: _, recovery: _, cut: _, height: h, trail: _, heap: _, next: _, outer: _) => {
+              if self.choices.len() == h + 1 { self.pop_choice() }
+            }
+            NoHandler => ()
+          }
           self.handlers = outer
           self.cont = next
         }
