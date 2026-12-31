@@ -761,7 +761,7 @@ impl<'p, 'a> Lower<'p, 'a> {
             e = l;
         }
         let same = matches!(&e.kind, ExprKind::Ident(n) if n == name) && !ann.narrow.contains_key(&e.id);
-        if parts.is_empty() || !same || self.base_type(target) != Some(Ty::Str) {
+        if parts.is_empty() || !same || self.base_type(value) != Some(Ty::Str) {
             return None;
         }
         Some(self.exprs(parts.into_iter().rev()))
