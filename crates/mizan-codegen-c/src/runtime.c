@@ -2091,6 +2091,12 @@ static int mz_isws(uint32_t c) {
 static int64_t mz_utf8_prefix(const unsigned char *s, int64_t n) {
     int64_t i = 0;
     while (i < n) {
+        /* eight ASCII bytes at a time */
+        for (uint64_t w; i + 8 <= n; i += 8) {
+            memcpy(&w, s + i, 8);
+            if (w & UINT64_C(0x8080808080808080)) break;
+        }
+        if (i >= n) break;
         unsigned char c = s[i];
         int64_t k = c < 0x80 ? 1 : (c >= 0xC2 && c < 0xE0) ? 2 : (c >= 0xE0 && c < 0xF0) ? 3 : (c >= 0xF0 && c < 0xF5) ? 4 : 0;
         if (!k || i + k > n) return i;
