@@ -315,6 +315,27 @@ fn structs_and_callbacks() {
     expect_code(&ffi("badvalue"), "M0129", "`Kept[Plain]` needs a `callback Plain(..)` with `user_data`");
 }
 
+/// What `mizan bind` takes from the headers that a header includes, and what it says.
+#[test]
+fn bind_follows_the_headers_of_one_library() {
+    if !unix() || !Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("note: needs Unix and clang, skipped");
+        return;
+    }
+    let (c, draft, err) = mizan(&["bind", ffi("bindinc/top.h").to_str().unwrap()]);
+    assert_eq!(c, 0, "{err}");
+    for part in ["fn inner(x: CInt) -> CInt", "fn more(x: CDouble, times: CInt) -> CDouble", "fn twice(t: Ptr[twice_]) -> CInt", "struct twice_ = \"struct twice\" {", "stdlib.h ("] {
+        assert!(draft.contains(part), "no `{part}` in:\n{draft}");
+    }
+    assert!(!draft.contains("fn __hidden") && !draft.contains("fn atoi"), "{draft}");
+    assert!(!err.contains("warning"), "{err}");
+    let d = tmp("bindinc");
+    // A draft without functions is named.
+    let (c, _, err) = mizan(&["bind", ffi("bindinc/none.h").to_str().unwrap(), "-o", d.join("none.mz").to_str().unwrap()]);
+    assert_eq!(c, 0, "{err}");
+    assert!(err.contains("has no functions"), "{err}");
+}
+
 /// `mizan bind` drafts a block that checks, is formatted, and (the header being checked by the
 /// build) has the layouts that the header has.
 #[test]

@@ -298,7 +298,9 @@ mizan bind zlib.h --lib z --only 'inflate*' --only z_stream -o src/zlib.mz
 It reads the header with clang (set `MIZAN_CLANG` to choose one) and writes a `@trusted` module
 with the constants, structs, callbacks and functions, with a comment at whatever it could not
 translate (unions, bit-fields, arrays of pointers, macros that are not integers) and wherever it
-guessed. `--only` takes part of a name or a pattern with `*`; the structs that the chosen
+guessed. It takes what the named header declares, what is in the `bits/` headers and, outside
+folders such as `/usr/include`, in the headers of the same folder that it includes; a comment
+names the other headers it left functions of, and a draft without any function is warned about. `--only` takes part of a name or a pattern with `*`; the structs that the chosen
 declarations need come along. The result checks and is formatted. It is a **draft**: a header
 does not say which pointer is an array, which one C writes, what C keeps, or who frees. Read
 every line against the library's documentation.

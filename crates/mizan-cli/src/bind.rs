@@ -6,6 +6,7 @@ use mizan_lsp::json::Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const USAGE: &str = "usage: mizan bind <header.h> [--lib name] [--only pattern]... [-o file]";
@@ -30,7 +31,11 @@ pub fn main(args: &[String]) -> u8 {
         return 1;
     };
     match bind(&header, lib.as_deref(), &only) {
-        Ok(text) => match out {
+        Ok(Draft { text, warning }) => {
+            if let Some(w) = warning {
+                eprintln!("warning: {w}");
+            }
+            match out {
             Some(path) => match std::fs::write(&path, text) {
                 Ok(()) => 0,
                 Err(e) => {
@@ -38,12 +43,95 @@ pub fn main(args: &[String]) -> u8 {
                     1
                 }
             },
-            None => crate::print(text.trim_end()),
-        },
+                None => crate::print(text.trim_end()),
+            }
+        }
         Err(e) => {
             eprintln!("error: {e}");
             1
         }
+    }
+}
+
+/// What `mizan bind` writes, and what it has to say about it.
+struct Draft {
+    text: String,
+    warning: Option<String>,
+}
+
+/// The headers that the named one includes: which include which, and which of them are taken
+/// to belong to the same library.
+struct Includes {
+    /// The file that `#include` found.
+    target: String,
+    /// The files that each file is the first to include.
+    children: HashMap<String, Vec<String>>,
+    taken: HashSet<String>,
+}
+
+/// Is `dir` one that holds the headers of many libraries side by side?
+fn system_folder(dir: &Path) -> bool {
+    let triple = dir.parent().is_some_and(|p| p.ends_with("usr/include")) && dir.file_name().is_some_and(|n| n.to_string_lossy().contains("-linux-"));
+    triple || ["usr/include", "usr/local/include", "opt/homebrew/include"].iter().any(|s| dir.ends_with(s))
+}
+
+impl Includes {
+    /// From the line markers of the preprocessor: `# 1 "file" 1` enters a file, `... 2` returns.
+    fn read(preprocessed: &str) -> Option<Includes> {
+        let mut stack: Vec<&str> = Vec::new();
+        let mut edges = Vec::new();
+        for line in preprocessed.lines() {
+            let Some(marker) = line.strip_prefix("# ") else { continue };
+            let mut parts = marker.splitn(3, '"');
+            let (Some(_), Some(file), Some(flags)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            match flags.split_whitespace().next() {
+                Some("1") => {
+                    edges.push((stack.last().copied().unwrap_or(""), file));
+                    stack.push(file);
+                }
+                Some("2") => {
+                    stack.pop();
+                }
+                _ if stack.is_empty() => stack.push(file),
+                _ => {}
+            }
+        }
+        let target = edges.iter().find(|e| e.0 == "<stdin>" && !e.1.starts_with('<'))?.1.to_string();
+        let folder = Path::new(&target).parent()?.to_path_buf();
+        let mut taken = HashSet::from([target.clone()]);
+        let mut children: HashMap<String, Vec<String>> = HashMap::new();
+        // The edges are in the order of the files, so a parent is decided before its children.
+        for (from, to) in edges {
+            children.entry(from.to_string()).or_default().push(to.to_string());
+            let path = Path::new(to);
+            // `bits/` holds the internals of a header, and `poll.h` may be all in `sys/poll.h`.
+            let internal = path.parent().is_some_and(|d| d.components().any(|c| c.as_os_str() == "bits")) || path.file_name() == Path::new(&target).file_name();
+            if taken.contains(from) && (internal || !system_folder(&folder) && path.starts_with(&folder)) {
+                taken.insert(to.to_string());
+            }
+        }
+        Some(Includes { target, children, taken })
+    }
+
+    /// The headers that a taken one includes and that are not taken, each with the number of
+    /// wanted functions that it and what it includes declare.
+    fn left_out(&self, functions: &HashMap<&str, Vec<&str>>, declared: &HashSet<&str>) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        let mut taken: Vec<&String> = self.taken.iter().collect();
+        taken.sort();
+        for from in taken {
+            for child in self.children.get(from).into_iter().flatten().filter(|c| !self.taken.contains(*c)) {
+                let (mut stack, mut names) = (vec![child], HashSet::<&str>::new());
+                while let Some(f) = stack.pop() {
+                    names.extend(functions.get(f.as_str()).into_iter().flatten().filter(|n| !declared.contains(**n)));
+                    stack.extend(self.children.get(f).into_iter().flatten().filter(|c| !self.taken.contains(*c)));
+                }
+                if !names.is_empty() {
+                    out.push((child.clone(), names.len()));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -238,8 +326,8 @@ impl Types {
             "unsigned long long" | "uint64_t" => plain("UInt64"),
             "unsigned long" => Ty::Plain("UInt64", Some("`unsigned long` has 32 bits on Windows")),
             "_Bool" => Ty::Plain("UInt8", Some("`_Bool`: pass 0 or 1")),
-            "float" => plain("CFloat"),
-            "double" => plain("CDouble"),
+            "float" | "_Float32" => plain("CFloat"),
+            "double" | "_Float64" | "_Float32x" => plain("CDouble"),
             _ => {
                 if let Some(to) = self.typedefs.get(text).filter(|to| *to != text) {
                     // An unnamed struct or enum is known by its typedef.
@@ -572,12 +660,10 @@ impl<'j> Binder<'j> {
     }
 }
 
-/// The names of the object-like macros that `header` itself defines.
-fn macros(include: &str, target: &str) -> Result<Vec<String>, String> {
-    let out = run(&["-E", "-dD"], include)?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (mut file, mut names) = (String::new(), Vec::new());
-    for line in text.lines() {
+/// The names of the object-like macros that the headers taken define.
+fn macros(preprocessed: &str, includes: &Includes) -> Vec<String> {
+    let (mut file, mut names, mut seen) = (String::new(), Vec::new(), HashSet::new());
+    for line in preprocessed.lines() {
         if let Some(marker) = line.strip_prefix("# ") {
             if let Some(f) = marker.split('"').nth(1) {
                 file = f.to_string();
@@ -586,12 +672,12 @@ fn macros(include: &str, target: &str) -> Result<Vec<String>, String> {
             let end = def.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(def.len());
             let (name, rest) = def.split_at(end);
             // `NAME(` is a macro with parameters; an empty one is a flag.
-            if file == target && !rest.starts_with('(') && !rest.trim().is_empty() && !names.iter().any(|n| n == name) {
+            if includes.taken.contains(&file) && !rest.starts_with('(') && !rest.trim().is_empty() && seen.insert(name) {
                 names.push(name.to_string());
             }
         }
     }
-    Ok(names)
+    names
 }
 
 /// The values of those macros that are integer constants: clang evaluates each as the value of an
@@ -631,7 +717,7 @@ fn macro_values(include: &str, names: &[String]) -> Result<HashMap<String, i128>
     Ok(values)
 }
 
-fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, String> {
+fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<Draft, String> {
     let is_path = std::path::Path::new(header).is_file();
     let spelled = if is_path { std::fs::canonicalize(header).map_err(|e| e.to_string())?.display().to_string() } else { header.to_string() };
     let include = if is_path { format!("#include \"{spelled}\"\n") } else { format!("#include <{spelled}>\n") };
@@ -641,16 +727,9 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
     }
     let tree = Json::parse(String::from_utf8_lossy(&out.stdout).trim()).map_err(|e| format!("cannot read what clang printed: {e}"))?;
     let decls = declarations(&tree);
-    // The file that the include found.
-    let target = decls
-        .iter()
-        .map(|d| d.file.as_str())
-        .find(|f| *f == spelled || f.ends_with(&format!("/{spelled}")))
-        .map(str::to_string);
-    let target = match target {
-        Some(t) => t,
-        None => return Err(format!("`{header}` declares nothing that can be bound")),
-    };
+    let preprocessed = run(&["-E", "-dD"], &include)?;
+    let preprocessed = String::from_utf8_lossy(&preprocessed.stdout);
+    let includes = Includes::read(&preprocessed).ok_or_else(|| format!("cannot tell which file `{header}` is from what clang printed"))?;
 
     let mut types = Types { typedefs: HashMap::new() };
     let mut function_types = HashSet::new();
@@ -691,7 +770,7 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
                     Some(a) => (a.clone(), a.clone()),
                     None => (key.clone(), rename(name(d.node))),
                 };
-                records.insert(key, Record { node: d.node, c_name, name: mz, here: d.file == target });
+                records.insert(key, Record { node: d.node, c_name, name: mz, here: includes.taken.contains(&d.file) });
             }
             // The typedef of an unnamed struct comes right after it.
             "TypedefDecl" => {
@@ -699,7 +778,7 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
                 if let Some(u) = unnamed.take() {
                     if to.starts_with("struct ") && (to.contains("(unnamed") || to.contains("(anonymous") || to == format!("struct {}", name(d.node))) {
                         let n = name(d.node).to_string();
-                        records.insert(n.clone(), Record { node: u.node, c_name: n.clone(), name: rename(&n), here: u.file == target });
+                        records.insert(n.clone(), Record { node: u.node, c_name: n.clone(), name: rename(&n), here: includes.taken.contains(&u.file) });
                     }
                 }
             }
@@ -715,7 +794,7 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
     }
     // Two structs may not have one Mizan name, nor a struct and a function: C keeps `struct stat`
     // and `stat` apart, Mizan does not.
-    let mut taken: HashSet<String> = decls.iter().filter(|d| kind(d.node) == "FunctionDecl" && d.file == target).map(|d| name(d.node).to_string()).collect();
+    let mut taken: HashSet<String> = decls.iter().filter(|d| kind(d.node) == "FunctionDecl" && includes.taken.contains(&d.file)).map(|d| name(d.node).to_string()).collect();
     for r in records.values_mut() {
         while !taken.insert(r.name.clone()) {
             r.name.push('_');
@@ -747,7 +826,7 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
         };
         let _ = writeln!(out, "  const {n}: {t} = {v}");
     };
-    for d in decls.iter().filter(|d| d.file == target && kind(d.node) == "EnumDecl") {
+    for d in decls.iter().filter(|d| includes.taken.contains(&d.file) && kind(d.node) == "EnumDecl") {
         let mut next = 0;
         for c in children(d.node).iter().filter(|c| kind(c) == "EnumConstantDecl") {
             let value = constant(c).unwrap_or(next);
@@ -757,7 +836,7 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
             }
         }
     }
-    let names: Vec<String> = macros(&include, &target)?.into_iter().filter(|n| b.wanted(n) && !n.starts_with('_')).collect();
+    let names: Vec<String> = macros(&preprocessed, &includes).into_iter().filter(|n| b.wanted(n) && !n.starts_with('_')).collect();
     let values = macro_values(&include, &names)?;
     let mut others = Vec::new();
     for n in &names {
@@ -771,10 +850,23 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
     }
 
     let mut done = HashSet::new();
-    for d in decls.iter().filter(|d| d.file == target && kind(d.node) == "FunctionDecl") {
-        if b.wanted(name(d.node)) && done.insert(name(d.node).to_string()) {
+    let mut elsewhere: HashMap<&str, Vec<&str>> = HashMap::new();
+    for d in decls.iter().filter(|d| kind(d.node) == "FunctionDecl") {
+        let n = name(d.node);
+        // A name of an internal header that starts with `__` is the library's own.
+        if !b.wanted(n) || d.file != includes.target && n.starts_with("__") {
+            continue;
+        }
+        if !includes.taken.contains(&d.file) {
+            elsewhere.entry(&d.file).or_default().push(n);
+        } else if done.insert(n) {
             b.function(d.node);
         }
+    }
+    let left_out = includes.left_out(&elsewhere, &done);
+    if !left_out.is_empty() {
+        let list: Vec<String> = left_out.iter().map(|(f, n)| format!("{f} ({n})")).collect();
+        let _ = writeln!(b.functions, "  // Left out, as headers of their own (counted with what they include): the functions of {}.", list.join(", "));
     }
     // The structs of this header, also those that no function names.
     let here: Vec<String> = b.records.iter().filter(|(_, r)| r.here && b.wanted(&r.name)).map(|(k, _)| k.clone()).collect();
@@ -797,7 +889,7 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
         quoted(&lib),
         quoted(&in_block)
     );
-    let sections = [constants, b.structs.concat(), b.callbacks.concat(), b.functions];
+    let sections = [constants, b.structs.concat(), b.callbacks.concat(), b.functions.clone()];
     let mut first = true;
     for s in sections.iter().filter(|s| !s.is_empty()) {
         if !first {
@@ -807,5 +899,10 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
         text.push_str(s);
     }
     text.push_str("}\n");
-    mizan_syntax::fmt::format(&text).map_err(|d| format!("internal error: the draft does not parse: {}\n{text}", d.first().map(|d| d.message.clone()).unwrap_or_default()))
+    let warning = (!b.functions.lines().any(|l| l.starts_with("  fn "))).then(|| {
+        let others = if left_out.is_empty() { String::new() } else { format!("; headers that it includes declare some, such as `{}`", left_out[0].0) };
+        format!("the draft of `{header}` has no functions{others}")
+    });
+    let text = mizan_syntax::fmt::format(&text).map_err(|d| format!("internal error: the draft does not parse: {}\n{text}", d.first().map(|d| d.message.clone()).unwrap_or_default()))?;
+    Ok(Draft { text, warning })
 }
