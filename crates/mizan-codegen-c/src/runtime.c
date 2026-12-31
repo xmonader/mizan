@@ -2775,6 +2775,34 @@ static void *mz_thread(void *p) {
     return NULL;
 }
 #endif
+#if defined(MZ_WIN) && !defined(MZ_LIB)
+#include <shellapi.h>
+/* What `main` is given is in the system's code page. These are the arguments as UTF-8, from the
+ * UTF-16 that Windows has, without expanding wildcards, as `mizan run` sees them. */
+static char **mz_win_args(int *argc) {
+    int n = 0;
+    wchar_t **w = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (!w) return NULL;
+    char **out = mz_galloc(((size_t)n + 1) * sizeof *out);
+    for (int i = 0; i < n; i++) {
+        int k = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, NULL, 0, NULL, NULL);
+        out[i] = mz_galloc((size_t)k + 1);
+        WideCharToMultiByte(CP_UTF8, 0, w[i], -1, out[i], k, NULL, NULL);
+        out[i][k] = 0;
+    }
+    out[n] = NULL;
+    LocalFree(w);
+    *argc = n;
+    return out;
+}
+/* A console reads the bytes it is written in its own code page: UTF-8 while the program runs. */
+static UINT mz_win_code_page;
+static void mz_win_code_page_back(void) { SetConsoleOutputCP(mz_win_code_page); }
+static void mz_win_console(void) {
+    mz_win_code_page = GetConsoleOutputCP(); /* 0 without a console */
+    if (mz_win_code_page && mz_win_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) atexit(mz_win_code_page_back);
+}
+#endif
 #ifndef MZ_LIB
 int main(int argc, char **argv) {
     static char outbuf[1 << 16];
@@ -2787,6 +2815,9 @@ int main(int argc, char **argv) {
 #ifdef MZ_WIN
     AddVectoredExceptionHandler(0, mz_win_overflow);
     mz_win_stack_reserve();
+    mz_win_console();
+    char **wide = mz_win_args(&argc);
+    if (wide) argv = wide;
 #endif
     /* a terminal shows each line at once; elsewhere output is flushed before a wait and at the end */
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)

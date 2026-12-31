@@ -175,7 +175,8 @@ program.
 | `--backend llvm` | refused | the bridge needs the System V x86-64 or AAPCS64 calling convention |
 | FFI in the interpreter | refused at the call | no `dlopen`, and the trampolines follow System V |
 
-Program arguments are read in the system's code page, not as UTF-8.
+Program arguments arrive as UTF-8, whatever the system's code page, and a console shows the output
+as UTF-8.
 
 ### What is left of the Windows port of native builds
 
@@ -185,8 +186,7 @@ The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in 
    argument quoting, the `W` file functions from UTF-8, `LockFileEx`, `FlushFileBuffers`.
    Confinement needs the name rules above and
    `GetFinalPathNameByHandleW`, with their own tests.
-2. `main` must read the arguments with `wmain` to get them as UTF-8. `crypto.c` and `std.c` are
-   plain C and should not change.
+2. `crypto.c` and `std.c` are plain C and should not change.
 
 Separately, the interpreter's `iowait.rs` has no `poll` outside Unix and retries every millisecond;
 `WSAPoll` would replace that.

@@ -739,7 +739,7 @@ pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs
 pub(crate) fn windows_link_args() -> &'static [&'static str] {
     // MinGW's thread-local variables come from its pthread library: linked statically, the
     // executable needs no DLL of the compiler to run.
-    if cfg!(windows) { &["-static", "-lws2_32", "-lbcrypt"] } else { &[] }
+    if cfg!(windows) { &["-static", "-lws2_32", "-lbcrypt", "-lshell32"] } else { &[] }
 }
 
 /// Built-in methods the wasm target rejects, with their diagnostic code and description.
