@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- A refinement type no longer has a trait through its base type when the trait makes values of `Self`:
+  `T.make(500)` could give a `Percent` of 500 (M0701, write an `impl` for the refinement).
 - Several `impl` blocks of one generic type each keep their own bounds.
 - Two modules may declare the same name: a type, variant, function, constant or trait is visible only
   where it is declared or imported. A program can have its own `TempDir`, `Url` or `Path` next to those

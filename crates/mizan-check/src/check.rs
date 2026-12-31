@@ -1454,11 +1454,27 @@ impl<'a> Ck<'a> {
                     return info.generics.iter().all(|(g, bs)| b.iter().find(|(n, _)| n == g).is_none_or(|(_, t)| bs.iter().all(|bd| self.satisfies(t, bd))));
                 }
                 match self.refined_base(&other) {
-                    Some(b) => self.satisfies(&b, tr),
+                    Some(b) => self.makes_self(tr).is_none() && self.satisfies(&b, tr),
                     None => false,
                 }
             }
         }
+    }
+
+    /// A method of trait `tr` that hands out a `Self` of its own making. The impl of a base type
+    /// makes values that a refinement of it may not hold, so the refinement does not have the
+    /// trait through its base.
+    fn makes_self(&self, tr: &str) -> Option<&str> {
+        let has_self = |t: &Ty| t.any(&|x| matches!(x, Ty::Param(p) if p == "Self"));
+        let makes = |s: &Sig| has_self(&s.ret) || s.params.iter().any(|p| p.ty.any(&|t| matches!(t, Ty::Fn(ps, _) if ps.iter().any(has_self))));
+        self.traits.get(tr)?.methods.iter().find(|(_, s)| makes(s)).map(|(n, _)| n.as_str())
+    }
+
+    /// Why the refinement `t` does not have the trait `tr` of its base type.
+    fn why_not_refined(&self, t: &Ty, tr: &str) -> Option<String> {
+        let base = self.refined_base(t).filter(|b| self.satisfies(b, tr))?;
+        let m = self.makes_self(tr)?;
+        Some(format!("`{base}` implements it, but `{tr}.{m}` makes values that may not be a `{t}`; write an `impl {tr} for {t}` that checks them"))
     }
 
     fn flush_pending(&mut self) {
@@ -1494,7 +1510,7 @@ impl<'a> Ck<'a> {
             }
             if !self.satisfies(&z, &tr) {
                 let d = Diagnostic::new("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
-                self.diags.push(match self.why_not(&z, &tr) {
+                self.diags.push(match self.why_not(&z, &tr).or_else(|| self.why_not_refined(&z, &tr)) {
                     Some(why) => d.with_note(why),
                     None => d,
                 });

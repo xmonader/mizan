@@ -1,0 +1,31 @@
+// `Int` implements `Make`, but the `Self` it makes may be no `Percent`: the refinement does not have
+// the trait through its base type. A trait that only reads `Self` is fine.
+// expect-error: M0701
+type Percent = Int range 0..=100
+
+trait Make {
+  fn make(n: Int) -> Result[Self, String]
+}
+
+trait Look {
+  fn look(self) -> String
+}
+
+impl Make for Int {
+  fn make(n: Int) -> Result[Int, String] = Ok(n)
+}
+
+impl Look for Int {
+  fn look(self) -> String = "${self}"
+}
+
+fn made[T: Make](n: Int) -> Result[T, String] = T.make(n)
+
+fn seen[T: Look](x: T) -> String = x.look()
+
+fn main(sys: System) -> Unit {
+  let p: Percent = 5
+  sys.out.print_line(seen(p))
+  let r: Result[Percent, String] = made(500)
+  sys.out.print_line("${r}")
+}
