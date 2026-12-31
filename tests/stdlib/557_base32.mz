@@ -1,0 +1,35 @@
+// The vectors of RFC 4648 (10) and what the decoders refuse.
+// expect-output: [] [MY======] [MZXQ====] [MZXW6===] [MZXW6YQ=] [MZXW6YTB] [MZXW6YTBOI======]
+// expect-output: MZXW6YTBOI foobar foobar
+// expect-output: invalid base32 character at 2
+// expect-output: missing padding at 2
+// expect-output: unexpected padding at 8
+// expect-output: unexpected padding at 2
+// expect-output: data after padding at 3
+// expect-output: invalid length at 3
+// expect-output: non-zero trailing bits at 1
+import std.encoding.{Base32, EncodingError}
+
+fn show(result: Result[Bytes, EncodingError]) -> String = match result {
+  Ok(data) => data.to_text_lossy()
+  Err(e) => "${e.message} at ${e.offset}"
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  var all: List[String] = []
+  for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+    all.push("[${Base32.encode(Bytes.from_text(text))}]")
+  }
+  out.print_line(all.join(" "))
+  out.print_line(
+    "${Base32.encode_nopad(Bytes.from_text("foobar"))} ${show(Base32.decode("mzxw6ytboi======"))} ${show(Base32.decode_nopad("MZXW6YTBOI"))}",
+  )
+  out.print_line(show(Base32.decode("MY1=====")))
+  out.print_line(show(Base32.decode("MY")))
+  out.print_line(show(Base32.decode("MZXW6YTB========")))
+  out.print_line(show(Base32.decode_nopad("MY======")))
+  out.print_line(show(Base32.decode("MY=A====")))
+  out.print_line(show(Base32.decode_nopad("MYA")))
+  out.print_line(show(Base32.decode("MZ======")))
+}

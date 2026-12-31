@@ -386,7 +386,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
-| `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
+| `std.encoding` | `Hex`, `Base32`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
 | `std.bigint` | `BigInt`, integers of any size; see [below](#stdbigint-and-stddecimal-mizan-both-backends) | both |
 | `std.decimal` | `Decimal` (exact decimals) and `Rounding`; in the same section as `std.bigint` | both |
 | `std.heap` | `Heap[T: Ord]`, a binary heap (priority queue); see [below](#stdheap-and-stddeque-mizan-both-backends) | both |
@@ -772,6 +772,7 @@ DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) over whole `Bytes` value
 | Function | Description |
 | --- | --- |
 | `Hex.encode(b)`, `Hex.decode(s)` | two lower-case digits per byte; decoding takes either case and nothing else (no `0x`, spaces or separators) |
+| `Base32.encode`, `decode`, `encode_nopad`, `decode_nopad` | RFC 4648 section 6 (`A`-`Z`, `2`-`7`); decoding takes either case and is otherwise as strict as base64 |
 | `Base64.encode(b)`, `Base64.decode(s)` | RFC 4648 section 4, with `=` padding, which `decode` requires |
 | `Base64.encode_nopad(b)`, `Base64.decode_nopad(s)` | the same without padding, which `decode_nopad` rejects |
 | `Base64Url.encode`, `decode`, `encode_nopad`, `decode_nopad` | the same with the URL and file name alphabet (`-` and `_`, section 5) |

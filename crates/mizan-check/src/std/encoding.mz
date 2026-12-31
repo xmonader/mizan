@@ -1,4 +1,4 @@
-// std.encoding: hex, base64 and base64url (RFC 4648) and URL percent-encoding.
+// std.encoding: hex, base32, base64 and base64url (RFC 4648) and URL percent-encoding.
 // Decoders are strict and return `Err(EncodingError)`; `offset` is a byte offset (from 0) into
 // the UTF-8 of the text being decoded. Every function takes time linear in its input.
 //
@@ -21,6 +21,8 @@ pub record Hex {}
 pub record Base64 {}
 
 pub record Base64Url {}
+
+pub record Base32 {}
 
 pub record Percent {}
 
@@ -174,6 +176,80 @@ fn en_unb64(text: String, url: Bool, pad: Bool) -> Result[Bytes, EncodingError] 
   Ok(out)
 }
 
+// The character for the 5-bit value `n`: A to Z, then 2 to 7.
+fn en_b32_char(n: Int) -> Int = if n < 26 { 65 + n } else { 24 + n }
+
+// The 5-bit value of a character in either case, or -1.
+fn en_b32_value(c: Int) -> Int {
+  if c >= 65 and c <= 90 { return c - 65 }
+  if c >= 97 and c <= 122 { return c - 97 }
+  if c >= 50 and c <= 55 { return c - 24 }
+  -1
+}
+
+fn en_b32(data: Bytes, pad: Bool) -> String {
+  var out = Bytes.empty()
+  var acc = 0
+  var bits = 0
+  for x in data {
+    acc = acc.shift_left(8) + x
+    bits += 8
+    while bits >= 5 {
+      bits -= 5
+      out.push(en_b32_char(acc.shift_right(bits)))
+      acc = acc.bit_and(1.shift_left(bits) - 1)
+    }
+  }
+  if bits > 0 { out.push(en_b32_char(acc.shift_left(5 - bits))) }
+  if pad {
+    while out.len() % 8 != 0 {
+      out.push(61)
+    }
+  }
+  en_ascii(out)
+}
+
+// The errors are those of `en_unb64`, in the same order.
+fn en_unb32(text: String, pad: Bool) -> Result[Bytes, EncodingError] {
+  let s = Bytes.from_text(text)
+  let n = s.len()
+  var out = Bytes.empty()
+  var acc = 0
+  var bits = 0
+  var d = 0
+  while d < n {
+    if s[d] == 61 { break }
+    let v = en_b32_value(s[d])
+    if v < 0 { return Err(en_err("invalid base32 character", offset: d)) }
+    acc = acc.shift_left(5) + v
+    bits += 5
+    if bits >= 8 {
+      bits -= 8
+      out.push(acc.shift_right(bits))
+      acc = acc.bit_and(1.shift_left(bits) - 1)
+    }
+    d += 1
+  }
+  var i = d
+  while i < n {
+    if not pad { return Err(en_err("unexpected padding", offset: d)) }
+    if s[i] != 61 { return Err(en_err("data after padding", offset: i)) }
+    i += 1
+  }
+  // A last group of 1, 3 or 6 characters does not come from whole bytes.
+  let rest = d % 8
+  if rest == 1 or rest == 3 or rest == 6 {
+    return Err(en_err("invalid length", offset: if pad { d } else { n }))
+  }
+  if pad {
+    let want = (8 - rest) % 8
+    if n - d < want { return Err(en_err("missing padding", offset: n)) }
+    if n - d > want { return Err(en_err("unexpected padding", offset: d + want)) }
+  }
+  if acc != 0 { return Err(en_err("non-zero trailing bits", offset: d - 1)) }
+  Ok(out)
+}
+
 // The characters RFC 3986 calls unreserved: letters, digits, `-`, `.`, `_` and `~`.
 fn en_unreserved(c: Int) -> Bool {
   if c >= 65 and c <= 90 or c >= 97 and c <= 122 { return true }
@@ -280,6 +356,20 @@ impl Base64Url {
     url: true,
     pad: false,
   )
+}
+
+impl Base32 {
+  // Upper-case letters and `2` to `7`, with `=` padding.
+  fn encode(data: Bytes) -> String = en_b32(data, pad: true)
+
+  // Base32 without the padding, as in the secrets of one-time passwords.
+  fn encode_nopad(data: Bytes) -> String = en_b32(data, pad: false)
+
+  // Requires the padding; letters in either case.
+  fn decode(text: String) -> Result[Bytes, EncodingError] = en_unb32(text, pad: true)
+
+  // Rejects padding; letters in either case.
+  fn decode_nopad(text: String) -> Result[Bytes, EncodingError] = en_unb32(text, pad: false)
 }
 
 impl Percent {
