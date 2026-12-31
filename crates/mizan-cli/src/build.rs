@@ -3,7 +3,7 @@ use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks] [--schedule parallel|deterministic]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [-g] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks] [--schedule parallel|deterministic]";
 
 /// Prepended to the C runtime by `--schedule deterministic` (see `MZ_SCHED_DEFAULT` in conc.c).
 const DETERMINISTIC: &str = "#define MZ_SCHED_DEFAULT 0\n";
@@ -20,6 +20,7 @@ pub fn build(args: &[String]) -> u8 {
     // `--schedule deterministic` makes the deterministic schedule the default of the program
     // (docs/parallel.md); `MIZAN_SCHEDULE` still overrides it when the program runs.
     let mut deterministic = false;
+    let mut debug = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -72,6 +73,7 @@ pub fn build(args: &[String]) -> u8 {
             }
             "--emit-c" => emit_c = true,
             "--release" => release = true,
+            "-g" => debug = true,
             "--lib" => lib = true,
             a if a.starts_with('-') || input.is_some() => {
                 eprintln!("error: unexpected argument `{a}`\n{USAGE}");
@@ -124,6 +126,10 @@ pub fn build(args: &[String]) -> u8 {
         let level = opt.unwrap_or(if release { 2 } else { 1 });
         return build_lib(&mods, &info, &sm, path, is_project, out, cc.as_deref().unwrap_or("cc"), level, backend == "llvm");
     }
+    if debug && (lib || wasm) {
+        eprintln!("error: `-g` is for native executables; it cannot be combined with `--lib` or `--target wasm32-wasi`");
+        return 1;
+    }
     let has_main = |m: &Module| m.items.iter().any(|i| matches!(&i.kind, ItemKind::Fn(f) if f.name == "main"));
     let entry_ok = if is_project { mods.iter().any(|m| m.name.as_deref() == Some(&["main".to_string()][..]) && has_main(m)) } else { mods.iter().any(has_main) };
     if !entry_ok {
@@ -146,9 +152,17 @@ pub fn build(args: &[String]) -> u8 {
     }
     let mods = erased;
     if backend == "llvm" {
-        return build_llvm(&mods, &info, &sm, path, is_project, out, level, emit_llvm, deterministic);
+        return build_llvm(&mods, &info, &sm, path, is_project, out, level, emit_llvm, deterministic, debug || (level == 0 && !emit_llvm));
     }
-    let compiled = if wasm { mizan_codegen_c::compile_wasm(&mods, &info, &sm) } else { mizan_codegen_c::compile(&mods, &info, &sm) };
+    // A development build can always be debugged; an optimized one with `-g`.
+    let debug = debug || (level == 0 && !emit_c && !wasm);
+    let compiled = if wasm {
+        mizan_codegen_c::compile_wasm(&mods, &info, &sm)
+    } else if debug {
+        mizan_codegen_c::compile_debug(&mods, &info, &sm)
+    } else {
+        mizan_codegen_c::compile(&mods, &info, &sm)
+    };
     let c = match compiled {
         Ok(c) if deterministic => format!("{DETERMINISTIC}{c}"),
         Ok(c) => c,
@@ -193,7 +207,7 @@ pub fn build(args: &[String]) -> u8 {
     let built = if level == 0 {
         mizan_codegen_c::build_dev(&c, None, &out, cc.as_deref().unwrap_or_else(|| mizan_codegen_c::dev_compiler()), &libs)
     } else {
-        mizan_codegen_c::build_optimized(&c, &out, cc.as_deref().unwrap_or("cc"), level, &libs)
+        mizan_codegen_c::build_optimized(&c, &out, cc.as_deref().unwrap_or("cc"), level, debug, &libs)
     };
     match built {
         Ok(()) => 0,
@@ -206,8 +220,9 @@ pub fn build(args: &[String]) -> u8 {
 
 /// `mizan build --backend llvm`: LLVM IR from `mizan-codegen-llvm`, linked with the C runtime.
 #[allow(clippy::too_many_arguments)]
-fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, opt: u8, emit_llvm: bool, deterministic: bool) -> u8 {
-    let mut p = match mizan_codegen_llvm::compile(mods, info, sm) {
+fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, opt: u8, emit_llvm: bool, deterministic: bool, debug: bool) -> u8 {
+    let compiled = if debug { mizan_codegen_llvm::compile_debug(mods, info, sm) } else { mizan_codegen_llvm::compile(mods, info, sm) };
+    let mut p = match compiled {
         Ok(p) => p,
         Err(d) => {
             report(&d, sm);

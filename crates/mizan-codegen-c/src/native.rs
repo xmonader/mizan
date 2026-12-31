@@ -252,16 +252,23 @@ pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String
         dir.write("prog.ll", ll.as_bytes())?;
     }
     let n_c = units.len();
+    // As the compiler sees it: the temporary folder may be behind a link (macOS).
+    let real_dir = dir.path().canonicalize().unwrap_or_else(|_| dir.path().to_path_buf());
     in_parallel(1 + n_c + usize::from(ll.is_some()), |i| {
         if i == 0 {
             // Optimized although the program is not: it is compiled once and then cached.
             return runtime_object(&cc, &dir, &rt.unit, &flags("-O2"));
         }
         let mut args = flags("-O0");
+        // Line numbers and every type, for a debugger and its printer of Mizan values. The
+        // runtime has none, so stepping does not go into it.
+        args.extend(["-g", "-fno-eliminate-unused-debug-types"].map(String::from));
+        args.push(format!("-fdebug-prefix-map={}=.", real_dir.display()));
         if i <= n_c {
             args.extend(["-c".to_string(), format!("u{}.c", i - 1), "-o".to_string(), format!("u{}.o", i - 1)]);
         } else {
-            args = ["-O0", "-w", "-c", "prog.ll", "-o", "prog.o"].map(String::from).to_vec();
+            args = ["-O0", "-g", "-w", "-c", "prog.ll", "-o", "prog.o"].map(String::from).to_vec();
+            args.push(format!("-fdebug-prefix-map={}=.", real_dir.display()));
         }
         cc.run(dir.path(), &args)
     })?;
@@ -291,5 +298,11 @@ pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String
     if cfg!(unix) {
         link.push("-lpthread".into());
     }
-    cc.run(dir.path(), &link)
+    cc.run(dir.path(), &link)?;
+    // ld64 leaves the debug information in the objects, which go away with the folder.
+    if cfg!(target_os = "macos") {
+        // A missing `dsymutil` only means a debugger shows no lines.
+        let _ = Command::new("dsymutil").arg(&out).current_dir(dir.path()).output();
+    }
+    Ok(())
 }

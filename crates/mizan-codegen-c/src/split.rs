@@ -51,6 +51,11 @@ pub fn items(c: &str) -> Vec<Item<'_>> {
                 }
                 (code, last) = (true, ch);
             }
+            // `#line` belongs to the code it stands before, not to every unit.
+            b'#' if c[i..].starts_with("#line ") => {
+                i = b[i..].iter().position(|&x| x == b'\n').map_or(b.len(), |p| i + p);
+                continue;
+            }
             b'#' if (i == 0 || b[..i].iter().rev().find(|&&x| x != b' ' && x != b'\t').is_none_or(|&x| x == b'\n')) => {
                 // A directive, with its continuation lines and the comments that start on it.
                 let mut j = i;
@@ -142,7 +147,7 @@ fn code_of(mut text: &str) -> &str {
         text = text.trim_start();
         if text.starts_with("/*") {
             text = &text[comment_end(text, 0)..];
-        } else if text.starts_with("//") {
+        } else if text.starts_with("//") || text.starts_with("#line ") {
             text = &text[text.find('\n').map_or(text.len(), |p| p + 1)..];
         } else {
             return text;

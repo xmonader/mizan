@@ -32,7 +32,7 @@ const USAGE: &str = "usage:
   mizan audit [project]                   list trusted packages and modules, foreign functions with their
                                           assumed contracts, and capabilities per dependency
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
-  mizan build <file.mz|project> [-o out] [--release] [--trust-proofs] [--elide-proved-checks]
+  mizan build <file.mz|project> [-o out] [--release] [-g] [--trust-proofs] [--elide-proved-checks]
               [--backend c|llvm] [--target native|wasm32-wasi] [-O0|-O1|-O2|-O3]
               [--emit-c] [--emit-llvm] [--lib] [--cc compiler] [--schedule parallel|deterministic]
                                           compile to an executable (C backend by default, docs/native.md;

@@ -8,6 +8,7 @@ mizan build prog.mz                 # ./prog, a development build
 mizan build myproject -o app        # a project: its `main` module is the entry point
 mizan build prog.mz --release       # optimized (-O2); -O1, -O2 and -O3 choose the level
 mizan build prog.mz --emit-c        # write prog.c instead of building
+mizan build prog.mz --release -g    # optimized, with line numbers for a debugger (docs/debugging.md)
 mizan build prog.mz --cc clang      # or CC=clang mizan build prog.mz
 ```
 

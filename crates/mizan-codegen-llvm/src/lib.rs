@@ -32,7 +32,17 @@ pub struct Program {
 
 /// Compile checked, ghost-erased modules to LLVM IR plus its runtime translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<Program, Vec<Diagnostic>> {
+    compile_for(mods, info, sm, false)
+}
+
+/// [`compile`] with DWARF metadata, so that a debugger shows the Mizan source.
+pub fn compile_debug(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<Program, Vec<Diagnostic>> {
+    compile_for(mods, info, sm, true)
+}
+
+fn compile_for(mods: &[Module], info: &CheckOutput, sm: &SourceMap, debug: bool) -> Result<Program, Vec<Diagnostic>> {
     let mut g = Gen::new(mods, info, sm);
+    g.dbg = debug.then(debug::Debug::new);
     let Some(main) = g.fns.get("main").copied() else {
         return Err(vec![Diagnostic::new("M0801", Span::default(), "the program has no `main` function")]);
     };
@@ -365,9 +375,19 @@ struct Fx {
     dead: bool,
     /// The scrutinee of the `match` being compiled and its variant name, read once.
     match_id: Option<(String, String)>,
+    /// The variable names taken in the function, and its symbol, which its closures are named after.
+    used: std::collections::HashSet<String>,
+    symbol: String,
+    /// The function's debug subprogram and where the code being written comes from.
+    sp: Option<usize>,
+    at: Option<Span>,
 }
 
 struct Gen<'a> {
+    dbg: Option<debug::Debug>,
+    /// The symbols of the functions so far, and the C symbols of `foreign` blocks.
+    symbols: std::collections::HashSet<String>,
+    foreign_names: std::collections::HashSet<String>,
     info: &'a CheckOutput,
     sm: &'a SourceMap,
     fns: HashMap<&'a str, &'a FnDecl>,
@@ -423,6 +443,7 @@ struct Gen<'a> {
     lib: bool,
 }
 
+mod debug;
 mod dynobj;
 
 /// The interpreter's `free_idents`: names whose values a failed contract reports.
@@ -685,6 +706,12 @@ impl<'a> Gen<'a> {
             refines: HashMap::new(),
             actors: HashMap::new(),
             actor_ids: HashMap::new(),
+            dbg: None,
+            symbols: std::collections::HashSet::new(),
+            foreign_names: mods.iter().flat_map(|m| &m.items).filter_map(|it| match &it.kind {
+                ItemKind::Fn(f) if f.foreign.is_none() && f.cabi.is_some() => Some(f.c_symbol().to_string()),
+                _ => None,
+            }).collect(),
             n: 0,
             fx: Fx::default(),
             diags: Vec::new(),
@@ -915,9 +942,66 @@ impl<'a> Gen<'a> {
             let _ = writeln!(self.fx.body, "{l}:");
             self.fx.dead = false;
         }
-        self.fx.body.push_str("  ");
-        self.fx.body.push_str(s);
-        self.fx.body.push('\n');
+        match self.location() {
+            // Every call needs a location, and the last line of the instruction gets it too.
+            Some(loc) => {
+                let mut lines = s.lines().peekable();
+                while let Some(l) = lines.next() {
+                    let located = lines.peek().is_none() || l.contains("call ");
+                    let _ = match located {
+                        true => writeln!(self.fx.body, "  {l}, !dbg !{loc}"),
+                        false => writeln!(self.fx.body, "  {l}"),
+                    };
+                }
+            }
+            None => {
+                let _ = writeln!(self.fx.body, "  {s}");
+            }
+        }
+    }
+
+    /// The debug location of the code being written, if the function has debug information.
+    fn location(&mut self) -> Option<usize> {
+        let (sp, at) = (self.fx.sp?, self.fx.at?);
+        self.dbg.as_mut().map(|d| d.location(sp, at))
+    }
+
+    /// Give the function being compiled, with the symbol `symbol`, a debug subprogram.
+    fn debug_function(&mut self, symbol: &str, at: Span) {
+        self.fx.symbol = symbol.to_string();
+        if at.line == 0 || self.fx.core {
+            return;
+        }
+        self.fx.at = Some(at);
+        self.fx.sp = self.dbg.as_mut().map(|d| d.function(self.sm, symbol, at));
+    }
+
+    /// Describe the variable `name`, held as `rep` at `ptr`, to a debugger. `arg` counts the
+    /// parameters from 1; `indirect` says that `ptr` is an argument holding the address. `ptr`
+    /// must be defined in the entry block.
+    fn declare(&mut self, name: &str, ptr: &str, rep: Rep, arg: usize, indirect: bool) {
+        // `old(..)` values are not variables of the program.
+        let (Some(sp), Some(at)) = (self.fx.sp, self.fx.at) else { return };
+        if name.contains('$') || name.contains('@') || self.dbg.is_none() {
+            return;
+        }
+        let name = mizan_codegen_c::names::variable(&mut self.fx.used, name, &self.foreign_names);
+        let mut address = ptr.to_string();
+        let mut op = "";
+        if indirect {
+            address = format!("%ind{}", self.next());
+            let _ = writeln!(self.fx.decls, "  {address} = alloca ptr\n  store ptr {ptr}, ptr {address}");
+            op = "DW_OP_deref";
+        }
+        let Some(d) = self.dbg.as_mut() else { return };
+        let ty = match rep {
+            Rep::P => d.value_type(),
+            Rep::S(k) => d.scalar_type(rep.ll(), k.signed()),
+            _ => d.scalar_type(rep.ll(), true),
+        };
+        let var = d.variable(self.sm, sp, &name, arg, ty, at);
+        let loc = d.location(sp, at);
+        let _ = writeln!(self.fx.decls, "  call void @llvm.dbg.declare(metadata ptr {address}, metadata !{var}, metadata !DIExpression({op})), !dbg !{loc}");
     }
 
     fn ins(&mut self, s: &str) -> String {
@@ -1306,6 +1390,7 @@ impl<'a> Gen<'a> {
             self.fx.scope.push(ptr.clone());
         }
         let s = Slot { ptr, rep };
+        self.declare(name, &s.ptr, rep, 0, false);
         self.fx.env.push((name.to_string(), s.clone()));
         s
     }
@@ -1533,6 +1618,9 @@ impl<'a> Gen<'a> {
             ll.push('\n');
         }
         ll.push_str(&self.bodies);
+        if let Some(d) = &self.dbg {
+            ll.push_str(&d.finish());
+        }
         ll.push_str("attributes #0 = { returns_twice }\nattributes #1 = { noreturn }\n");
         let mut c = String::with_capacity(RUNTIME.len() + SHIM.len() + 4096);
         if self.uses_tls {
@@ -1560,7 +1648,11 @@ impl<'a> Gen<'a> {
         if let Some(c) = self.insts.get(&key) {
             return c.clone();
         }
-        let c = format!("f{}_{}", self.next(), ident(&d.name));
+        let self_type = tyenv.iter().find(|(k, _)| k == "Self").map(|(_, t)| match t {
+            Ty::Named(n, _) => n.clone(),
+            t => format!("{t:?}").split(['(', ' ']).next().unwrap_or_default().to_string(),
+        });
+        let c = mizan_codegen_c::names::symbol(&mut self.symbols, &d.name, self_type.as_deref());
         let sig = self.sig_of(d, &tyenv);
         self.sigs.insert(c.clone(), sig);
         self.insts.insert(key, c.clone());
@@ -1608,7 +1700,8 @@ impl<'a> Gen<'a> {
     }
 
     fn func_text(&mut self, head: &str) {
-        let _ = write!(self.bodies, "{head} {{\nentry:\n{}  br label %start\nstart:\n{}}}\n", self.fx.decls, self.fx.body);
+        let sp = self.fx.sp.map_or_else(String::new, |sp| format!(" !dbg !{sp}"));
+        let _ = write!(self.bodies, "{head}{sp} {{\nentry:\n{}  br label %start\nstart:\n{}}}\n", self.fx.decls, self.fx.body);
     }
 
     fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
@@ -1619,12 +1712,14 @@ impl<'a> Gen<'a> {
         if sig.ret == Rep::P {
             ps.push("ptr %out".to_string());
         }
+        self.debug_function(cname, d.name_span);
         self.rs_push(RK::Boundary);
         let mut sinks = Vec::new();
         for (i, p) in d.params.iter().enumerate() {
             let r = sig.params[i];
             ps.push(format!("{} %a{i}", r.ll()));
             if p.inout {
+                self.declare(&p.name, &format!("%a{i}"), Rep::P, i + 1, true);
                 self.fx.env.push((p.name.clone(), Slot { ptr: format!("%a{i}"), rep: Rep::P }));
             } else if r == Rep::P {
                 let s = self.tmpv();
@@ -1637,10 +1732,12 @@ impl<'a> Gen<'a> {
                 if p.sink && self.own_res().owner_params.contains(&p.span) {
                     sinks.push(s.clone());
                 }
+                self.declare(&p.name, &s, r, i + 1, false);
                 self.fx.env.push((p.name.clone(), Slot { ptr: s, rep: r }));
             } else {
                 let s = self.slot(r);
                 self.emit(&format!("store {} %a{i}, ptr {s}", r.ll()));
+                self.declare(&p.name, &s, r, i + 1, false);
                 self.fx.env.push((p.name.clone(), Slot { ptr: s, rep: r }));
             }
         }
@@ -1765,9 +1862,10 @@ impl<'a> Gen<'a> {
     /// A resource record's `drop` block, called by the runtime through `MzDesc.drop` with the C
     /// ABI `void (V self, const char *site)`: `self` and the fields are borrowed.
     fn dropper_fn(&mut self, r: &'a RecordDecl) -> String {
-        let name = format!("mzl_rdrop{}_{}", self.next(), ident(&r.name));
+        let name = mizan_codegen_c::names::symbol(&mut self.symbols, &format!("{}::drop", r.name), None);
         let Some(body) = &r.drop else { return name };
         let saved = std::mem::take(&mut self.fx);
+        self.debug_function(&name, body.span);
         let rv = self.tmpv();
         self.emit(&format!("%rt32 = trunc i64 %rt to i32\n  store i32 %rt32, ptr {rv}"));
         let q = self.pay(&rv);
@@ -2027,6 +2125,14 @@ impl<'a> Gen<'a> {
 
     // ===== expressions =====
     fn expr(&mut self, e: &'a Expr) -> Val {
+        let outer = self.fx.at;
+        self.fx.at = Some(e.span).filter(|s| s.line > 0).or(outer);
+        let v = self.expr_here(e);
+        self.fx.at = outer;
+        v
+    }
+
+    fn expr_here(&mut self, e: &'a Expr) -> Val {
         let v = self.expr_kind(e);
         if let Some(Ty::Named(alias, targs)) = self.info.ann.narrow.get(&e.id) {
             let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
@@ -2952,10 +3058,11 @@ impl<'a> Gen<'a> {
             Some(Ty::Fn(ps, _)) => ps.iter().map(|t| self.rep_ty(t)).collect(),
             _ => Vec::new(),
         };
-        let name = format!("lam{}", self.next());
+        let name = mizan_codegen_c::names::unique(&mut self.symbols, format!("{}__closure", self.fx.symbol));
         let tyenv = self.fx.tyenv.clone();
         let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
         let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        self.debug_function(&name, body.span);
         let rs = Slot { ptr: self.tmpv(), rep: Rep::P };
         self.fx.ret_slot = Some(rs.clone());
         self.rs_push(RK::Boundary);
@@ -3043,6 +3150,7 @@ impl<'a> Gen<'a> {
         self.rs_push(RK::Block);
         let mut last = self.unit();
         for (i, s) in stmts.iter().enumerate() {
+            self.fx.at = Some(s.span).filter(|s| s.line > 0).or(self.fx.at);
             match &s.kind {
                 StmtKind::Expr(x) => {
                     let v = self.statement(x);
@@ -3113,6 +3221,7 @@ impl<'a> Gen<'a> {
                         let from = self.bref(src);
                         self.copy(&from, &l.ptr);
                         self.fx.borrowed.push(l.ptr.clone());
+                        self.declare(n, &l.ptr, Rep::P, 0, false);
                         self.fx.env.push((n.clone(), l));
                         return;
                     }
@@ -4590,7 +4699,7 @@ impl<'a> Gen<'a> {
         let Some(a) = self.actors.get(n).copied() else { return self.unsup("M1300", span, "this actor") };
         let k = self.actor_ids.len();
         self.actor_ids.insert(n.to_string(), k);
-        let base = format!("mzl_act{}_{}", self.next(), ident(&a.name));
+        let base = mizan_codegen_c::names::symbol(&mut self.symbols, &a.name, None);
         let saved = std::mem::take(&mut self.fx);
         self.fx.ret_slot = Some(Slot { ptr: self.tmpv(), rep: Rep::P });
         for (i, f) in a.fields.iter().enumerate() {
@@ -4628,7 +4737,9 @@ impl<'a> Gen<'a> {
             format!("{base}_inv")
         };
         let mut hs = Vec::new();
-        for (j, hd) in a.handlers.iter().enumerate() {
+        for hd in &a.handlers {
+            let name = mizan_codegen_c::names::unique(&mut self.symbols, format!("{base}__{}", hd.name));
+            self.debug_function(&name, hd.body.as_ref().map_or(hd.span, |b| b.span));
             let rs = Slot { ptr: self.tmpv(), rep: Rep::P };
             self.fx.ret_slot = Some(rs.clone());
             for (i, f) in a.fields.iter().enumerate() {
@@ -4648,7 +4759,6 @@ impl<'a> Gen<'a> {
             self.emit("call void @mzl_leave()");
             self.drops();
             self.ret_v_abi(&rs.ptr);
-            let name = format!("{base}_h{j}");
             self.func_text(&format!("define {{i64, i64}} @{name}(ptr %f, ptr %a, ptr %site)"));
             self.fx = Fx::default();
             cdecl += &format!("V {name}(V *f, V *a, const char *site);\n");

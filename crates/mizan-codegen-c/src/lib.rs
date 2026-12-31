@@ -15,7 +15,7 @@ use mizan_check::names::plain;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -187,19 +187,25 @@ pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_ins
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
-    compile_for(mods, info, sm, false)
+    compile_for(mods, info, sm, false, false)
+}
+
+/// [`compile`] with `#line` directives, so that a debugger shows the Mizan source.
+pub fn compile_debug(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
+    compile_for(mods, info, sm, false, true)
 }
 
 /// Compile for `wasm32-wasi`: like [`compile`], but constructs the WebAssembly build cannot run
 /// (anything that catches a panic, threads, FFI, the file system) are rejected with
 /// `M1200`-`M1204` diagnostics. Build the result with [`build_wasm`].
 pub fn compile_wasm(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
-    compile_for(mods, info, sm, true)
+    compile_for(mods, info, sm, true, false)
 }
 
-fn compile_for(mods: &[Module], info: &CheckOutput, sm: &SourceMap, wasm: bool) -> Result<String, Vec<Diagnostic>> {
+fn compile_for(mods: &[Module], info: &CheckOutput, sm: &SourceMap, wasm: bool, debug: bool) -> Result<String, Vec<Diagnostic>> {
     let mut g = Gen::new(mods, info, sm);
     g.wasm = wasm;
+    g.debug = debug;
     let Some(main) = g.fns.get("main").copied() else {
         return Err(vec![Diagnostic::new("M0801", Span::default(), "the program has no `main` function")]);
     };
@@ -565,16 +571,19 @@ pub fn build_executable(c: &str, out: &Path, cc: &str, release: bool) -> Result<
 
 /// Like [`build_executable`], also linking `-l<lib>` for each foreign library.
 pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs: &[String]) -> Result<(), String> {
-    build_optimized(c, out, cc, if release { 2 } else { 1 }, libs)
+    build_optimized(c, out, cc, if release { 2 } else { 1 }, false, libs)
 }
 
 /// Build `c` as one unit at optimization level `opt`: the build of `--release` and `-O1` to
 /// `-O3`. Development builds are [`build_dev`].
-pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, libs: &[String]) -> Result<(), String> {
+pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs: &[String]) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
     cmd.arg("-std=c11").arg("-ffp-contract=off").arg(format!("-O{opt}")).arg("-o").arg(out).arg(&c_path);
+    if debug {
+        cmd.arg("-g");
+    }
     let dir = native::BuildDir::new()?;
     if uses_tls(c) {
         cmd.args(tls_link_args(dir.path())?);
@@ -762,6 +771,11 @@ struct Fx {
     scalars: HashMap<String, Ty>,
     /// The scrutinee of the `match` being compiled and the variable holding its variant name.
     match_id: Option<(String, String)>,
+    /// The C variables of the function, and its own name, which its closures are named after.
+    used: HashSet<String>,
+    symbol: String,
+    /// Where the code being written comes from, for `#line`.
+    at: Option<Span>,
 }
 
 struct Gen<'a> {
@@ -786,6 +800,13 @@ struct Gen<'a> {
     consts: std::collections::HashSet<String>,
     sites: HashMap<Span, String>,
     sites_c: String,
+    /// Write `#line` directives.
+    debug: bool,
+    /// The names of the functions so far, and the C symbols of `foreign` blocks.
+    symbols: HashSet<String>,
+    foreign_names: HashSet<String>,
+    /// The path `#line` gives each source file.
+    paths: HashMap<u16, String>,
     kstrs: HashMap<String, usize>,
     kstrs_v: Vec<String>,
     actors: HashMap<&'a str, &'a ActorDecl>,
@@ -821,6 +842,7 @@ struct Gen<'a> {
 mod cache;
 mod dynobj;
 mod native;
+pub mod names;
 mod split;
 pub use native::{build_dev, dev_compiler, BuildDir};
 mod wasm_ss;
@@ -1009,6 +1031,13 @@ impl<'a> Gen<'a> {
             consts: Default::default(),
             sites: HashMap::new(),
             sites_c: String::new(),
+            debug: false,
+            symbols: HashSet::new(),
+            foreign_names: mods.iter().flat_map(|m| &m.items).filter_map(|it| match &it.kind {
+                ItemKind::Fn(f) if f.foreign.is_none() && f.cabi.is_some() => Some(f.c_symbol().to_string()),
+                _ => None,
+            }).collect(),
+            paths: HashMap::new(),
             kstrs: HashMap::new(),
             kstrs_v: Vec::new(),
             actors: HashMap::new(),
@@ -1088,7 +1117,7 @@ impl<'a> Gen<'a> {
             let inv = if r.invariants.is_empty() { None } else { Some(g.invariant_fn(r)) };
             let fields: Vec<String> = r.fields.iter().map(|f| f.name.clone()).collect();
             let drop = if r.resource && r.drop.is_some() {
-                let c = format!("mzdrop_{}_{}", g.next(), ident(&r.name));
+                let c = names::symbol(&mut g.symbols, &format!("{}::drop", r.name), None);
                 let _ = writeln!(g.protos, "static void {c}(V self, const char *site);");
                 g.droppers.push((r, c.clone()));
                 Some(c)
@@ -1239,18 +1268,71 @@ impl<'a> Gen<'a> {
 
     // ===== function contexts =====
     fn emit(&mut self, s: &str) {
-        self.fx.body.push_str(s);
-        self.fx.body.push('\n');
+        match self.fx.at.filter(|_| self.debug && !self.fx.core) {
+            Some(at) => {
+                let line = self.line_directive(at);
+                for l in s.lines() {
+                    self.fx.body.push_str(&line);
+                    self.fx.body.push_str(l);
+                    self.fx.body.push('\n');
+                }
+            }
+            None => {
+                self.fx.body.push_str(s);
+                self.fx.body.push('\n');
+            }
+        }
+    }
+
+    /// The `#line` directive for code that comes from `at`.
+    fn line_directive(&mut self, at: Span) -> String {
+        let sm = self.sm;
+        let path = self.paths.entry(at.file).or_insert_with(|| {
+            let name = &sm.file(at.file).name;
+            // A module of the standard library is not a file.
+            let full = std::path::Path::new(name).is_file().then(|| std::path::absolute(name).ok()).flatten();
+            full.map_or_else(|| name.clone(), |p| p.to_string_lossy().into_owned())
+        });
+        format!("#line {} {}\n", at.line, cstr(path))
+    }
+
+    /// The finished function `text`, which starts at `span`: the lines that no expression claimed
+    /// belong to its first line, and what follows the function belongs to no source.
+    fn located(&mut self, text: String, span: Span) -> String {
+        if !self.debug || self.fx.core || span.line == 0 {
+            return text;
+        }
+        let line = self.line_directive(span);
+        let mut out = String::with_capacity(text.len() * 2);
+        let mut claimed = false;
+        for (i, l) in text.lines().enumerate() {
+            let directive = l.starts_with("#line ");
+            // The first directive goes inside the body: before the signature it would be
+            // taken apart from the function when the unit is split.
+            if i > 0 && !directive && !claimed {
+                out.push_str(&line);
+            }
+            claimed = directive;
+            out.push_str(l);
+            out.push('\n');
+        }
+        out.push_str("#line 1 \"<mizan>\"\n");
+        out
+    }
+
+    /// The C name of a new variable for the Mizan variable `name`.
+    fn var(&mut self, name: &str) -> String {
+        names::variable(&mut self.fx.used, name, &self.foreign_names)
     }
 
     fn tmp(&mut self) -> String {
-        let t = format!("t{}", self.next());
+        let t = format!("mz_t{}", self.next());
         let _ = writeln!(self.fx.decls, "    V {t} = MZ_UNIT;");
         t
     }
 
     fn ptmp(&mut self) -> String {
-        let t = format!("p{}", self.next());
+        let t = format!("mz_p{}", self.next());
         let _ = writeln!(self.fx.decls, "    V *{t} = NULL;");
         t
     }
@@ -1260,7 +1342,7 @@ impl<'a> Gen<'a> {
     }
 
     fn new_local(&mut self, name: &str) -> String {
-        let c = format!("l{}_{}", self.next(), ident(name));
+        let c = self.var(name);
         let _ = writeln!(self.fx.decls, "    V {c} = MZ_UNIT;");
         self.fx.env.push((name.to_string(), c.clone()));
         self.fx.owned.push(c.clone());
@@ -1270,7 +1352,7 @@ impl<'a> Gen<'a> {
 
     /// A variable that holds a scalar of type `t`: nothing to release when its scope ends.
     fn new_scalar(&mut self, name: &str, t: Ty) -> String {
-        let c = format!("l{}_{}", self.next(), ident(name));
+        let c = self.var(name);
         let _ = writeln!(self.fx.decls, "    V {c} = {};", boxed(&t, "0"));
         self.fx.env.push((name.to_string(), c.clone()));
         self.fx.scalars.insert(c.clone(), t);
@@ -1418,7 +1500,7 @@ impl<'a> Gen<'a> {
     fn pin(&mut self, v: CV) -> CV {
         match v.k {
             K::Bor => self.own(v),
-            K::Imm if ["l", "a", "(", "f[", "AGG("].iter().any(|p| v.c.starts_with(p)) => {
+            K::Imm if ["(", "a[", "f[", "AGG("].iter().any(|p| v.c.starts_with(p)) || self.fx.env.iter().any(|(_, c)| *c == v.c) => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = {};", v.c));
                 imm(t)
@@ -1500,7 +1582,7 @@ impl<'a> Gen<'a> {
             let nm: Vec<String> = found.iter().map(|(n, _)| cstr(n)).collect();
             let vs: Vec<String> = found.iter().map(|(_, c)| c.clone()).collect();
             self.emit(&format!(
-                "{{ static const char *const nm[] = {{{}}}; V vs[] = {{{}}}; mz_contract({site}, {m}, {}, nm, vs, {extra}); }}",
+                "{{ static const char *const mz_nm[] = {{{}}}; V mz_vs[] = {{{}}}; mz_contract({site}, {m}, {}, mz_nm, mz_vs, {extra}); }}",
                 nm.join(", "),
                 vs.join(", "),
                 found.len()
@@ -1576,6 +1658,8 @@ impl<'a> Gen<'a> {
     fn compile_dropper(&mut self, r: &'a RecordDecl, cname: &str) {
         let Some(body) = &r.drop else { return };
         let saved = std::mem::take(&mut self.fx);
+        self.fx.symbol = cname.to_string();
+        self.fx.at = Some(body.span).filter(|s| s.line > 0);
         self.fx.env.push(("self".into(), "self".into()));
         for (i, f) in r.fields.iter().enumerate() {
             self.fx.env.push((f.name.clone(), format!("AGG(self)->f[{i}]")));
@@ -1587,7 +1671,9 @@ impl<'a> Gen<'a> {
         self.fx.rs.pop();
         self.emit("mz_done: ;\nmz_depth--;");
         let drops = self.drops();
-        let _ = write!(self.bodies, "static void {cname}(V self, const char *site) {{\n    V ret = MZ_UNIT; (void)ret;\n{}{}{drops}}}\n", self.fx.decls, self.fx.body);
+        let text = format!("static void {cname}(V self, const char *site) {{\n    V ret = MZ_UNIT; (void)ret;\n{}{}{drops}}}\n", self.fx.decls, self.fx.body);
+        let text = self.located(text, body.span);
+        self.bodies.push_str(&text);
         self.fx = saved;
     }
 
@@ -1649,12 +1735,14 @@ impl<'a> Gen<'a> {
         o
     }
 
-    fn sig(d: &FnDecl, c: &str, s: &Sig) -> String {
+    /// The C signature; `names` are those of the parameters in a definition.
+    fn sig(d: &FnDecl, c: &str, s: &Sig, names: Option<&[String]>) -> String {
+        let name = |i: usize, x: &str| names.map_or_else(|| format!("{x}{i}"), |n| if x == "x_" { format!("x_{}", n[i]) } else { n[i].clone() });
         let mut ps: Vec<String> = (d.params.iter().enumerate())
             .map(|(i, p)| match s.params.get(i) {
-                Some(Some(t)) => format!("{} x{i}", c_scalar(t)),
-                _ if p.inout => format!("V *a{i}"),
-                _ => format!("V a{i}"),
+                Some(Some(t)) => format!("{} {}", c_scalar(t), name(i, if names.is_some() { "x_" } else { "x" })),
+                _ if p.inout => format!("V *{}", name(i, "a")),
+                _ => format!("V {}", name(i, "a")),
             })
             .collect();
         ps.push("const char *site".into());
@@ -1715,9 +1803,13 @@ impl<'a> Gen<'a> {
         if let Some(c) = self.insts.get(&key) {
             return c.clone();
         }
-        let c = format!("f{}_{}", self.next(), ident(&d.name));
+        let self_type = tyenv.iter().find(|(k, _)| k == "Self").map(|(_, t)| match t {
+            Ty::Named(n, _) => n.clone(),
+            t => format!("{t:?}").split(['(', ' ']).next().unwrap_or_default().to_string(),
+        });
+        let c = names::symbol(&mut self.symbols, &d.name, self_type.as_deref());
         let sig = self.sig_of(d, &tyenv);
-        let _ = writeln!(self.protos, "{};", Self::sig(d, &c, &sig));
+        let _ = writeln!(self.protos, "{};", Self::sig(d, &c, &sig, None));
         self.sigs.insert(c.clone(), sig);
         self.insts.insert(key, c.clone());
         self.queue.push((d, tyenv, c.clone()));
@@ -1758,22 +1850,26 @@ impl<'a> Gen<'a> {
         self.rs_push(RK::Boundary);
         let mut sinks = Vec::new();
         let sig = self.sigs.get(cname).cloned().unwrap_or_default();
+        self.fx.symbol = cname.to_string();
+        self.fx.at = Some(d.name_span).filter(|s| s.line > 0);
+        let params: Vec<String> = d.params.iter().map(|p| self.var(&p.name)).collect();
         for (i, p) in d.params.iter().enumerate() {
+            let a = &params[i];
             if p.inout {
-                self.fx.env.push((p.name.clone(), format!("(*a{i})")));
+                self.fx.env.push((p.name.clone(), format!("(*{a})")));
             } else if let Some(Some(t)) = sig.params.get(i) {
-                let _ = writeln!(self.fx.decls, "    V a{i} = {};", boxed(t, &format!("x{i}")));
-                self.fx.env.push((p.name.clone(), format!("a{i}")));
-                self.fx.scalars.insert(format!("a{i}"), t.clone());
+                let _ = writeln!(self.fx.decls, "    V {a} = {};", boxed(t, &format!("x_{a}")));
+                self.fx.env.push((p.name.clone(), a.clone()));
+                self.fx.scalars.insert(a.clone(), t.clone());
             } else {
-                self.fx.env.push((p.name.clone(), format!("a{i}")));
+                self.fx.env.push((p.name.clone(), a.clone()));
                 if borrows_param(d, p) {
-                    self.fx.borrowed.push(format!("a{i}"));
+                    self.fx.borrowed.push(a.clone());
                 } else {
-                    self.fx.owned.push(format!("a{i}"));
+                    self.fx.owned.push(a.clone());
                 }
                 if p.sink && self.own_res().owner_params.contains(&p.span) {
-                    sinks.push(format!("a{i}"));
+                    sinks.push(a.clone());
                 }
             }
         }
@@ -1795,7 +1891,7 @@ impl<'a> Gen<'a> {
         let old = self.info.old_plan(d, &|n| self.records.contains_key(n));
         for (i, p) in d.params.iter().enumerate().filter(|(_, p)| old.copies.contains(p.name.as_str())) {
             let l = self.new_local(&format!("old${}", p.name));
-            self.emit(&format!("{l} = mz_dup((*a{i}));"));
+            self.emit(&format!("{l} = mz_dup((*{}));", params[i]));
         }
         for call in old.values {
             if let ExprKind::Call { args, .. } = &call.kind {
@@ -1806,7 +1902,7 @@ impl<'a> Gen<'a> {
             }
         }
         let t = if d.foreign.is_some() {
-            self.foreign_body(d)
+            self.foreign_body(d, &params)
         } else {
             let body = d.body.as_ref().expect("function body");
             let v = self.expr(body);
@@ -1833,13 +1929,15 @@ impl<'a> Gen<'a> {
         }
         let drops = self.drops();
         let ret = sig.ret.as_ref().map_or("ret".into(), |t| payload(t, "ret"));
-        let _ = write!(self.bodies, "{} {{\n    V ret = MZ_UNIT;\n{}{}{drops}    return {ret};\n}}\n", Self::sig(d, cname, &sig), self.fx.decls, self.fx.body);
+        let text = format!("{} {{\n    V ret = MZ_UNIT;\n{}{}{drops}    return {ret};\n}}\n", Self::sig(d, cname, &sig, Some(&params)), self.fx.decls, self.fx.body);
+        let text = self.located(text, d.name_span);
+        self.bodies.push_str(&text);
         self.fx = saved;
     }
 
     /// The body of a `foreign "C"` function: check and convert the arguments, call the C
     /// symbol (declared with its real prototype), and convert the result.
-    fn foreign_body(&mut self, d: &'a FnDecl) -> String {
+    fn foreign_body(&mut self, d: &'a FnDecl, params: &[String]) -> String {
         let t = self.tmp();
         if let (true, Some(sig)) = (self.wasm, d.cabi.as_deref()) {
             let types = sig.params.iter().map(|p| Some(&p.ty)).chain(std::iter::once(sig.ret.as_ref()));
@@ -1848,7 +1946,7 @@ impl<'a> Gen<'a> {
                 return t;
             }
         }
-        match foreign_call(d, &|i| format!("a{i}"), &t, self.wasm) {
+        match foreign_call(d, &|i| params[i].clone(), &t, self.wasm) {
             Ok((proto, code)) => {
                 let _ = writeln!(self.protos, "{proto}");
                 self.emit(&code);
@@ -1911,6 +2009,7 @@ impl<'a> Gen<'a> {
     fn invariant_fn(&mut self, r: &'a RecordDecl) -> String {
         let name = format!("inv{}_{}", self.next(), ident(&r.name));
         let saved = std::mem::take(&mut self.fx);
+        self.fx.used.insert("r".into());
         for (i, f) in r.fields.iter().enumerate() {
             self.fx.env.push((f.name.clone(), format!("AGG(r)->f[{i}]")));
         }
@@ -1950,6 +2049,7 @@ impl<'a> Gen<'a> {
         }
         let decl = self.aliases.get(alias).copied();
         let saved = std::mem::take(&mut self.fx);
+        self.fx.used.extend(["v", "msg", "ok"].map(String::from));
         if let Some(AliasDecl { kind: AliasKind::Refined { lo, hi, pred, .. }, generics, .. }) = decl {
             let mut conds = Vec::new();
             if let Some(l) = lo {
@@ -2072,12 +2172,20 @@ impl<'a> Gen<'a> {
 
     // ===== expressions =====
     fn expr(&mut self, e: &'a Expr) -> CV {
+        let outer = self.fx.at;
+        self.fx.at = Some(e.span).filter(|s| s.line > 0).or(outer);
+        let v = self.expr_here(e);
+        self.fx.at = outer;
+        v
+    }
+
+    fn expr_here(&mut self, e: &'a Expr) -> CV {
         let v = self.expr_kind(e);
         if let Some(Ty::Named(alias, targs)) = self.info.ann.narrow.get(&e.id) {
             let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
             let rf = self.refine(alias, &targs);
             let site = self.site(e.span);
-            self.emit(&format!("{{ V m; if (!{rf}({}, &m)) mz_panic_refine({site}, m); }}", v.c));
+            self.emit(&format!("{{ V mz_m; if (!{rf}({}, &mz_m)) mz_panic_refine({site}, mz_m); }}", v.c));
         }
         if let Some((tr, t)) = self.info.ann.dyn_coerce.get(&e.id) {
             return self.box_dyn(e, v, tr, t);
@@ -2102,19 +2210,19 @@ impl<'a> Gen<'a> {
                 }
                 let vals = self.eval_list(&xs);
                 let t = self.tmp();
-                let mut code = String::from("{ MzSB b; sb_init(&b);");
+                let mut code = String::from("{ MzSB mz_b; sb_init(&mz_b);");
                 let mut vi = vals.iter();
                 for s in segs {
                     match s {
                         StrSeg::Lit(l) => {
-                            let _ = write!(code, " sb_put(&b, {}, {});", cstr(l), l.len());
+                            let _ = write!(code, " sb_put(&mz_b, {}, {});", cstr(l), l.len());
                         }
                         StrSeg::Expr(_) => {
-                            let _ = write!(code, " sb_show(&b, {}, 1);", vi.next().unwrap().c);
+                            let _ = write!(code, " sb_show(&mz_b, {}, 1);", vi.next().unwrap().c);
                         }
                     }
                 }
-                let _ = write!(code, " {t} = sb_done(&b); }}");
+                let _ = write!(code, " {t} = sb_done(&mz_b); }}");
                 self.emit(&code);
                 for v in &vals {
                     self.rel(v);
@@ -2131,7 +2239,7 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("{t} = mz_vec_from({tag}, NULL, 0);"));
                 } else {
                     let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
-                    self.emit(&format!("{{ V xs[] = {{{}}}; {t} = mz_vec_from({tag}, xs, {}); }}", taken.join(", "), vals.len()));
+                    self.emit(&format!("{{ V mz_xs[] = {{{}}}; {t} = mz_vec_from({tag}, mz_xs, {}); }}", taken.join(", "), vals.len()));
                 }
                 CV { c: t, k: K::Own }
             }
@@ -2245,7 +2353,7 @@ impl<'a> Gen<'a> {
                     // `from` borrows its argument or takes it over.
                     Some((c, lent)) => {
                         let after = if lent { "mz_drop(ex); " } else { "" };
-                        format!("{{ V ex = mz_unwrap({0}); {0} = mz_err({1}); {after}}} ", v.c, self.call_expr(&c, &["ex".into()], &site))
+                        format!("{{ V mz_ex = mz_unwrap({0}); {0} = mz_err({1}); {after}}} ", v.c, self.call_expr(&c, &["mz_ex".into()], &site))
                     }
                     None => String::new(),
                 };
@@ -2305,7 +2413,7 @@ impl<'a> Gen<'a> {
             ExprKind::Lambda { params, body, .. } => self.lambda(e, params, body),
             ExprKind::While { cond, invariants, decreases, body } => {
                 self.fx.loops.push(None);
-                let (dp, dh) = (format!("dp{}", self.next()), format!("dh{}", self.next()));
+                let (dp, dh) = (format!("mz_dp{}", self.next()), format!("mz_dh{}", self.next()));
                 if decreases.is_some() {
                     let _ = writeln!(self.fx.decls, "    int64_t {dp} = 0; int {dh} = 0;");
                     // No measure yet, also when this loop starts again inside another one.
@@ -2328,14 +2436,14 @@ impl<'a> Gen<'a> {
                 if let Some(d) = decreases {
                     let m = self.expr(d);
                     let site = self.site(d.span);
-                    self.emit(&format!("{{ int64_t mv = mz_toi({}); char nb[160];", m.c));
-                    self.emit("if (mv < 0) { snprintf(nb, sizeof nb, \"`decreases` must stay >= 0, but it is %lld\", (long long)mv);");
-                    self.contract("loop measure is negative:", d, &site, Some("nb"));
+                    self.emit(&format!("{{ int64_t mz_mv = mz_toi({}); char mz_nb[160];", m.c));
+                    self.emit("if (mz_mv < 0) { snprintf(mz_nb, sizeof mz_nb, \"`decreases` must stay >= 0, but it is %lld\", (long long)mz_mv);");
+                    self.contract("loop measure is negative:", d, &site, Some("mz_nb"));
                     self.emit(&format!(
-                        "}}\nif ({dh} && mv >= {dp}) {{ snprintf(nb, sizeof nb, \"it was %lld on the previous iteration and is %lld now\", (long long){dp}, (long long)mv);"
+                        "}}\nif ({dh} && mz_mv >= {dp}) {{ snprintf(mz_nb, sizeof mz_nb, \"it was %lld on the previous iteration and is %lld now\", (long long){dp}, (long long)mz_mv);"
                     ));
-                    self.contract("loop measure did not decrease:", d, &site, Some("nb"));
-                    self.emit(&format!("}}\n{dp} = mv; {dh} = 1; }}"));
+                    self.contract("loop measure did not decrease:", d, &site, Some("mz_nb"));
+                    self.emit(&format!("}}\n{dp} = mz_mv; {dh} = 1; }}"));
                     self.rel(&m);
                 }
                 self.rs_push(RK::Loop);
@@ -2480,20 +2588,20 @@ impl<'a> Gen<'a> {
         let k = self.next();
         let t = self.tmp();
         let lbl = self.label();
-        self.emit(&format!("{{ MzScope *volatile sc{k} = mz_scope_begin({dl});\nMzCatch cc{k};"));
+        self.emit(&format!("{{ MzScope *volatile mz_sc{k} = mz_scope_begin({dl});\nMzCatch mz_cc{k};"));
         let mark = self.fx.env.len();
         let l = self.new_local(param);
-        self.emit(&format!("mz_drop({l}); {l} = mz_dup(mz_obj(T_SCOPE, sc{k}));"));
-        let wasm_catch = if self.wasm { format!("\nmz_catch_scope(&cc{k}, sc{k}, {site});") } else { String::new() };
-        self.emit(&format!("mz_catch_push(&cc{k});{wasm_catch}\nif (setjmp(cc{k}.jb) == 0) {{"));
+        self.emit(&format!("mz_drop({l}); {l} = mz_dup(mz_obj(T_SCOPE, mz_sc{k}));"));
+        let wasm_catch = if self.wasm { format!("\nmz_catch_scope(&mz_cc{k}, mz_sc{k}, {site});") } else { String::new() };
+        self.emit(&format!("mz_catch_push(&mz_cc{k});{wasm_catch}\nif (setjmp(mz_cc{k}.jb) == 0) {{"));
         let saved = self.fx.ret.replace((t.clone(), lbl.clone()));
         self.rs_push(RK::Boundary);
         let v = self.expr(body);
         let tv = self.take(&v);
         self.fx.rs.pop();
         self.fx.ret = saved;
-        self.emit(&format!("{t} = {tv};\n{lbl}: ;\nmz_catch_pop(&cc{k});\n}} else {{\nmz_scope_end(sc{k}, MZ_UNIT, mz_caught, {site});\n}}"));
-        self.emit(&format!("mz_drop({l}); {l} = MZ_UNIT;\n{t} = mz_scope_end(sc{k}, {t}, NULL, {site});\n}}"));
+        self.emit(&format!("{t} = {tv};\n{lbl}: ;\nmz_catch_pop(&mz_cc{k});\n}} else {{\nmz_scope_end(mz_sc{k}, MZ_UNIT, mz_caught, {site});\n}}"));
+        self.emit(&format!("mz_drop({l}); {l} = MZ_UNIT;\n{t} = mz_scope_end(mz_sc{k}, {t}, NULL, {site});\n}}"));
         self.fx.env.truncate(mark);
         CV { c: t, k: K::Own }
     }
@@ -2512,38 +2620,38 @@ impl<'a> Gen<'a> {
         let k = self.next();
         let n = arms.len();
         let site = self.site(e.span);
-        self.emit(&format!("{{ V chs{k}[{}]; V selv{k} = MZ_UNIT; int64_t aft{k} = -1; int idx{k};", n.max(1)));
+        self.emit(&format!("{{ V mz_chs{k}[{}]; V mz_selv{k} = MZ_UNIT; int64_t mz_aft{k} = -1; int mz_idx{k};", n.max(1)));
         let (mut closed, mut after) = (-1i64, -1i64);
         for (i, a) in arms.iter().enumerate() {
             match &a.kind {
                 SelectKind::Recv { chan, .. } => {
                     let v = self.expr(chan);
-                    self.emit(&format!("chs{k}[{i}] = mz_dup({});", v.c));
+                    self.emit(&format!("mz_chs{k}[{i}] = mz_dup({});", v.c));
                     self.rel(&v);
                 }
                 SelectKind::After(d) => {
                     let v = self.expr(d);
-                    self.emit(&format!("chs{k}[{i}] = MZ_UNIT; aft{k} = mz_ms({});", v.c));
+                    self.emit(&format!("mz_chs{k}[{i}] = MZ_UNIT; mz_aft{k} = mz_ms({});", v.c));
                     self.rel(&v);
                     after = i as i64;
                 }
                 SelectKind::Closed => {
-                    self.emit(&format!("chs{k}[{i}] = MZ_UNIT;"));
+                    self.emit(&format!("mz_chs{k}[{i}] = MZ_UNIT;"));
                     closed = i as i64;
                 }
             }
         }
         self.emit(&format!(
-            "idx{k} = mz_select(chs{k}, {n}, mz_turn({k}), aft{k}, {closed}, {after}, &selv{k}, {site});\nfor (int ci = 0; ci < {n}; ci++) mz_drop(chs{k}[ci]);"
+            "mz_idx{k} = mz_select(mz_chs{k}, {n}, mz_turn({k}), mz_aft{k}, {closed}, {after}, &mz_selv{k}, {site});\nfor (int mz_ci = 0; mz_ci < {n}; mz_ci++) mz_drop(mz_chs{k}[mz_ci]);"
         ));
         let t = self.tmp();
         let end = self.label();
         for (i, a) in arms.iter().enumerate() {
-            self.emit(&format!("if (idx{k} == {i}) {{"));
+            self.emit(&format!("if (mz_idx{k} == {i}) {{"));
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
             self.rs_push(RK::Block);
             if let SelectKind::Recv { pat, .. } = &a.kind {
-                self.bind_pat(pat, &format!("selv{k}"));
+                self.bind_pat(pat, &format!("mz_selv{k}"));
             }
             let v = self.expr(&a.body);
             let tv = self.take(&v);
@@ -2552,7 +2660,7 @@ impl<'a> Gen<'a> {
             self.cleanup(mark, smark);
             self.emit(&format!("goto {end};\n}}"));
         }
-        self.emit(&format!("{end}: ;\nmz_drop(selv{k});\n}}"));
+        self.emit(&format!("{end}: ;\nmz_drop(mz_selv{k});\n}}"));
         CV { c: t, k: K::Own }
     }
 
@@ -2566,8 +2674,9 @@ impl<'a> Gen<'a> {
         let Some(a) = self.actors.get(n).copied() else { return self.unsup("M1003", span, "this actor") };
         let k = self.actor_ids.len();
         self.actor_ids.insert(n.to_string(), k);
-        let base = format!("act{}_{}", self.next(), ident(&a.name));
+        let base = names::symbol(&mut self.symbols, &a.name, None);
         let saved = std::mem::take(&mut self.fx);
+        self.fx.used.insert("f".into());
         for (i, f) in a.fields.iter().enumerate() {
             let v = self.expr(&f.init);
             let t = self.take(&v);
@@ -2581,6 +2690,7 @@ impl<'a> Gen<'a> {
         let inv = if a.invariants.is_empty() {
             "NULL".to_string()
         } else {
+            self.fx.used.insert("f".into());
             for (i, f) in a.fields.iter().enumerate() {
                 self.fx.env.push((f.name.clone(), format!("f[{i}]")));
             }
@@ -2599,7 +2709,7 @@ impl<'a> Gen<'a> {
             format!("{base}_inv")
         };
         let mut hs = Vec::new();
-        for (j, hd) in a.handlers.iter().enumerate() {
+        for hd in &a.handlers {
             for (i, f) in a.fields.iter().enumerate() {
                 self.fx.env.push((f.name.clone(), format!("f[{i}]")));
             }
@@ -2607,19 +2717,23 @@ impl<'a> Gen<'a> {
                 self.fx.env.push((p.name.clone(), format!("a[{i}]")));
                 self.fx.owned.push(format!("a[{i}]"));
             }
-            self.emit("    mz_enter(site);");
             let body = hd.body.as_ref().expect("handler body");
+            let name = names::unique(&mut self.symbols, format!("{base}__{}", hd.name));
+            self.fx.symbol = name.clone();
+            self.fx.used.extend(["a".to_string(), "f".to_string()]);
+            self.fx.at = Some(body.span).filter(|s| s.line > 0);
+            self.emit("    mz_enter(site);");
             let v = self.expr(body);
             let t = self.take(&v);
             self.emit(&format!("ret = {t};\nmz_done: ;\nmz_depth--;"));
             let drops = self.drops();
-            let name = format!("{base}_h{j}");
             let _ = writeln!(self.protos, "static V {name}(V *f, V *a, const char *site);");
-            let _ = write!(
-                self.bodies,
+            let text = format!(
                 "static V {name}(V *f, V *a, const char *site) {{\n    V ret = MZ_UNIT;\n    (void)f; (void)a;\n{}{}{drops}    return ret;\n}}\n",
                 self.fx.decls, self.fx.body
             );
+            let text = self.located(text, body.span);
+            self.bodies.push_str(&text);
             self.fx = Fx::default();
             hs.push(name);
         }
@@ -2669,7 +2783,7 @@ impl<'a> Gen<'a> {
         let t = self.tmp();
         let n = slots.len();
         let av = if n == 0 { "MZ_UNIT".to_string() } else { slots.join(", ") };
-        self.emit(&format!("{{ V av[] = {{{av}}}; {t} = mz_actor_msg({}, {}, av, {n}, {site}, {}); }}", rv.c, cstr(h), ask as i32));
+        self.emit(&format!("{{ V mz_av[] = {{{av}}}; {t} = mz_actor_msg({}, {}, mz_av, {n}, {site}, {}); }}", rv.c, cstr(h), ask as i32));
         self.rel(&rv);
         self.result(e, t)
     }
@@ -2695,8 +2809,8 @@ impl<'a> Gen<'a> {
     fn for_loop(&mut self, iter: &'a Expr, pair: bool, each: &mut dyn FnMut(&mut Self, &Elem, Option<&Ty>)) {
         let site = self.site(iter.span);
         let ty = self.ety(iter);
-        let k = format!("k{}", self.next());
-        let (lo, hi) = (format!("lo{}", self.next()), format!("hi{}", self.next()));
+        let k = format!("mz_k{}", self.next());
+        let (lo, hi) = (format!("mz_lo{}", self.next()), format!("mz_hi{}", self.next()));
         let mut held = None;
         let elem = match (&iter.kind, &ty) {
             (ExprKind::Range { lo: a, hi: b, inclusive }, Some(Ty::Range)) => {
@@ -2728,7 +2842,7 @@ impl<'a> Gen<'a> {
                 let (kp, vp) = (self.ptmp(), self.ptmp());
                 let _ = writeln!(self.fx.decls, "    MzCur {k} = {{0}};");
                 let ti = self.take(&it);
-                self.emit(&format!("{{ V hv = {ti}; mz_drop({h}); {h} = hv; }}\n{k} = mz_cur(MAP({h}));\nwhile (mz_step(&{k}, &{kp}, &{vp})) {{"));
+                self.emit(&format!("{{ V mz_hv = {ti}; mz_drop({h}); {h} = mz_hv; }}\n{k} = mz_cur(MAP({h}));\nwhile (mz_step(&{k}, &{kp}, &{vp})) {{"));
                 held = Some(h);
                 (Elem::Entry(format!("(*{kp})"), format!("(*{vp})")), None)
             }
@@ -2826,10 +2940,12 @@ impl<'a> Gen<'a> {
             Some(Ty::Fn(ps, _)) => ps.into_iter().map(|t| Some(self.resolve(t)).filter(unboxed)).collect(),
             _ => Vec::new(),
         };
-        let name = format!("lam{}", self.next());
+        let name = names::unique(&mut self.symbols, format!("{}__closure", self.fx.symbol));
         let tyenv = self.fx.tyenv.clone();
         let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
-        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        let used = ["a".to_string()].into_iter().collect();
+        let at = Some(body.span).filter(|s| s.line > 0);
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, used, at, symbol: name.clone(), ..Fx::default() });
         self.rs_push(RK::Boundary);
         self.emit("    mz_enter(site);");
         for (i, (n, _)) in captured.iter().enumerate() {
@@ -2847,9 +2963,9 @@ impl<'a> Gen<'a> {
         for (i, p) in params.iter().enumerate() {
             if p.inout {
                 // `a[i]` holds the address of the caller's place (`call_lending`).
-                let _ = writeln!(self.fx.decls, "    V *io{i} = NULL;");
-                self.emit(&format!("io{i} = (V *)(intptr_t)a[{i}].u.i;"));
-                self.fx.env.push((p.name.clone(), format!("(*io{i})")));
+                let _ = writeln!(self.fx.decls, "    V *mz_io{i} = NULL;");
+                self.emit(&format!("mz_io{i} = (V *)(intptr_t)a[{i}].u.i;"));
+                self.fx.env.push((p.name.clone(), format!("(*mz_io{i})")));
                 continue;
             }
             if let Some(Some(t)) = par_ty.get(i) {
@@ -2867,18 +2983,19 @@ impl<'a> Gen<'a> {
         self.emit("mz_done: ;\nmz_depth--;");
         let drops = self.drops();
         let _ = writeln!(self.protos, "static V {name}(MzFn *self, V *a, const char *site);");
-        let _ = write!(
-            self.bodies,
+        let text = format!(
             "static V {name}(MzFn *self, V *a, const char *site) {{\n    V ret = MZ_UNIT;\n    (void)self; (void)a;\n{}{}{drops}    return ret;\n}}\n",
             self.fx.decls, self.fx.body
         );
+        let text = self.located(text, body.span);
+        self.bodies.push_str(&text);
         self.fx = saved;
         let t = self.tmp();
         if captured.is_empty() {
             self.emit(&format!("{t} = mz_closure({name}, 0, NULL);"));
         } else {
             let env: Vec<String> = captured.iter().map(|(_, c)| format!("mz_dup({c})")).collect();
-            self.emit(&format!("{{ V env[] = {{{}}}; {t} = mz_closure({name}, {}, env); }}", env.join(", "), captured.len()));
+            self.emit(&format!("{{ V mz_env[] = {{{}}}; {t} = mz_closure({name}, {}, mz_env); }}", env.join(", "), captured.len()));
         }
         for (n, c) in &captured {
             if caps.contains(n) {
@@ -2907,6 +3024,7 @@ impl<'a> Gen<'a> {
         self.rs_push(RK::Block);
         let mut last = imm("MZ_UNIT");
         for (i, s) in stmts.iter().enumerate() {
+            self.fx.at = Some(s.span).filter(|s| s.line > 0).or(self.fx.at);
             match &s.kind {
                 StmtKind::Expr(x) => {
                     let v = self.statement(x);
@@ -2975,7 +3093,7 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 if self.fx.lend && !self.own_res().owners.contains(&p.id) {
-                    let l = format!("l{}_{}", self.next(), ident(n));
+                    let l = self.var(n);
                     let _ = writeln!(self.fx.decls, "    V {l} = MZ_UNIT;");
                     self.emit(&format!("{l} = {src};"));
                     self.fx.env.push((n.clone(), l.clone()));
@@ -3141,7 +3259,7 @@ impl<'a> Gen<'a> {
         // With many variant arms the variant is read once, so the arms become a jump table.
         let outer_id = self.fx.match_id.take();
         if arms.iter().flat_map(|a| a.pat.alternatives()).filter(|p| matches!(p.kind, PatKind::Variant { .. })).count() >= 3 && !arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| self.has_mut(g))) {
-            let id = format!("vid{}", self.next());
+            let id = format!("mz_vid{}", self.next());
             let _ = writeln!(self.fx.decls, "    int {id} = 0;");
             self.emit(&format!("{id} = mz_vid({});", s.c));
             self.fx.match_id = Some((s.c.clone(), id));
@@ -3286,7 +3404,7 @@ impl<'a> Gen<'a> {
                     continue;
                 }
                 let rf = self.refine(&alias, &targs);
-                self.emit(&format!("{{ V m; if (!{rf}(*{}, &m)) mz_panic_refine({site}, m); }}", ps[k]));
+                self.emit(&format!("{{ V mz_m; if (!{rf}(*{}, &mz_m)) mz_panic_refine({site}, mz_m); }}", ps[k]));
             }
         }
         if owned.is_some() {
@@ -3380,7 +3498,7 @@ impl<'a> Gen<'a> {
                     Update::Field(f, _, _) => {
                         let fid = self.fid(f);
                         match self.field_pos(ty.as_ref(), f) {
-                            Some(i) => self.emit(&format!("{{ V *s = &mz_agg_own(&{})->f[{i}]; mz_drop(*s); *s = {v}; }}", pl.root)),
+                            Some(i) => self.emit(&format!("{{ V *mz_s = &mz_agg_own(&{})->f[{i}]; mz_drop(*mz_s); *mz_s = {v}; }}", pl.root)),
                             None => self.emit(&format!("mz_with_field(&{}, {fid}, {v});", pl.root)),
                         }
                     }
@@ -3453,7 +3571,7 @@ impl<'a> Gen<'a> {
             if drop_old {
                 // The new value is in place before the old one drops: a `drop` block that panics
                 // leaves each of them to be dropped once (docs/resources.md).
-                self.emit(&format!("{{ V o = {0}; {0} = {nv}; mz_rdrop(o, site); mz_drop(o); }}", pl.root));
+                self.emit(&format!("{{ V mz_o = {0}; {0} = {nv}; mz_rdrop(mz_o, site); mz_drop(mz_o); }}", pl.root));
             } else if self.fx.scalars.contains_key(&pl.root) {
                 self.emit(&format!("{} = {nv};", pl.root));
             } else {
@@ -3472,10 +3590,10 @@ impl<'a> Gen<'a> {
                 let s = self.seg_ref(seg, t, &last, &tsite);
                 if drop_old {
                     // A resource element: stored first, then the old one drops, as above.
-                    format!("{{ V *s = {s}; V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}")
+                    format!("{{ V *mz_s = {s}; V mz_o = *mz_s; *mz_s = {nv}; mz_rdrop(mz_o, site); mz_drop(mz_o); }}")
                 } else {
-                    let old = if holds_scalar { "" } else { "mz_drop(*s); " };
-                    format!("{{ V *s = {s}; {old}*s = {nv}; }}")
+                    let old = if holds_scalar { "" } else { "mz_drop(*mz_s); " };
+                    format!("{{ V *mz_s = {s}; {old}*mz_s = {nv}; }}")
                 }
             }
         };
@@ -3529,10 +3647,10 @@ impl<'a> Gen<'a> {
     fn kept_const(&mut self, d: &'a FnDecl, c: &str) -> String {
         let k = format!("k_{c}");
         if self.consts.insert(k.clone()) {
-            let _ = writeln!(self.globals, "static V v{k}; static int s{k};");
-            let sig = Self::sig(d, &k, &Sig::default());
+            let _ = writeln!(self.globals, "static V mz_v{k}; static int mz_s{k};");
+            let sig = Self::sig(d, &k, &Sig::default(), None);
             let _ = writeln!(self.protos, "{sig};");
-            let _ = write!(self.bodies, "{sig} {{\n    if (mz_const_ready(&s{k})) return mz_dup(v{k});\n    return mz_const_keep(&v{k}, &s{k}, {});\n}}\n", self.call_expr(c, &[], "site"));
+            let _ = write!(self.bodies, "{sig} {{\n    if (mz_const_ready(&mz_s{k})) return mz_dup(mz_v{k});\n    return mz_const_keep(&mz_v{k}, &mz_s{k}, {});\n}}\n", self.call_expr(c, &[], "site"));
         }
         k
     }
@@ -3583,7 +3701,7 @@ impl<'a> Gen<'a> {
             }
         }
         let t = self.tmp();
-        self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", argv.join(", "), f.c));
+        self.emit(&format!("{{ V mz_av[] = {{{}}}; {t} = mz_call({}, mz_av, {site}); }}", argv.join(", "), f.c));
         for (pl, ps) in places {
             self.recheck(&pl, &ps, Some((e, &t)), &site);
             self.rel_keys(&pl);
@@ -3608,7 +3726,7 @@ impl<'a> Gen<'a> {
             self.emit(&format!("{t} = mz_call({}, NULL, {site});", f.c));
         } else {
             let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
-            self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", taken.join(", "), f.c));
+            self.emit(&format!("{{ V mz_av[] = {{{}}}; {t} = mz_call({}, mz_av, {site}); }}", taken.join(", "), f.c));
         }
         self.rel(&f);
         self.result(e, t)
@@ -3892,7 +4010,7 @@ impl<'a> Gen<'a> {
                 let xo = self.tmp();
                 let tx = self.take(&x);
                 let t = self.tmp();
-                self.emit(&format!("{xo} = {tx};\n{{ V m; if ({rf}({xo}, &m)) {t} = mz_ok({xo}); else {{ {t} = mz_err(m); mz_drop({xo}); }} {xo} = MZ_UNIT; }}"));
+                self.emit(&format!("{xo} = {tx};\n{{ V mz_m; if ({rf}({xo}, &mz_m)) {t} = mz_ok({xo}); else {{ {t} = mz_err(mz_m); mz_drop({xo}); }} {xo} = MZ_UNIT; }}"));
                 CV { c: t, k: K::Own }
             }
             Res::Parse { alias } => {
@@ -3901,11 +4019,11 @@ impl<'a> Gen<'a> {
                 let ok = match alias {
                     Some(al) => {
                         let rf = self.refine(al, &[]);
-                        format!("{{ V m; if ({rf}(mz_int(n), &m)) {t} = mz_ok(mz_int(n)); else {t} = mz_err(m); }}")
+                        format!("{{ V mz_m; if ({rf}(mz_int(mz_p), &mz_m)) {t} = mz_ok(mz_int(mz_p)); else {t} = mz_err(mz_m); }}")
                     }
-                    None => format!("{t} = mz_ok(mz_int(n));"),
+                    None => format!("{t} = mz_ok(mz_int(mz_p));"),
                 };
-                self.emit(&format!("{{ int64_t n; if (!mz_parse_i64({0}, &n)) {t} = mz_parse_err({0}); else {ok} }}", s.c));
+                self.emit(&format!("{{ int64_t mz_p; if (!mz_parse_i64({0}, &mz_p)) {t} = mz_parse_err({0}); else {ok} }}", s.c));
                 self.rel(&s);
                 CV { c: t, k: K::Own }
             }
@@ -3963,7 +4081,7 @@ impl<'a> Gen<'a> {
         if vals.is_empty() {
             self.emit(&format!("{t} = mz_agg(T_REC, &{desc}, NULL);"));
         } else {
-            self.emit(&format!("{{ V fs[] = {{{}}}; {t} = mz_agg(T_REC, &{desc}, fs); }}", vals.join(", ")));
+            self.emit(&format!("{{ V mz_fs[] = {{{}}}; {t} = mz_agg(T_REC, &{desc}, mz_fs); }}", vals.join(", ")));
         }
         if !decl.invariants.is_empty() {
             self.emit(&format!("mz_recheck({t}, {site});"));
@@ -4009,7 +4127,7 @@ impl<'a> Gen<'a> {
             return imm(format!("mz_obj(T_VAR, {desc}_v)"));
         }
         let t = self.tmp();
-        self.emit(&format!("{{ V fs[] = {{{}}}; {t} = mz_agg(T_VAR, {desc}, fs); }}", vals.join(", ")));
+        self.emit(&format!("{{ V mz_fs[] = {{{}}}; {t} = mz_agg(T_VAR, {desc}, mz_fs); }}", vals.join(", ")));
         CV { c: t, k: K::Own }
     }
 

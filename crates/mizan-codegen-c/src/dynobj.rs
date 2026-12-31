@@ -47,7 +47,7 @@ impl<'a> Gen<'a> {
             return w;
         }
         let args: Vec<String> = (0..m.params.len()).map(|i| format!("a{i}")).collect();
-        let sig = Self::sig(m, &w, &Sig::default());
+        let sig = Self::sig(m, &w, &Sig::default(), None);
         let _ = writeln!(self.protos, "{sig};");
         let drops: String = lent.iter().map(|i| format!("mz_drop(a{i}); ")).collect();
         let _ = writeln!(self.bodies, "{sig} {{ V r = {}; {drops}return r; }}", self.call_expr(c, &args, "site"));
@@ -75,7 +75,7 @@ impl<'a> Gen<'a> {
             return Some((m, c.clone()));
         }
         let c = format!("dt{}_{}_{}", self.next(), ident(tr), ident(name));
-        let sig = Self::sig(m, &c, &Sig::default());
+        let sig = Self::sig(m, &c, &Sig::default(), None);
         let mut ps: Vec<&str> = m.params.iter().map(|p| if p.inout { "V *" } else { "V" }).collect();
         ps.push("const char *");
         // An `inout self` receiver is the value inside the caller's box, changed in place.
