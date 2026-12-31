@@ -7,8 +7,20 @@ use std::process::{Command, Stdio};
 #[path = "support/tmp.rs"]
 mod tmp;
 
+/// `mizan build` needs a C compiler, as in tests/native.rs.
+fn no_cc() -> bool {
+    let none = Command::new("cc").arg("--version").output().is_err();
+    if none {
+        eprintln!("note: skipping a Windows native test: no C compiler `cc`");
+    }
+    none
+}
+
 #[test]
 fn starts_programs() {
+    if no_cc() {
+        return;
+    }
     let mizan = env!("CARGO_BIN_EXE_mizan").replace('\\', "/");
     let dir = tmp::dir("command-windows");
     std::fs::write(dir.join("x.bat"), "@echo off\r\n").unwrap();
@@ -49,6 +61,9 @@ fn main(sys: System) -> Unit {{
 
 #[test]
 fn reads_standard_input() {
+    if no_cc() {
+        return;
+    }
     let dir = tmp::dir("stdin-windows");
     let src = r#"module s
 

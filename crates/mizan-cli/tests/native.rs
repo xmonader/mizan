@@ -178,6 +178,15 @@ fn windows_native_builds() {
         "tests/stdlib/511_own_temp_dir.mz",
         "tests/stdlib/502_signals_fake.mz",
         "tests/stdlib/551_process_fake.mz",
+        "tests/stdlib/40_fs_fake.mz",
+        "tests/stdlib/41_fs_under_fake.mz",
+        "tests/stdlib/113_os_tasks.mz",
+        "tests/stdlib/338_fs_fake_utf8.mz",
+        "tests/stdlib/563_file_lines.mz",
+        "tests/stdlib/368_glob_walk_fake.mz",
+        "tests/stdlib/107_os_under_dotdot_panic.mz",
+        "tests/stdlib/393_timezone_load.mz",
+        "tests/stdlib/561_watch.mz",
     ];
     // All of them run before the test fails: a run on Windows is far away for most who work on this.
     let mut failed = Vec::new();
