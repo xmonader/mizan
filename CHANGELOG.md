@@ -32,7 +32,9 @@ the README.
   `mizan completion bash|zsh|fish`. For `run` and `profile`, `--` ends mizan's options and is not
   passed to the program.
 - `mizan build` makes a fast development build unless `--release` or `-O1` to `-O3` is given: the runtime
-  is compiled once and cached, the program without optimization on several cores. `-O0` now has an
+  is compiled once and cached, the program on several cores, a small one with `-O1` unless `-g` is given.
+  On a terminal it says that `--release` makes a fast program. A change to one function of a large program
+  that keeps its number of lines recompiles only a part of it. `-O0` now has an
   effect with the C backend ([docs/native.md](docs/native.md)).
 - `mizan debug` builds a program and starts gdb or lldb on it with Mizan values, names and frames only
   (the lldb printer is untested).

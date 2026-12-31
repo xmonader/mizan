@@ -781,6 +781,8 @@ struct Fx {
     /// The C variables of the function, and its own name, which its closures are named after.
     used: HashSet<String>,
     symbol: String,
+    /// The last number `next` gave.
+    n: usize,
     /// The function as a backtrace names it.
     display: String,
     /// Where the code being written comes from, for `#line`.
@@ -807,8 +809,6 @@ struct Gen<'a> {
     vids: HashMap<String, usize>,
     /// Constants with a function that keeps their value (`kept_const`).
     consts: std::collections::HashSet<String>,
-    sites: HashMap<Span, String>,
-    sites_c: String,
     /// Write `#line` directives.
     debug: bool,
     /// The names of the functions so far, and the C symbols of `foreign` blocks.
@@ -831,7 +831,6 @@ struct Gen<'a> {
     queue: Vec<Job<'a>>,
     fvs: HashMap<String, String>,
     refines: HashMap<String, String>,
-    n: usize,
     fx: Fx,
     diags: Vec<Diagnostic>,
     /// Compiling for `wasm32-wasi`: reject what that target cannot run (M1200-M1204).
@@ -1038,8 +1037,6 @@ impl<'a> Gen<'a> {
             singles: Vec::new(),
             vids: HashMap::new(),
             consts: Default::default(),
-            sites: HashMap::new(),
-            sites_c: String::new(),
             debug: false,
             symbols: HashSet::new(),
             foreign_names: mods.iter().flat_map(|m| &m.items).filter_map(|it| match &it.kind {
@@ -1062,7 +1059,6 @@ impl<'a> Gen<'a> {
             queue: Vec::new(),
             fvs: HashMap::new(),
             refines: HashMap::new(),
-            n: 0,
             fx: Fx::default(),
             diags: Vec::new(),
             wasm: false,
@@ -1172,9 +1168,10 @@ impl<'a> Gen<'a> {
         g
     }
 
+    /// A number for a name that is local to the C function being written.
     fn next(&mut self) -> usize {
-        self.n += 1;
-        self.n
+        self.fx.n += 1;
+        self.fx.n
     }
 
     fn fid(&mut self, name: &str) -> usize {
@@ -1237,14 +1234,9 @@ impl<'a> Gen<'a> {
         if self.fx.core {
             return "site".into();
         }
-        if let Some(s) = self.sites.get(&span) {
-            return s.clone();
-        }
-        let name = format!("S{}", self.next());
-        let text = mizan_syntax::diag::render_location(self.sm, span);
-        let _ = writeln!(self.sites_c, "static const char {name}[] = {};", cstr(&text));
-        self.sites.insert(span, name.clone());
-        name
+        // The text itself, not a numbered constant: the code of a function then does not change
+        // with what the functions before it hold, and its compiled object stays cached.
+        cstr(&mizan_syntax::diag::render_location(self.sm, span))
     }
 
     fn kstr(&mut self, s: &str) -> String {
@@ -1745,7 +1737,6 @@ impl<'a> Gen<'a> {
         o.push_str(&self.protos);
         o.push_str(&self.descs_c);
         o.push_str(&dtab(&self.singles));
-        o.push_str(&self.sites_c);
         let _ = writeln!(o, "static V mz_k[{}];", self.kstrs_v.len().max(1));
         o.push_str(&self.globals);
         o.push_str(&self.bodies);
@@ -2022,7 +2013,7 @@ impl<'a> Gen<'a> {
     }
 
     fn invariant_fn(&mut self, r: &'a RecordDecl) -> String {
-        let name = format!("inv{}_{}", self.next(), ident(&r.name));
+        let name = names::unique(&mut self.symbols, format!("{}__invariant", ident(&r.name)));
         let saved = std::mem::take(&mut self.fx);
         self.fx.used.insert("r".into());
         for (i, f) in r.fields.iter().enumerate() {
@@ -2052,7 +2043,7 @@ impl<'a> Gen<'a> {
         if let Some(c) = self.refines.get(&key) {
             return c.clone();
         }
-        let name = format!("rf{}_{}", self.next(), ident(alias));
+        let name = names::unique(&mut self.symbols, format!("{}__refine", ident(alias)));
         self.refines.insert(key, name.clone());
         let _ = writeln!(self.protos, "static int {name}(V v, V *msg);");
         let mut pre = String::new();
@@ -2151,8 +2142,8 @@ impl<'a> Gen<'a> {
         if let Some(f) = self.fvs.get(&key) {
             return CV { c: f.clone(), k: K::Bor };
         }
-        let n = self.next();
-        let (st, fv) = (format!("st{n}"), format!("fv_st{n}"));
+        let st = names::unique(&mut self.symbols, format!("mz_st_{}", ident(&key)));
+        let fv = format!("fv_{st}");
         let _ = write!(self.bodies, "static V {st}(MzFn *self, V *a, const char *site) {{\n    (void)self; (void)site;\n{body}}}\n");
         let _ = writeln!(self.protos, "static V {st}(MzFn *, V *, const char *);");
         let _ = writeln!(self.globals, "static V {fv};");

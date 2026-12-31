@@ -123,20 +123,30 @@ fn runtime(preamble: &str) -> Runtime {
     Runtime { units, header }
 }
 
-/// Cut `items` into a header, which starts with `start`, and at most `max + 1` units: one with
-/// the variables, then the functions, at least `least` bytes of them in a unit.
-fn cut(start: String, items: &[split::Item], max: usize, least: usize) -> (String, Vec<String>) {
-    let mut header = start;
-    let (mut vars, mut fns) = (String::new(), Vec::new());
-    for it in items {
+/// The code of a program (what follows the runtime) as a header and units: one with the
+/// variables, then the functions. The unit of a function follows from its name alone, so that a
+/// change to one function leaves the other units, and their cached objects, as they were.
+fn program(tail: &str) -> (String, Vec<String>) {
+    let items = split::items(tail);
+    let size: usize = items.iter().filter(|it| it.kind == Kind::Function).map(|it| it.text.len()).sum();
+    // A power of two: a program that grows a little keeps its number of units.
+    let count = (size / MIN_UNIT_BYTES + 1).next_power_of_two().min(MAX_UNITS);
+    let mut header = String::new();
+    let mut units = vec![String::new(); count + 1];
+    for it in &items {
         match it.kind {
             Kind::Function => {
                 header.push_str(&split::declaration(it));
-                fns.push(split::external(it.text));
+                let name = split::defined_name(it).unwrap_or_default();
+                // FNV-1a, the same in every build.
+                let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+                let unit = &mut units[1 + (hash % count as u64) as usize];
+                unit.push_str(&split::external(it.text));
+                unit.push('\n');
             }
             Kind::Variable => {
                 header.push_str(&split::declaration(it));
-                vars.push_str(&split::external(it.text));
+                units[0].push_str(&split::external(it.text));
             }
             Kind::Directive | Kind::Shared => {
                 header.push_str(&split::external(it.text));
@@ -144,25 +154,8 @@ fn cut(start: String, items: &[split::Item], max: usize, least: usize) -> (Strin
             }
         }
     }
-    let size = (fns.iter().map(String::len).sum::<usize>() / max + 1).max(least);
-    let mut units = vec![vars];
-    let mut used = size;
-    for f in fns {
-        if used >= size && units.len() <= max {
-            units.push(String::new());
-            used = 0;
-        }
-        used += f.len();
-        let unit = units.last_mut().expect("there is a unit");
-        unit.push_str(&f);
-        unit.push('\n');
-    }
+    units.retain(|u| !u.is_empty());
     (header, units)
-}
-
-/// The code of a program (what follows the runtime) as a header and units.
-fn program(tail: &str) -> (String, Vec<String>) {
-    cut(String::new(), &split::items(tail), MAX_UNITS, MIN_UNIT_BYTES)
 }
 
 /// Where the program `name` is, as a shell would find it.

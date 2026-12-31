@@ -31,8 +31,12 @@ backends:
 - The runtime is compiled apart and cached: the functions that programs spend their time in (memory,
   lists, maps, ordering, records, calls) with `-O1`, the rest without optimization, so that the first
   build does not wait for them.
-- Every object is cached, so a build of an unchanged program only links. A change to one function
-  recompiles the program; the runtime stays cached.
+- Every object is cached, so a build of an unchanged program only links, and the runtime stays cached.
+  A function goes into the unit its name says, and the names in its code depend on it alone, so after a
+  change to a function of a large program only its unit is compiled again. Changes that reach further:
+  adding or removing lines (a development build records the line numbers, so the functions below in the
+  same file change too), and a new declaration, text literal, record or field name (part of what every
+  unit sees).
 - The benchmarks in `bench/` run within about 1.5 times their `--release` time (`fib`, 30 times faster
   than the same program without optimization). An optimized program shows fewer variables in a
   debugger: `mizan debug`, or `mizan build -g`, shows all of them.
