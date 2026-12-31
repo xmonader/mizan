@@ -1,0 +1,28 @@
+// Long needles take a different search in compiled programs, and `r.text = r.text + x` appends
+// in place there: both must say what the interpreter says.
+record Doc {
+  text: String
+  inner: Note
+}
+
+record Note {
+  body: String
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let a = "a".repeat(200)
+  let hay = a + "b" + a + "abaabaab".repeat(30) + a
+  let needles = [a + "b", "b" + a, a + "a", a + "c", "abaabaab".repeat(5), "abaabaab".repeat(5) + "a".repeat(10), "ab".repeat(20), "b" + "a".repeat(40) + "b"]
+  for n in needles {
+    out.print_line("${hay.contains(n)} ${hay.index_of(n)} ${hay.split(n).len()} ${hay.replace(n, "-").len()}")
+  }
+  var d = Doc(text: "x", inner: Note(body: ""))
+  let before = d
+  for i in 0..<5 {
+    d.text = d.text + "y"
+    d.inner.body = d.inner.body + "${i}" + ","
+  }
+  d.text = d.text + d.text
+  out.print_line("${d} ${before}")
+}

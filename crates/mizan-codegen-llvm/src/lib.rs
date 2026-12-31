@@ -3701,7 +3701,6 @@ impl<'a> Gen<'a> {
     /// The strings that `target = value` appends to the string variable `target`, when `value` is
     /// `target + a + b ...` and evaluating them cannot change it.
     fn appended(&self, target: &'a Expr, value: &'a Expr) -> Option<Vec<&'a Expr>> {
-        let ExprKind::Ident(name) = &target.kind else { return None };
         let (mut e, mut out) = (value, Vec::new());
         while let ExprKind::Binary(BinOp::Add, l, r) = &e.kind {
             if !self.is_str(l) || !self.is_str(r) || self.info.ann.narrow.contains_key(&e.id) || self.has_mut(r) {
@@ -3710,8 +3709,18 @@ impl<'a> Gen<'a> {
             out.push(&**r);
             e = l;
         }
-        let same = matches!(&e.kind, ExprKind::Ident(n) if n == name) && !self.info.ann.narrow.contains_key(&e.id);
+        let same = self.same_place(target, e);
         (same && !out.is_empty() && self.is_str(e)).then(|| out.into_iter().rev().collect())
+    }
+
+    /// Do both name the same variable, or the same field of it (`a.b.c`)?
+    fn same_place(&self, a: &Expr, b: &Expr) -> bool {
+        !self.info.ann.narrow.contains_key(&b.id)
+            && match (&a.kind, &b.kind) {
+                (ExprKind::Ident(a), ExprKind::Ident(b)) => a == b,
+                (ExprKind::Field { recv: r, name: n, .. }, ExprKind::Field { recv: s, name: m, .. }) => n == m && self.same_place(r, s),
+                _ => false,
+            }
     }
 
     /// The updates of `target = target with { ... }`, when they can be made in place: nothing can
@@ -3744,10 +3753,16 @@ impl<'a> Gen<'a> {
         if let (None, Some(xs)) = (op, self.appended(target, value)) {
             // Owned, so that a borrow of the target itself is not changed with it.
             let vals: Vec<Val> = self.eval_list(&xs).into_iter().map(|v| self.own(v)).collect();
+            let ps = (!pl.segs.is_empty()).then(|| self.chain(&pl, pl.segs.len(), &tsite));
+            let at = ps.as_ref().map_or_else(|| pl.root.ptr.clone(), |ps| ps[ps.len() - 1].clone());
             for v in &vals {
                 let b = self.bref(v);
-                self.emit(&format!("call void @mzl_append(ptr {}, ptr {b})", pl.root.ptr));
+                self.emit(&format!("call void @mzl_append(ptr {at}, ptr {b})"));
                 self.rel(v);
+            }
+            if let Some(ps) = ps {
+                self.recheck(&pl, &ps, None, &tsite);
+                self.rel_keys(&pl);
             }
             return;
         }
