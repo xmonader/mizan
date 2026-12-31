@@ -3,6 +3,13 @@
 // nothing is read from the file system, and each call takes time linear in the path length.
 // Rules (docs/stdlib.md has a table): repeated slashes separate nothing, `.` segments are dropped
 // from components, and a leading `//` is the root, like `/`.
+//
+// ```
+// import std.path.{Path}
+// let p = Path.from("/srv").join("site/index.html")
+// assert p.value == "/srv/site/index.html"
+// assert p.extension() == Some("html")
+// ```
 module std.path
 
 impl Path {
@@ -17,6 +24,7 @@ impl Path {
   // The components: `/` first when absolute, then the names and `..` segments.
   fn components(self) -> List[String] = pa_comps(self.value)
 
+  // Whether the path starts with `/`.
   fn is_absolute(self) -> Bool = self.value.starts_with("/")
 
   // The path without its last component; `None` for the root and for the empty path.

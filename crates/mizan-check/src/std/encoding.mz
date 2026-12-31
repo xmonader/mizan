@@ -1,6 +1,13 @@
 // std.encoding: hex, base64 and base64url (RFC 4648) and URL percent-encoding.
 // Decoders are strict and return `Err(EncodingError)`; `offset` is a byte offset (from 0) into
 // the UTF-8 of the text being decoded. Every function takes time linear in its input.
+//
+// ```
+// import std.encoding.{Hex, Base64}
+// let data = Bytes.from_text("Hello")
+// assert Hex.encode(data) == "48656c6c6f"
+// assert Base64.encode(data) == "SGVsbG8="
+// ```
 module std.encoding
 
 pub record EncodingError {
@@ -243,6 +250,7 @@ impl Base64 {
   // With `=` padding.
   fn encode(data: Bytes) -> String = en_b64(data, url: false, pad: true)
 
+  // Base64 without the `=` padding at the end.
   fn encode_nopad(data: Bytes) -> String = en_b64(data, url: false, pad: false)
 
   // Requires the padding.
@@ -257,12 +265,16 @@ impl Base64 {
 }
 
 impl Base64Url {
+  // Base64 with the alphabet for URLs and file names (`-` and `_`), padded with `=`.
   fn encode(data: Bytes) -> String = en_b64(data, url: true, pad: true)
 
+  // Like `encode`, without padding.
   fn encode_nopad(data: Bytes) -> String = en_b64(data, url: true, pad: false)
 
+  // The bytes of padded base64url text.
   fn decode(text: String) -> Result[Bytes, EncodingError] = en_unb64(text, url: true, pad: true)
 
+  // The bytes of base64url text without padding.
   fn decode_nopad(text: String) -> Result[Bytes, EncodingError] = en_unb64(
     text,
     url: true,

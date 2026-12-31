@@ -1,5 +1,11 @@
 // std.time: instants, UTC calendar dates and ISO-8601. The clock itself is the `Clock`
 // capability (`sys.clock`, or `Clock.fake(ms)` in tests).
+//
+// ```
+// import std.time.{DateTime}
+// let t = DateTime.from_unix_seconds(86400)
+// assert t.format_iso() == "1970-01-02T00:00:00Z"
+// ```
 module std.time
 
 pub record Instant {
@@ -355,14 +361,19 @@ fn tm_parse(text: String) -> Result[DateTime, String] {
 }
 
 impl Instant {
+  // The instant `d` later.
   fn add(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis + d.to_millis())
 
+  // The instant `d` earlier.
   fn sub(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis - d.to_millis())
 
+  // The time from `earlier` to this instant; negative when `earlier` is later.
   fn since(self, earlier: Instant) -> Duration = (self.unix_millis - earlier.unix_millis).millis
 
+  // The UTC date and time of this instant.
   fn to_datetime(self) -> DateTime = DateTime.from_unix_millis(self.unix_millis)
 
+  // The UTC date and time in ISO-8601, such as `2024-03-05T12:30:00Z`.
   fn format_iso(self) -> String = self.to_datetime().format_iso()
 }
 
@@ -379,6 +390,7 @@ ghost fn tm_millis_of(t: DateTime) -> Int = tm_civil_days(t.year, m: t.month, d:
 ghost fn tm_valid_datetime(t: DateTime) -> Bool = tm_valid(t.year, m: t.month, d: t.day) and 0 <= t.hour and t.hour <= 23 and 0 <= t.minute and t.minute <= 59 and 0 <= t.second and t.second <= 59 and 0 <= t.millis and t.millis <= 999
 
 impl DateTime {
+  // The UTC date and time `ms` milliseconds after 1970-01-01T00:00:00Z.
   @proved fn from_unix_millis(ms: Int) -> DateTime
     ensures tm_valid_datetime(result)
     ensures tm_millis_of(result) == ms
@@ -386,28 +398,34 @@ impl DateTime {
     tm_datetime(ms)
   }
 
+  // The UTC date and time `s` seconds after 1970-01-01T00:00:00Z.
   @total fn from_unix_seconds(s: Int) -> DateTime
     requires tm_seconds_bounded(s)
   = tm_datetime(s * 1000)
 
+  // Milliseconds since 1970-01-01T00:00:00Z.
   @proved fn to_unix_millis(self) -> Int
     requires tm_datetime_bounded(self)
     ensures result == tm_millis_of(self)
   = tm_days_from_civil(self.year, m: self.month, d: self.day) * 86400000 + self.hour * 3600000 + self.minute * 60000 + self.second * 1000 + self.millis
 
+  // Seconds since 1970-01-01T00:00:00Z, rounded down.
   @total fn to_unix_seconds(self) -> Int
     requires tm_datetime_bounded(self)
   = tm_fdiv(self.to_unix_millis(), b: 1000)
 
+  // The instant of this UTC date and time.
   @proved fn to_instant(self) -> Instant
     requires tm_datetime_bounded(self)
     ensures result.unix_millis == tm_millis_of(self)
   = Instant(unix_millis: self.to_unix_millis())
 
+  // The date, without the time of day.
   @proved fn date(self) -> Date
     ensures result.year == self.year and result.month == self.month and result.day == self.day
   = Date(year: self.year, month: self.month, day: self.day)
 
+  // ISO-8601 with a `Z`, with milliseconds only when they are not 0.
   @total fn format_iso(self) -> String
     requires tm_printable(self.year, m: self.month, d: self.day)
     requires tm_printable(self.hour, m: self.minute, d: self.second)
@@ -420,6 +438,7 @@ impl DateTime {
     if self.millis == 0 { base + "Z" } else { base + "." + tm_pad(self.millis, width: 3) + "Z" }
   }
 
+  // The date and time of an ISO-8601 text such as `2024-03-05T12:30:00Z`.
   fn parse_iso(text: String) -> Result[DateTime, String] = tm_parse(text)
 }
 
@@ -432,6 +451,7 @@ ghost fn tm_printable(y: Int, m: Int, d: Int) -> Bool = tm_above_min(y) and tm_a
 ghost fn tm_shift_bounded(n: Int) -> Bool = -8_000_000_000_000_000_000 <= n and n <= 8_000_000_000_000_000_000
 
 impl Date {
+  // The date `days` days after 1970-01-01.
   @proved fn from_days(days: Int) -> Date
     requires tm_days_bounded(days)
     ensures tm_valid(result.year, m: result.month, d: result.day)
@@ -440,12 +460,14 @@ impl Date {
     tm_date(days)
   }
 
+  // Days since 1970-01-01.
   @proved fn days_since_epoch(self) -> Int
     requires tm_date_bounded(self.year, m: self.month, d: self.day)
     ensures result == tm_civil_days(self.year, m: self.month, d: self.day)
     ensures tm_millis_safe(result)
   = tm_days_from_civil(self.year, m: self.month, d: self.day)
 
+  // The date `n` days later, or earlier when `n` is negative.
   @proved fn add_days(self, n: Int) -> Date
     requires tm_date_bounded(self.year, m: self.month, d: self.day)
     requires tm_shift_bounded(n)
@@ -466,14 +488,17 @@ impl Date {
     d - tm_fdiv(d, b: 7) * 7 + 1
   }
 
+  // Whether the year of this date is a leap year.
   @proved fn is_leap_year(self) -> Bool
     ensures tm_same_bool(result, b: tm_leap_year(self.year))
   = tm_is_leap(self.year)
 
+  // The number of days of this date's month.
   @proved fn days_in_month(self) -> Int
     ensures 28 <= result and result <= 31
   = tm_days_in_month(self.year, m: self.month)
 
+  // The date as `YYYY-MM-DD`.
   @total fn format_iso(self) -> String
     requires tm_printable(self.year, m: self.month, d: self.day)
   = tm_pad(self.year, width: 4) + "-" + tm_pad(self.month, width: 2) + "-" + tm_pad(
@@ -481,6 +506,7 @@ impl Date {
     width: 2,
   )
 
+  // The date of a `YYYY-MM-DD` text.
   fn parse_iso(text: String) -> Result[Date, String] {
     if text.len() != 10 { return Err(tm_bad(text, why: "expected YYYY-MM-DD")) }
     let dt = tm_parse(text)?

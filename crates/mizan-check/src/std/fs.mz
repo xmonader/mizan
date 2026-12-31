@@ -1,4 +1,10 @@
 // std.fs: error and metadata types of the file-system capability (`Fs`, `FsRead`).
+//
+// ```
+// import std.fs.{FsError}
+// let e: FsError = FsNotFound(path: "notes.txt")
+// assert e.message() == "notes.txt: not found"
+// ```
 module std.fs
 
 pub enum FsError {

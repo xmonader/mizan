@@ -1,4 +1,9 @@
 // std.process: the result of `Process.run`.
+//
+// ```
+// import std.process.{ProcessOutput}
+// fn succeeded(out: ProcessOutput) -> Bool = out.status == 0
+// ```
 module std.process
 
 pub record ProcessOutput {

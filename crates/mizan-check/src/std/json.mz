@@ -1,4 +1,14 @@
 // std.json: JSON values (RFC 8259), a parser with error offsets, and printers.
+//
+// ```
+// import std.json.{Json}
+// let v = match Json.parse("{\"name\": \"ada\", \"tags\": [1, 2]}") {
+//   Ok(v) => v
+//   Err(e) => JsonStr(s: e.message)
+// }
+// assert v.get("name") == Some(JsonStr(s: "ada"))
+// assert v.stringify() == "{\"name\":\"ada\",\"tags\":[1,2]}"
+// ```
 module std.json
 
 pub enum Json {
@@ -331,6 +341,7 @@ fn sj_write(v: Json, indent: Int, level: Int) -> String {
 }
 
 impl Json {
+  // The value of one JSON text. Anything after it but white space is an error.
   fn parse(text: String) -> Result[Json, JsonError] {
     var p = SjCur(cs: text.codes(), pos: 0)
     let v = sj_value(inout p, depth: 0)?
@@ -339,10 +350,13 @@ impl Json {
     Ok(v)
   }
 
+  // The value as compact JSON.
   fn stringify(self) -> String = sj_write(self, indent: -1, level: 0)
 
+  // The value as JSON indented by two spaces.
   fn pretty(self) -> String = sj_write(self, indent: 2, level: 0)
 
+  // The first member called `key`; `None` for a missing key or a value that is not an object.
   fn get(self, key: String) -> Option[Json] {
     match self {
       JsonObj(fields: fs) => {
@@ -355,6 +369,7 @@ impl Json {
     }
   }
 
+  // The element at `index`; `None` out of range or for a value that is not an array.
   fn at(self, index: Int) -> Option[Json] {
     match self {
       JsonArr(items: xs) => xs.get(index)
@@ -362,6 +377,7 @@ impl Json {
     }
   }
 
+  // The text of a string value; `None` for any other value.
   fn as_string(self) -> Option[String] {
     match self {
       JsonStr(s: s) => Some(s)
@@ -369,6 +385,7 @@ impl Json {
     }
   }
 
+  // The number of a value written as an integer; `None` for any other value, `2.0` included.
   fn as_int(self) -> Option[Int] {
     match self {
       JsonInt(n: n) => Some(n)
@@ -376,6 +393,7 @@ impl Json {
     }
   }
 
+  // The number of a number value, integer or not; `None` for any other value.
   fn as_float(self) -> Option[Float64] {
     match self {
       JsonNum(n: x) => Some(x)
@@ -384,6 +402,7 @@ impl Json {
     }
   }
 
+  // The value of `true` or `false`; `None` for any other value.
   fn as_bool(self) -> Option[Bool] {
     match self {
       JsonBool(b: b) => Some(b)
@@ -391,6 +410,7 @@ impl Json {
     }
   }
 
+  // The elements of an array; `None` for any other value.
   fn as_list(self) -> Option[List[Json]] {
     match self {
       JsonArr(items: xs) => Some(xs)
@@ -398,6 +418,7 @@ impl Json {
     }
   }
 
+  // Whether the value is `null`.
   fn is_null(self) -> Bool {
     match self {
       JsonNull => true
@@ -410,13 +431,17 @@ impl Json {
 
 // A type with a JSON form. `@derive(Json)` writes the `impl` for a record or an enum.
 pub trait JsonData {
+  // The value as `Json`.
   fn to_json_value(self) -> Json
 
   // An `Err` says what is wrong and where: "`home.zip`: expected an integer".
   fn from_json_value(j: Json) -> Result[Self, String]
 
+  // The value as compact JSON text.
   fn to_json(self) -> String = self.to_json_value().stringify()
 
+  // The value that `text` describes. The error says what is wrong and, for text that is not
+  // JSON, at which character.
   fn from_json(text: String) -> Result[Self, String] = match Json.parse(text) {
     Ok(j) => Self.from_json_value(j)
     Err(e) => Err("${e.message} at character ${e.offset}")

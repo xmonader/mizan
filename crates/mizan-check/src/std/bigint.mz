@@ -1,6 +1,13 @@
 // std.bigint: arbitrary-precision integers (sign and magnitude in base 10^9 limbs).
 // Division truncates toward zero like Int: the quotient's sign is the product of the signs
 // and the remainder has the dividend's sign (-7 divmod 2 is (-3, -1)).
+//
+// ```
+// import std.bigint.{BigInt}
+// let big = BigInt.from(1000000000).mul(BigInt.from(1000000000))
+// assert big.to_string() == "1000000000000000000"
+// assert BigInt.from(2).pow(100).to_string() == "1267650600228229401496703205376"
+// ```
 module std.bigint
 
 // `limbs` is little-endian in base 10^9 with no zero limb at the top; zero has no limbs and
@@ -433,6 +440,7 @@ ghost fn bi_group(v: Int, n: Int) -> Bool = 0 <= v and n <= 9 and v < (if n == 0
 })
 
 impl BigInt {
+  // The BigInt equal to `x`.
   @proved fn from(x: Int) -> BigInt
     ensures bigint_wf(result) and bi_is_int(result, x: x)
   {
@@ -471,6 +479,7 @@ impl BigInt {
     Ok(bi_from_digits(negative, cs: cs, start: start))
   }
 
+  // The number in decimal, with a `-` when negative.
   @total fn to_string(self) -> String {
     if self.limbs.len() == 0 { return "0" }
     var i = self.limbs.len() - 1
@@ -509,16 +518,19 @@ impl BigInt {
     Some(if self.negative { acc } else { -acc })
   }
 
+  // Whether the number is 0.
   @proved fn is_zero(self) -> Bool
     ensures result == (self.limbs.len() == 0)
   = self.limbs.len() == 0
 
+  // The number with the opposite sign; 0 stays 0.
   @proved fn neg(self) -> BigInt
     requires bigint_wf(self)
     ensures bigint_wf(result)
     ensures bi_negated(result, x: self)
   = bi_make(not self.negative, limbs: self.limbs)
 
+  // The number without its sign.
   @proved fn abs(self) -> BigInt
     ensures not result.negative and result.limbs == self.limbs
   = BigInt(negative: false, limbs: self.limbs)
@@ -533,6 +545,7 @@ impl BigInt {
     if self.negative { -c } else { c }
   }
 
+  // The sum.
   @proved fn add(self, other: BigInt) -> BigInt
     requires bigint_wf(self) and bigint_wf(other)
     ensures bigint_wf(result)
@@ -549,12 +562,14 @@ impl BigInt {
     }
   }
 
+  // `self` minus `other`.
   @proved fn sub(self, other: BigInt) -> BigInt
     requires bigint_wf(self) and bigint_wf(other)
     ensures bigint_wf(result)
     ensures bi_sum_shape(result, x: self, y: other)
   = self.add(other.neg())
 
+  // The product, computed limb by limb (schoolbook multiplication).
   @proved fn mul(self, other: BigInt) -> BigInt
     requires bigint_wf(self) and bigint_wf(other)
     requires bigint_small(self) and bigint_small(other)
@@ -570,11 +585,14 @@ impl BigInt {
     (bi_make(self.negative != other.negative, limbs: qr.q), bi_make(self.negative, limbs: qr.r))
   }
 
+  // Quotient and remainder, rounded toward zero like `Int`: the remainder has the sign of `self`.
+  // `Err` when `other` is 0.
   fn divmod(self, other: BigInt) -> Result[(BigInt, BigInt), String] {
     if other.is_zero() { return Err("division by zero") }
     Ok(self.divmod_nonzero(other))
   }
 
+  // `self` to the power `e`, which must not be negative.
   fn pow(self, e: Int) -> BigInt
     requires e >= 0
   {

@@ -1,6 +1,18 @@
 // std.http: an HTTP/1.1 client and server on std.net and std.tls (docs/net.md, docs/tls.md).
 // Bodies are `Bytes`. Header names and values cannot carry CR, LF or NUL onto the wire, and the
 // parsers are strict about everything that decides where a message ends.
+//
+// ```
+// import std.http.{Request, Response, HttpRouter}
+// fn hello(req: Request) -> Response = Response.text(200, body: "hello " + req.param("name").or("?"))
+//
+// test "a response" {
+//   let _router = HttpRouter.new().get("/hello/:name", handler: hello)
+//   let res = Response.text(200, body: "hello")
+//   assert res.body_text() == Ok("hello")
+//   assert res.header("content-type") == Some("text/plain; charset=utf-8")
+// }
+// ```
 module std.http
 
 import std.compress.{Deflate, Zlib, Gzip, CompressError}
@@ -45,6 +57,7 @@ impl HttpError {
     HttpBadJson(..) => "http.bad_json"
   }
 
+  // What went wrong, for a person.
   fn message(self) -> String = match self {
     HttpNet(error: e) => e.message()
     HttpTls(error: e) => e.message()
@@ -90,10 +103,13 @@ fn ht_field_value(s: String) -> Bool {
 }
 
 impl HttpHeaders {
+  // No headers.
   fn empty() -> HttpHeaders = HttpHeaders(items: [])
 
+  // Whether `name` may be the name of a header.
   fn valid_name(name: String) -> Bool = ht_token(name)
 
+  // Whether `value` may be the value of a header: no CR, LF or NUL among others.
   fn valid_value(value: String) -> Bool = ht_field_value(value)
 
   // The first value of `name`.
@@ -115,8 +131,10 @@ impl HttpHeaders {
     out
   }
 
+  // Whether there is a header called `name`.
   fn has(self, name: String) -> Bool = self.get(name) != None
 
+  // The number of header fields, repeats included.
   fn len(self) -> Int = self.items.len()
 
   // Without any field called `name`.
@@ -154,6 +172,8 @@ impl HttpHeaders {
     Ok(self.with_added(name, value: value))
   }
 
+  // The headers with `name` set to `value` in place of every field of that name.
+  // `Err` when either is not allowed on the wire.
   fn try_with_field(self, name: String, value: String) -> Result[HttpHeaders, HttpError] = self.without(
     name,
   ).try_with_added(
@@ -211,6 +231,7 @@ fn ht_typed(status: Int, content_type: String, body: Bytes) -> Response = Respon
 )
 
 impl Request {
+  // The value of the header `name`.
   fn header(self, name: String) -> Option[String] = self.headers.get(name)
 
   // The first query parameter called `name`.
@@ -221,6 +242,7 @@ impl Request {
     None
   }
 
+  // Every query parameter called `name`, in order.
   fn query_all(self, name: String) -> List[String] {
     var out: List[String] = []
     for p in self.query {
@@ -232,8 +254,10 @@ impl Request {
   // The value a router pattern matched for `:name` or `*name`.
   fn param(self, name: String) -> Option[String] = self.params.get(name)
 
+  // The body as UTF-8 text.
   fn body_text(self) -> Result[String, HttpError] = ht_body_text(self.body)
 
+  // The body read as JSON.
   fn body_json(self) -> Result[Json, HttpError] = ht_body_json(self.body)
 }
 
@@ -266,6 +290,7 @@ impl Response {
     body: Bytes.empty(),
   )
 
+  // The value of the header `name`.
   fn header(self, name: String) -> Option[String] = self.headers.get(name)
 
   // Replaces every field called `name`. Panics on an invalid name or value.
@@ -282,8 +307,10 @@ impl Response {
     body: self.body,
   )
 
+  // The body as UTF-8 text.
   fn body_text(self) -> Result[String, HttpError] = ht_body_text(self.body)
 
+  // The body read as JSON.
   fn body_json(self) -> Result[Json, HttpError] = ht_body_json(self.body)
 }
 
@@ -997,12 +1024,14 @@ pub record HttpExchange {
 }
 
 impl HttpExchange {
+  // A step of the server's own reading and writing; a handler has no need to call it.
   fn go_on(inout self) {
     if not self.expect { return }
     self.expect = false
     let _sent = self.reader.conn.write(Bytes.from_text("HTTP/1.1 100 Continue\r\n\r\n"))
   }
 
+  // A step of the server's own reading and writing; a handler has no need to call it.
   fn fail(inout self, e: HtErr) -> HttpError {
     self.failed = Some(e)
     self.last = true
@@ -1084,6 +1113,7 @@ impl HttpExchange {
     Ok(out)
   }
 
+  // A step of the server's own reading and writing; a handler has no need to call it.
   fn connection_header(self) -> String = if self.last {
     "close"
   } else if self.request.header("connection") != None {
@@ -1092,6 +1122,7 @@ impl HttpExchange {
     ""
   }
 
+  // A step of the server's own reading and writing; a handler has no need to call it.
   fn sent(inout self, r: Result[Unit, NetError]) -> Result[Unit, HttpError] {
     match r {
       Ok(_) => Ok(())
@@ -1192,22 +1223,28 @@ impl HttpSocket {
     Ok(out)
   }
 
+  // Send all of `data`.
   fn write(self, data: Bytes) -> Result[Unit, NetError] = ht_write(self.conn, data: data)
 
+  // Bound each later read and write by `d`.
   fn set_timeout(self, d: Duration) -> Unit = self.conn.set_timeout(d)
 
+  // Bound all later reads and writes together by `d` from now.
   fn set_deadline(self, d: Duration) -> Unit = self.conn.set_deadline(d)
 
+  // Remove the deadline.
   fn clear_deadline(self) -> Unit = self.conn.clear_deadline()
 
   // Stop writing; what the other end still sends can be read.
   fn shutdown(self) -> Unit = self.conn.shutdown()
 
+  // The address of the other end.
   fn peer_addr(self) -> String = self.conn.peer_addr()
 }
 
 // A handler that reads the request body and writes the response itself, piece by piece.
 pub trait HttpStreamHandler {
+  // Answer one request through `exchange`: read its body and send the response.
   fn handle(self, inout exchange: HttpExchange)
 }
 
@@ -1263,6 +1300,9 @@ pub enum HttpStopWhen {
 }
 
 impl HttpServer {
+  // A server with the default limits: 8 KiB of headers, 1 MiB of body, 64 connections,
+  // 100 requests on one connection, and timeouts of 10 s (headers), 60 s (body), 30 s (each read and
+  // write) and 5 s (idle).
   fn new() -> HttpServer = HttpServer(
     max_header_bytes: 8192,
     max_body_bytes: 1048576,
@@ -1276,28 +1316,37 @@ impl HttpServer {
     stop: None,
   )
 
+  // The server with another bound, in bytes, on the headers of a request.
   fn with_max_header(self, n: Int) -> HttpServer = self with { max_header_bytes: n }
 
+  // The server with another bound, in bytes, on the body of a request.
   fn with_max_body(self, n: Int) -> HttpServer
     requires n >= 0
   = self with { max_body_bytes: n }
 
+  // The server with another time in which a request's headers must arrive.
   fn with_header_timeout(self, d: Duration) -> HttpServer = self with { header_timeout: d }
 
+  // The server with another time in which a request's body must arrive.
   fn with_body_timeout(self, d: Duration) -> HttpServer = self with { body_timeout: d }
 
+  // The server with another bound on each read and write.
   fn with_io_timeout(self, d: Duration) -> HttpServer = self with { io_timeout: d }
 
+  // The server with another time an unused connection stays open.
   fn with_idle_timeout(self, d: Duration) -> HttpServer = self with { idle_timeout: d }
 
+  // The server with another number of requests served on one connection.
   fn with_max_requests_per_connection(self, n: Int) -> HttpServer = self with {
     max_requests_per_connection: n,
   }
 
+  // The server with another number of connections served at once, at most 10000.
   fn with_max_connections(self, n: Int) -> HttpServer
     requires n >= 1 and n <= 10000
   = self with { max_connections: n }
 
+  // A server that returns after `n` requests instead of serving for ever; for tests and batch jobs.
   fn with_max_requests(self, n: Int) -> HttpServer
     requires n >= 0
   = self with { max_requests: Some(n) }
@@ -1323,6 +1372,7 @@ impl HttpServer {
     ht_run(self, l: HtTcp(l: l), handler: HtWhole(f: handler))
   }
 
+  // Like `serve`, over TLS.
   fn serve_tls(self, l: TlsListener, handler: fn(Request) -> Response) -> Result[Unit, HttpError] {
     ht_run(self, l: HtSecure(l: l), handler: HtWhole(f: handler))
   }
@@ -1334,6 +1384,7 @@ impl HttpServer {
     handler: handler,
   )
 
+  // Like `serve_stream`, over TLS.
   fn serve_stream_tls[H: HttpStreamHandler](self, l: TlsListener, handler: H) -> Result[Unit, HttpError] = ht_run(
     self,
     l: HtSecure(l: l),
@@ -1725,6 +1776,8 @@ pub fn http_serve(
   r
 }
 
+// Listen on `addr` with TLS and answer with `handler`, with the default limits; the listener is
+// closed when the serving ends.
 pub fn https_serve(
   net: Net,
   addr: String,
@@ -1806,8 +1859,10 @@ fn ht_match(pattern: List[String], path: List[String]) -> Option[Map[String, Str
 }
 
 impl HttpRouter {
+  // A router without routes.
   fn new() -> HttpRouter = HttpRouter(routes: [])
 
+  // The router with one more route. `pattern` is a path such as `/users/:id`.
   fn route(self, method: String, pattern: String, handler: fn(Request) -> Response) -> HttpRouter
     requires HttpHeaders.valid_name(method)
     requires HttpRouter.valid_pattern(pattern)
@@ -1817,26 +1872,31 @@ impl HttpRouter {
     HttpRouter(routes: out)
   }
 
+  // Whether `pattern` may be the pattern of a route.
   fn valid_pattern(pattern: String) -> Bool = ht_pattern_ok(pattern)
 
+  // The router with a route for `GET`.
   fn get(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
     "GET",
     pattern: pattern,
     handler: handler,
   )
 
+  // The router with a route for `POST`.
   fn post(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
     "POST",
     pattern: pattern,
     handler: handler,
   )
 
+  // The router with a route for `PUT`.
   fn put(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
     "PUT",
     pattern: pattern,
     handler: handler,
   )
 
+  // The router with a route for `DELETE`.
   fn delete(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
     "DELETE",
     pattern: pattern,
@@ -1902,6 +1962,7 @@ pub record HttpCall {
 }
 
 impl HttpCall {
+  // A request with no query, headers or body.
   fn new(method: String, url: String) -> HttpCall = HttpCall(
     method: method,
     url: url,
@@ -1910,16 +1971,20 @@ impl HttpCall {
     body: Bytes.empty(),
   )
 
+  // A `GET` request for `url`.
   fn get(url: String) -> HttpCall = HttpCall.new("GET", url: url)
 
+  // A `POST` request for `url`.
   fn post(url: String) -> HttpCall = HttpCall.new("POST", url: url)
 
+  // The call with one more query parameter.
   fn with_query(self, name: String, value: String) -> HttpCall {
     var q = self.query
     q.push((name, value))
     HttpCall(method: self.method, url: self.url, query: q, headers: self.headers, body: self.body)
   }
 
+  // The call with these headers in place of its own.
   fn with_headers(self, headers: HttpHeaders) -> HttpCall = HttpCall(
     method: self.method,
     url: self.url,
@@ -1928,14 +1993,17 @@ impl HttpCall {
     body: self.body,
   )
 
+  // The call with the header `name` set to `value`.
   fn with_header(self, name: String, value: String) -> HttpCall = self.with_headers(
     self.headers.with_field(name, value: value),
   )
 
+  // The call with one more field `name`, keeping those already there.
   fn with_added_header(self, name: String, value: String) -> HttpCall = self.with_headers(
     self.headers.with_added(name, value: value),
   )
 
+  // The call with this body and `content-type`.
   fn with_body(self, body: Bytes, content_type: String) -> HttpCall = HttpCall(
     method: self.method,
     url: self.url,
@@ -1944,11 +2012,13 @@ impl HttpCall {
     body: body,
   )
 
+  // The call with a UTF-8 text body.
   fn with_text(self, body: String) -> HttpCall = self.with_body(
     Bytes.from_text(body),
     content_type: "text/plain; charset=utf-8",
   )
 
+  // The call with a JSON body.
   fn with_json(self, body: Json) -> HttpCall = self.with_body(
     Bytes.from_text(body.stringify()),
     content_type: "application/json",
@@ -1970,6 +2040,9 @@ pub record HttpClient {
 }
 
 impl HttpClient {
+  // A client with the default limits: 30 s for connecting and for each read and write, 5 minutes
+  // for a whole call, 64 KiB of headers, 64 MiB of body, no redirects followed, compression accepted
+  // and the system's TLS roots.
   fn new() -> HttpClient = HttpClient(
     timeout: 30.seconds,
     deadline: 5.minutes,
@@ -1980,16 +2053,21 @@ impl HttpClient {
     tls: TlsClientConfig.system().with_alpn(["http/1.1"]),
   )
 
+  // The client with another bound on connecting and on each read and write.
   fn with_timeout(self, d: Duration) -> HttpClient = self with { timeout: d }
 
+  // The client with another bound on a whole call.
   fn with_deadline(self, d: Duration) -> HttpClient = self with { deadline: d }
 
+  // The client with another bound, in bytes, on the headers of a response.
   fn with_max_header(self, n: Int) -> HttpClient = self with { max_header_bytes: n }
 
+  // The client with another bound, in bytes, on the body of a response.
   fn with_max_body(self, n: Int) -> HttpClient
     requires n >= 0
   = self with { max_body_bytes: n }
 
+  // The client that follows up to `max` redirects.
   fn follow_redirects(self, max: Int) -> HttpClient = self with { max_redirects: max }
 
   // Ask for no compression and hand over bodies as they come.
@@ -2069,11 +2147,13 @@ impl HttpUpload {
   }
 }
 
+// Send a `GET` request with a client of default limits.
 pub fn http_get(net: Net, url: String) -> Result[Response, HttpError] = HttpClient.new().send(
   net,
   call: HttpCall.get(url),
 )
 
+// Send a `POST` request with a client of default limits.
 pub fn http_post(net: Net, url: String, body: Bytes, content_type: String) -> Result[Response, HttpError] = HttpClient.new().send(
   net,
   call: HttpCall.post(url).with_body(body, content_type: content_type),
@@ -2561,6 +2641,7 @@ fn ht_set_cookie(header: String, u: HtUrl, now: Int) -> Option[HttpCookie] {
 }
 
 impl CookieJar {
+  // An empty jar; `clock` tells when cookies expire.
   fn new(clock: Clock) -> CookieJar = CookieJar(clock: clock, items: [])
 
   // The cookies that have not expired, oldest first.
@@ -2573,6 +2654,7 @@ impl CookieJar {
     out
   }
 
+  // Forget every cookie.
   fn clear(inout self) {
     self.items = []
   }

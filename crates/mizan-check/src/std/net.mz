@@ -1,5 +1,11 @@
 // std.net: the error and datagram types of the `Net` capability (docs/net.md). `Net`
 // (`sys.net`), `TcpListener`, `TcpStream` and `UdpSocket` are built in.
+//
+// ```
+// import std.net.{NetError}
+// let e: NetError = NetRefused(target: "localhost:1")
+// assert e.message() == "connection to localhost:1 refused"
+// ```
 module std.net
 
 pub enum NetError {
@@ -30,6 +36,7 @@ impl NetError {
     NetOther(..) => "net.other"
   }
 
+  // What went wrong, for a person, with the address or operation concerned.
   fn message(self) -> String = match self {
     NetDenied(target: t) => "connection to " + t + " denied by the capability"
     NetRefused(target: t) => "connection to " + t + " refused"
