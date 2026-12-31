@@ -56,7 +56,11 @@ static void mz_set_nonblock(int fd, int on) {
     ioctlsocket((SOCKET)fd, FIONBIO, &v);
 }
 static void mz_set_noinherit(int fd) { SetHandleInformation((HANDLE)(SOCKET)fd, HANDLE_FLAG_INHERIT, 0); }
-static int mz_sys_poll(struct pollfd *p, unsigned long n, int ms) { return mz_win_sockres(WSAPoll(p, n, ms)); }
+/* `WSAPoll` refuses an empty list, where `poll` sleeps. */
+static int mz_sys_poll(struct pollfd *p, unsigned long n, int ms) {
+    if (!n) { Sleep(ms < 0 ? INFINITE : (DWORD)ms); return 0; }
+    return mz_win_sockres(WSAPoll(p, n, ms));
+}
 /* Wait up to `ms` for a connect under way to end: 1 once it has (`SO_ERROR` says how), else 0.
  * `select` reports a failed connect on every version of Windows, which `WSAPoll` did not. */
 static int mz_sys_wait_connect(int fd, int ms) {
