@@ -1,0 +1,117 @@
+// A request body written piece by piece, with a declared length or chunked.
+// expect-output: http.bad_request the body is longer than the declared length
+// expect-output: POST /a content-length=11 chunked=false body=hello world
+// expect-output: 200 done
+// expect-output: http.bad_request the body is shorter than the declared length
+// expect-output: http.bad_request a negative length
+// expect-output: POST /a content-length=none chunked=true body=6|hello |
+// expect-output: 200 done
+// expect-output: POST /c content-length=0 chunked=false body=
+// expect-output: 200 done
+import std.net.{Net, NetError, TcpListener, TcpStream}
+import std.http.{HttpClient, HttpCall, HttpError, HttpUpload}
+
+fn line_of(s: TcpStream) -> String = match s.read_line() {
+  Ok(Some(l)) => l
+  _ => ""
+}
+
+// One request: what arrived, then the answer.
+fn serve(listener: TcpListener, out: Out, complete: Bool) {
+  let s = match listener.accept() {
+    Ok(s) => s
+    Err(_) => return
+  }
+  let request = line_of(s).replace(" HTTP/1.1", "")
+  var length: Option[String] = None
+  var chunked = false
+  while true {
+    let line = line_of(s).to_lower()
+    if line.is_empty() { break }
+    if line.starts_with("content-length: ") { length = Some(line.slice(16, line.len())) }
+    if line == "transfer-encoding: chunked" { chunked = true }
+  }
+  var body = ""
+  if chunked {
+    while true {
+      let size = line_of(s)
+      if size == "0" or size.is_empty() { break }
+      body = body + size + "|" + line_of(s) + "|"
+    }
+  } else {
+    let n = Int.parse(length.or("0")).or(0)
+    body = match s.read_exact(n) {
+      Ok(b) => b.to_text_lossy()
+      Err(_) => "(cut)"
+    }
+  }
+  if complete {
+    out.print_line("${request} content-length=${length.or("none")} chunked=${chunked} body=${body}")
+    let _ = s.write_text("HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndone")
+  }
+  s.close()
+}
+
+fn shown(out: Out, r: Result[Unit, HttpError]) {
+  match r {
+    Ok(_) => {}
+    Err(e) => out.print_line("${e.code()} ${e.message().replace("bad request: ", "")}")
+  }
+}
+
+fn answer(out: Out, inout up: HttpUpload) -> Result[Unit, HttpError] {
+  var d = up.finish()?
+  let r = d.response()?
+  out.print_line("${r.status} ${r.body.to_text_lossy()}")
+  Ok(())
+}
+
+fn run(out: Out) -> Result[Unit, HttpError] {
+  let net = Net.fake()
+  let listener = match net.listen("localhost:80") {
+    Ok(l) => l
+    Err(e) => return Err(HttpNet(error: e))
+  }
+  let client = HttpClient.new()
+  scope(deadline: 20.seconds) { s =>
+    let first = s.spawn(fn() => serve(listener, out: out, complete: true))
+    var up = client.upload(net, call: HttpCall.post("http://localhost/a"), length: Some(11))?
+    shown(out, r: up.write(Bytes.from_text("hello ")))
+    shown(out, r: up.write(Bytes.from_text("a longer world")))
+    shown(out, r: up.write(Bytes.from_text("world")))
+    let _ = first.join()
+    shown(out, r: answer(out, up: inout up))
+
+    let second = s.spawn(fn() => serve(listener, out: out, complete: false))
+    var short = client.upload(net, call: HttpCall.post("http://localhost/b"), length: Some(5))?
+    short.write(Bytes.from_text("ab"))?
+    shown(out, r: answer(out, up: inout short))
+    let _ = second.join()
+
+    let negative = client.upload(net, call: HttpCall.post("http://localhost/b"), length: Some(-1))
+    match negative {
+      Ok(_) => {}
+      Err(e) => shown(out, r: Err(e))
+    }
+
+    let third = s.spawn(fn() => serve(listener, out: out, complete: true))
+    var chunked = client.upload(net, call: HttpCall.post("http://localhost/a"))?
+    chunked.write(Bytes.from_text("hello "))?
+    chunked.write(Bytes.empty())?
+    let _ = answer(out, up: inout chunked)
+    let _ = third.join()
+
+    let fourth = s.spawn(fn() => serve(listener, out: out, complete: true))
+    var none = client.upload(net, call: HttpCall.post("http://localhost/c"), length: Some(0))?
+    let _ = answer(out, up: inout none)
+    let _ = fourth.join()
+    Ok(())
+  }
+}
+
+fn main(sys: System) {
+  match run(sys.out) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

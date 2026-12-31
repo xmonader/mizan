@@ -2090,17 +2090,35 @@ impl HttpClient {
     ht_open(self, net: net, call: call, decompress: false, jar: inout no_jar)
   }
 
-  // Send the head of `call` (its `body` stays unused) for a body written piece by piece.
-  fn upload(self, net: Net, call: HttpCall) -> Result[HttpUpload, HttpError] {
+  // Send the head of `call` (its `body` stays unused) for a body written piece by piece. With
+  // `length` the request has that `content-length`, which the pieces must add up to; else the
+  // body is chunked, which some servers do not take.
+  fn upload(self, net: Net, call: HttpCall, length: Option[Int] = None) -> Result[HttpUpload, HttpError] {
     if not ht_token(call.method) { return Err(HttpBadRequest(message: "invalid method")) }
     let u = ht_target(call)?
     let head = ht_request_head(u, call: call, decompress: false)?
+    let framing = match length {
+      Some(n) => {
+        if n < 0 { return Err(HttpBadRequest(message: "a negative length")) }
+        "content-length: ${n}\r\n\r\n"
+      }
+      None => "transfer-encoding: chunked\r\n\r\n"
+    }
     let c = ht_connect(self, net: net, u: u, end: net.monotonic().add(self.deadline))?
-    match c.write(Bytes.from_text(head + "transfer-encoding: chunked\r\n\r\n")) {
+    match c.write(Bytes.from_text(head + framing)) {
       Ok(_) => ()
       Err(e) => return Err(HttpNet(error: e))
     }
-    Ok(HttpUpload(client: self, conn: c, method: call.method, failed: None, finished: false))
+    Ok(
+      HttpUpload(
+        client: self,
+        conn: c,
+        method: call.method,
+        left: length,
+        failed: None,
+        finished: false,
+      ),
+    )
   }
 }
 
@@ -2109,20 +2127,33 @@ pub record HttpUpload {
   client: HttpClient
   conn: HtConn
   method: String
+  // The bytes still to come, when the length was declared.
+  left: Option[Int]
   // Why sending stopped: the server may have answered and closed.
   failed: Option[NetError]
   finished: Bool
 }
 
 impl HttpUpload {
-  // One piece of the body. After an error, `finish` still gets what the server answered.
+  // One piece of the body. After an error, `finish` still gets what the server answered. A piece
+  // that goes past the declared length is refused and nothing of it is sent.
   fn write(inout self, data: Bytes) -> Result[Unit, HttpError] {
     if self.finished { return Err(HttpBadRequest(message: "the request has been finished")) }
     match self.failed {
       Some(e) => return Err(HttpNet(error: e))
       None => ()
     }
-    match ht_send_chunk(self.conn, data: data) {
+    let sent = match self.left {
+      Some(left) => {
+        if data.len() > left {
+          return Err(HttpBadRequest(message: "the body is longer than the declared length"))
+        }
+        self.left = Some(left - data.len())
+        ht_write(self.conn, data: data)
+      }
+      None => ht_send_chunk(self.conn, data: data)
+    }
+    match sent {
       Ok(_) => Ok(())
       Err(e) => {
         self.failed = Some(e)
@@ -2131,14 +2162,21 @@ impl HttpUpload {
     }
   }
 
-  // End the body and read the head of the response.
+  // End the body and read the head of the response. A body shorter than declared is an error,
+  // and the connection is closed.
   fn finish(inout self) -> Result[HttpDownload, HttpError] {
     if self.finished { return Err(HttpBadRequest(message: "the request has been finished")) }
     self.finished = true
     if self.failed == None {
-      match self.conn.write(Bytes.from_text("0\r\n\r\n")) {
-        Ok(_) => ()
-        Err(e) => { self.failed = Some(e) }
+      match self.left {
+        Some(left) => if left > 0 {
+          self.conn.close()
+          return Err(HttpBadRequest(message: "the body is shorter than the declared length"))
+        }
+        None => match self.conn.write(Bytes.from_text("0\r\n\r\n")) {
+          Ok(_) => ()
+          Err(e) => { self.failed = Some(e) }
+        }
       }
     }
     ht_answer(self.client, c: self.conn, method: self.method, sent: self.failed)

@@ -270,9 +270,11 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
   most 64 KiB (`None` at the end), so it is never in memory as a whole. Nothing is
   decompressed; `max_body_bytes` still applies (raise it for large downloads). A body cut short
   is an error, on that call and every later one. `d.response()` collects the rest.
-- **Streaming an upload.** `client.upload(net, call:)` sends the head (the call's own `body` is
-  not used); `up.write(bytes)` sends a chunk and `up.finish()` ends the body and returns the
-  `HttpDownload`. A server that refuses early and closes makes `write` fail; `finish` still
+- **Streaming an upload.** `client.upload(net, call:, length:)` sends the head (the call's own
+  `body` is not used); `up.write(bytes)` sends a piece and `up.finish()` ends the body and returns
+  the `HttpDownload`. With `length: Some(n)` the request carries `content-length: n` and the
+  pieces must add up to `n`: one that goes past it is refused, and `finish` on a shorter body
+  fails and closes. Without it the body is chunked, which some servers (S3 among them) refuse. A server that refuses early and closes makes `write` fail; `finish` still
   returns its answer if it arrived. Redirects are not followed. The answer is read only after
   the body is sent, so do not use it for a server that sends a large response while it is still
   reading the request: both sides would block until a timeout.
