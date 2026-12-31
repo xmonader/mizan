@@ -347,6 +347,9 @@ fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
     for p in &sig.params {
         let t = param_type(p);
         let bad = |what: String| Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` {what}", p.name, f.name)));
+        if sig.blocking && matches!(p.shape, CShape::Callback(_)) {
+            return bad("is a callback for the time of the call, which belongs to the thread that makes it; a `@blocking` function runs on another one and takes only `Kept[..]` callbacks".into());
+        }
         match (p.source, t) {
             (_, None | Some(CType::Unit)) => return bad(format!("must have a C type: {TYPES}, CBytes or CText")),
             (CSource::Out, Some(CType::Buf { .. })) => return bad("is `out`, so it cannot be CBytes or CText: take a `Ptr` and copy from it with `copy_bytes`".into()),

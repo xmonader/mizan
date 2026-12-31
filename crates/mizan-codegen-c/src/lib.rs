@@ -560,6 +560,11 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     // After every check of the arguments: a panic there leaves no callback armed.
     code += &arm;
     let mut results = Vec::new();
+    // Between these two only C's own code runs (conc.c, "calls that block").
+    let blocking = sig.blocking && !wasm;
+    if blocking {
+        code += "MzTask *mz_far_t = mz_go_away();\n";
+    }
     if let Some(into) = &into {
         let _ = writeln!(code, "{into} = {call};");
     } else if rk == CType::Unit {
@@ -567,6 +572,9 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     } else {
         let _ = writeln!(code, "{} mz_r = {call};", rk.c_name());
         results.push((rk, "mz_r".to_string(), String::new()));
+    }
+    if blocking {
+        code += "mz_go_back(mz_far_t);\n";
     }
     for slot in &slots {
         let _ = writeln!(code, "{slot}.on = 0;");

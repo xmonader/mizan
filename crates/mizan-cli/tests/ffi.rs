@@ -192,8 +192,8 @@ fn audit_snapshot() {
 
 #[test]
 fn fmt_formats_ffi_syntax() {
-    let messy = "@trusted\nmodule main\nforeign \"C\" lib \"c\" header \"stdlib.h\" { // libc\n  pub fn c_abs( x:CInt )->CInt\n    requires x > -1000 // why\n    = \"abs\"\n  fn fill(data: CBytes, n: CSize=len(data), out used: CSize) -> CInt\n  const EXIT_FAILURE:CInt=1\n  // last\n}\nforeign \"C\" lib \"m\" {}\n@export(\"C\")\npub fn twice(n: Int) -> Int = n*2\n";
-    let tidy = "@trusted\nmodule main\n\nforeign \"C\" lib \"c\" header \"stdlib.h\" { // libc\n  pub fn c_abs(x: CInt) -> CInt\n    requires x > -1000 // why\n  = \"abs\"\n  fn fill(data: CBytes, n: CSize = len(data), out used: CSize) -> CInt\n  const EXIT_FAILURE: CInt = 1\n  // last\n}\n\nforeign \"C\" lib \"m\" {}\n\n@export(\"C\")\npub fn twice(n: Int) -> Int = n * 2\n";
+    let messy = "@trusted\nmodule main\nforeign \"C\" lib \"c\" header \"stdlib.h\" { // libc\n  pub fn c_abs( x:CInt )->CInt\n    requires x > -1000 // why\n    = \"abs\"\n  fn fill(data: CBytes, n: CSize=len(data), out used: CSize) -> CInt\n  const EXIT_FAILURE:CInt=1\n  @blocking   pub fn pause( )->CInt\n  @blocking\n  fn wait(out status:CInt)->CInt\n  // last\n}\nforeign \"C\" lib \"m\" {}\n@export(\"C\")\npub fn twice(n: Int) -> Int = n*2\n";
+    let tidy = "@trusted\nmodule main\n\nforeign \"C\" lib \"c\" header \"stdlib.h\" { // libc\n  pub fn c_abs(x: CInt) -> CInt\n    requires x > -1000 // why\n  = \"abs\"\n  fn fill(data: CBytes, n: CSize = len(data), out used: CSize) -> CInt\n  const EXIT_FAILURE: CInt = 1\n  @blocking pub fn pause() -> CInt\n  @blocking fn wait(out status: CInt) -> CInt\n  // last\n}\n\nforeign \"C\" lib \"m\" {}\n\n@export(\"C\")\npub fn twice(n: Int) -> Int = n * 2\n";
     let once = mizan_syntax::fmt::format(messy).expect("parses");
     assert_eq!(once, tidy);
     assert_eq!(mizan_syntax::fmt::format(&once).expect("parses"), tidy);
@@ -314,6 +314,42 @@ fn structs_and_callbacks() {
     expect_code(&ffi("badstruct"), "M0129", "callback `Name` must return a C number type");
     expect_code(&ffi("badvalue"), "M0129", "struct `Big` has 24 bytes; only structs of up to 16 bytes are passed by value");
     expect_code(&ffi("badvalue"), "M0129", "`Kept[Plain]` needs a `callback Plain(..)` with `user_data`");
+}
+
+/// A `@blocking` function runs beside the other tasks, and its callback may print, wait and panic.
+#[test]
+fn a_blocking_function_stops_one_task() {
+    if !cfg!(target_os = "linux") || !have_cc() {
+        eprintln!("note: needs Linux and a C compiler, skipped");
+        return;
+    }
+    let d = tmp("blocking");
+    let project = ffi("blocking");
+    let o = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(d.join("libmzb.so")).arg(project.join("c/mzb.c")).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let with = |cmd: &mut Command| {
+        let o = cmd.env("LIBRARY_PATH", &d).env("LD_LIBRARY_PATH", &d).output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let expected = std::fs::read_to_string(project.join("expected.txt")).unwrap();
+    // The interpreter runs one task at a time: the call comes before the ticks.
+    let (code, out, err) = with(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&project));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, expected.replacen("ten ticks\nlater: 12\n", "later: 12\nten ticks\n", 1));
+    for backend in ["c", "llvm"] {
+        if backend == "llvm" && !have_llvm() {
+            continue;
+        }
+        let exe = d.join(format!("blocking-{backend}"));
+        let (code, _, err) = with(Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "--backend", backend]).arg(&project).arg("-o").arg(&exe));
+        assert_eq!(code, 0, "{backend}: {err}");
+        for threads in ["1", "2", "8"] {
+            // Its scope has a deadline of a minute, so a stall ends the program.
+            let (code, out, err) = with(Command::new(&exe).env("MIZAN_SCHEDULE", "parallel").env("MIZAN_THREADS", threads));
+            assert_eq!((code, out.as_str()), (0, expected.as_str()), "{backend}, {threads} threads: {err}");
+        }
+    }
+    expect_code(&ffi("badblocking"), "M0129", "a `@blocking` function runs on another one and takes only `Kept[..]` callbacks");
 }
 
 /// What `mizan bind` takes from the headers that a header includes, and what it says.

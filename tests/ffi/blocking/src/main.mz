@@ -1,0 +1,42 @@
+// A `@blocking` foreign function stops its own task; what it calls back may print, wait and panic.
+module main
+
+import lib.{later}
+
+fn main(sys: System) -> Unit {
+  let ffi = sys.foreign
+  let out = sys.out
+  let clock = sys.clock
+  let (tx, rx) = channel[Int](capacity: 1)
+  scope(deadline: 60.seconds) { s =>
+    let slow = s.spawn(fn() { out.print_line("later: ${later(ffi, ms: 500, f: fn(x) => x + 7)}") })
+    for _ in 0..<10 {
+      clock.sleep(5.millis)
+    }
+    out.print_line("ten ticks")
+    slow.join()
+
+    let waits = s.spawn(
+      fn() => later(ffi, ms: 1, f: fn(x) {
+        out.print_line("called back")
+        clock.sleep(20.millis)
+        x * rx.recv().or(0)
+      }),
+    )
+    clock.sleep(100.millis)
+    tx.send(8)
+    out.print_line("waited: ${waits.join()}")
+
+    let bad = s.spawn_isolated(fn() => later(ffi, ms: 1, f: fn(x) => 10 / (x - 5)))
+    out.print_line("failed: ${bad.join().is_err()}")
+
+    let all = (0..<100).to_list().map(
+      fn(i) => s.spawn(fn() => later(ffi, ms: 20, f: fn(x) => x + i)),
+    )
+    var sum = 0
+    for t in all {
+      sum += t.join()
+    }
+    out.print_line("sum: ${sum}")
+  }
+}

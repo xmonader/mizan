@@ -472,7 +472,7 @@ impl Parser {
             };
         }
         f.params = written.iter().filter(|p| visible.contains(&p.name.as_str())).map(|p| Param { default: None, inout: false, ..p.clone() }).collect();
-        f.cabi = Some(Box::new(CSig { params, variadic: self.foreign_variadic.take(), ret: c_ret, header, memory: None }));
+        f.cabi = Some(Box::new(CSig { params, variadic: self.foreign_variadic.take(), blocking: false, ret: c_ret, header, memory: None }));
     }
 
     /// `foreign "C" lib "name" { fn sym(params) -> T requires ... ensures ... }`: one item per function.
@@ -504,6 +504,15 @@ impl Parser {
             if self.eat(&Tok::RBrace) {
                 break;
             }
+            let blocking = self.at(&Tok::At) && matches!(self.peek_at(1), Tok::Ident(n) if n == "blocking");
+            if blocking {
+                self.bump();
+                self.bump();
+                self.skip_nl();
+                if !self.at(&Tok::Fn) && !(self.at(&Tok::Pub) && *self.peek_at(1) == Tok::Fn) {
+                    return self.error("`@blocking` stands before a function of a `foreign` block");
+                }
+            }
             let is_pub = self.eat(&Tok::Pub);
             if matches!(self.peek(), Tok::Ident(c) if c == "const") {
                 let mut f = self.const_decl(is_pub)?;
@@ -514,7 +523,7 @@ impl Parser {
                         *n = "Int".into();
                     }
                 }
-                f.cabi = Some(Box::new(CSig { params: Vec::new(), variadic: None, ret: c, header: header.clone(), memory: None }));
+                f.cabi = Some(Box::new(CSig { params: Vec::new(), variadic: None, blocking: false, ret: c, header: header.clone(), memory: None }));
                 let span = start.to(f.span);
                 items.push(Item { kind: ItemKind::Fn(f), is_pub, span });
                 continue;
@@ -544,6 +553,9 @@ impl Parser {
             f.expr_body = false;
             f.foreign = Some(lib.clone());
             self.foreign_signature(&mut f, &outs, header.clone());
+            if let Some(sig) = &mut f.cabi {
+                sig.blocking = blocking;
+            }
             let span = start.to(f.span);
             items.push(Item { kind: ItemKind::Fn(f), is_pub, span });
             if !matches!(self.peek(), Tok::Newline | Tok::RBrace) {

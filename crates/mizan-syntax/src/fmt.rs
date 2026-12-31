@@ -820,7 +820,8 @@ impl Fmt<'_> {
         written.params = params;
         written.ret = sig.ret.clone();
         written.is_pub = it.is_pub;
-        let mut s = self.fn_decl(&written, if it.is_pub { "pub fn " } else { "fn " });
+        let at = if sig.blocking { "@blocking " } else { "" };
+        let mut s = self.fn_decl(&written, &format!("{at}{p}fn "));
         if let Some(symbol) = &f.symbol {
             let tail = format!("= \"{}\"", escaped(symbol));
             if f.requires.is_empty() && f.ensures.is_empty() {

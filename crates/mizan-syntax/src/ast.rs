@@ -184,6 +184,8 @@ pub struct CSig {
     pub params: Vec<CParam>,
     /// `...` in a variadic function: the index of the first parameter after it.
     pub variadic: Option<usize>,
+    /// `@blocking`: the function may wait for long, and other tasks go on meanwhile.
+    pub blocking: bool,
     /// The C result; `None` is `void`.
     pub ret: Option<TypeExpr>,
     /// `header "x.h"` of the `foreign` block, which checks its constants.

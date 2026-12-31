@@ -157,7 +157,7 @@ scheduler), now fixed.
 - `contained_panics_leak_nothing`: see "Memory" above.
 - `blocking_calls_stop_one_task` (`blocking.mz`, `full_pipe.mz`): tasks in FIFOs that nobody opens and
   tasks that print to a pipe that nobody reads, more of them than threads, while timers go on; with 1,
-  2 and 8 threads, in both backends, under a time limit.
+  2 and 8 threads, in both backends, under a time limit. `tests/ffi/blocking` does it for `@blocking`.
 - `schedule_flag_and_variable`: `--schedule deterministic` and `MIZAN_SCHEDULE`.
 
 ## What ends a wait
@@ -227,7 +227,8 @@ of the C compiler's optimisations.
 
 Some calls stop the thread that makes them, and the system has no other way to make them: reading,
 writing and `sync` of files (a slow disk, a network disk, a FIFO that nobody has opened at the other
-end), `Process.run`, a write to a standard output that is a full pipe, a name lookup.
+end), `Process.run`, a write to a standard output that is a full pipe, a name lookup, and a foreign
+function that waits.
 
 **In the parallel schedule such a call stops its own task and nothing else.** Timers, sockets and the
 other tasks go on, also those that were started on the same worker:
@@ -254,6 +255,7 @@ What to know:
   from a FIFO that never gets a writer keeps its scope from ending. Sockets, `Child.wait`,
   `net.lookup`, `File.lock` and standard input do end at the deadline.
 - **Foreign functions** run on the worker, because most are short and some must stay on one thread.
+  Mark one that waits with [`@blocking`](ffi.md#functions-that-wait-blocking).
 - **A file that is dropped** without `close` is closed on the worker.
 - `sys.err` first writes what `sys.out` has stored, so that lines come in order. If standard output is
   a full pipe, a task that writes to `sys.err` waits too.

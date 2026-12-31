@@ -1,0 +1,6 @@
+ten ticks
+later: 12
+called back
+waited: 40
+failed: true
+sum: 5450

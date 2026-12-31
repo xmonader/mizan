@@ -10,7 +10,7 @@ the README.
 - `mizan build` leaves no temporary files behind when it is interrupted.
 - In a native program a call that blocks its thread (a file on a slow disk, a FIFO, a full standard
   output, a name lookup, `Process.run`) stops only its own task; before, timers and other tasks could
-  wait for it. The same for `sleep` in an actor handler.
+  wait for it. The same for a foreign function marked `@blocking`, and for `sleep` in an actor handler.
 - `pkg/brotli`: Brotli decompression with a limit, and compression. `pkg/web`: `compress` sends Brotli to
   clients that take it, else gzip; it replaces `gzip`.
 - `mizan build` leaves no temporary files behind when it is interrupted.

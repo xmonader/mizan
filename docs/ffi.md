@@ -106,6 +106,31 @@ it (C passes a `float` there as a `double`). C checks nothing here: a list that 
 the function reads (a format string, an option number) is undefined behaviour. Not available on
 wasm. The interpreter on macOS AArch64 passes no `double` after `...`.
 
+## Functions that wait: `@blocking`
+
+A foreign function runs on the thread of the task that calls it, and other tasks of that thread wait
+until it returns. Write `@blocking` before one that may take long, because it waits for a disk, a
+device or another process:
+
+```mizan fragment
+foreign "C" lib "c" {
+  @blocking fn tcdrain(fd: CInt) -> CInt
+}
+```
+
+In the parallel schedule of a native build only the calling task then waits
+([parallel.md](parallel.md#calls-that-block)). In the interpreter and the deterministic schedule
+`@blocking` changes nothing.
+
+- The call may be made on **another thread** than the calls before and after it. Do not mark a
+  function that must stay on one thread, or that leaves its result in a variable of the thread
+  (`errno`), and check that the library allows its handles to move between threads.
+- The arguments stay valid during the call, and a contract is checked as for any function.
+- A callback must be of the kind that C keeps, `Kept[Name]`
+  ([below](#callbacks-that-c-keeps)). It runs on that other thread and may do what any callback may.
+  A callback that lives only for the call is refused (`M0129`).
+- It costs about 20 microseconds when the task has to change threads, so do not mark short functions.
+
 ## Constants
 
 A `foreign` block can declare the `#define`d numbers and enum values of a header. With
@@ -373,6 +398,7 @@ assumed at call sites.
 | Variadic C functions (`printf`, `sqlite3_db_config`), a fixed argument list per declaration | supported (interpreter, C, LLVM; not wasm) |
 | Structs: fields of numbers, pointers, nested structs and fixed arrays, checked against a header | supported (interpreter, C, LLVM; not wasm) |
 | Structs by value, up to 16 bytes | supported (C, LLVM; interpreter on x86-64 and AArch64, the latter untested on hardware) |
+| `@blocking`: a function that waits stops only its task | supported (C, LLVM, in the parallel schedule; no effect elsewhere) |
 | Unions, bit-fields, larger structs by value | not yet |
 | Callbacks on the calling thread, during the call or kept in a resource | supported (interpreter, C, LLVM; not wasm). The interpreter runs at most 8 different kept callback types in a program |
 | Callbacks from other threads | not yet |

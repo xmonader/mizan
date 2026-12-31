@@ -1,0 +1,12 @@
+@trusted
+module lib
+
+foreign "C" lib "mzb" {
+  callback Then(data: Ptr[Unit], x: CLong) -> CLong user_data data
+  @blocking fn mzb_later(ms: CInt, data: Ptr[Unit], f: Kept[Then]) -> CLong
+}
+
+pub fn later(ffi: Foreign, ms: Int, f: fn(Int) -> Int) -> Int {
+  let kept = Then.keep(f)
+  mzb_later(ms, data: kept.state(), f: kept)
+}

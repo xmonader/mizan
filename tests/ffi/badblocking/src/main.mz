@@ -1,0 +1,11 @@
+@trusted
+module main
+
+foreign "C" lib "c" {
+  callback Order(a: Ptr[Unit], b: Ptr[Unit]) -> CInt
+  @blocking fn qsort(base: Ptr[Unit], n: CSize, size: CSize, order: Order)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("not reached")
+}
