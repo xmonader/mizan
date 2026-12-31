@@ -1,5 +1,6 @@
 // Unix domain sockets: on the real system under a directory, narrowed like paths of `Fs`, and on
 // `Net.fake()`.
+// only: unix
 // expect-output: real app.sock 0
 // expect-output: client "" -> "app.sock", server "app.sock" -> ""
 // expect-output: echo: hello

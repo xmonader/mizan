@@ -113,7 +113,7 @@ fn a_project_measures_its_own_sources_only() {
     std::fs::write(dir.join("src/main.mz"), source).unwrap();
     let (ok, out) = mizan(&dir, &["test", ".", "--coverage"]);
     assert!(ok, "{out}");
-    let lcov = std::fs::read_to_string(dir.join(".mizan-cache/coverage/lcov.info")).unwrap();
+    let lcov = std::fs::read_to_string(dir.join(".mizan-cache/coverage/lcov.info")).unwrap().replace('\\', "/");
     assert_eq!(lcov.matches("SF:").count(), 1, "{lcov}");
     assert!(lcov.contains("SF:./src/main.mz") || lcov.contains("SF:src/main.mz"), "{lcov}");
     assert!(lcov.contains("DA:5,1") && lcov.contains("DA:8,0"), "{lcov}");
