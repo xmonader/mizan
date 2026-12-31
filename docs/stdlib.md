@@ -392,7 +392,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `is_enabled(level)` | interpreter, C and LLVM; not wasm (`M1004`, through `Clock`) |
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
-| `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
+| `std.compress` | `Deflate`, `Zlib`, `Gzip`, `Zstd`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
 | `std.encoding` | `Hex`, `Base32`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
 | `std.bigint` | `BigInt`, integers of any size; see [below](#stdbigint-and-stddecimal-mizan-both-backends) | both |
 | `std.decimal` | `Decimal` (exact decimals) and `Rounding`; in the same section as `std.bigint` | both |
@@ -754,7 +754,8 @@ spec returns the help text.
 
 ## std.compress (*Mizan*, all backends)
 
-DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) over whole `Bytes` values, written in Mizan.
+DEFLATE (RFC 1951), zlib (RFC 1950), gzip (RFC 1952) and Zstandard (RFC 8878) over whole `Bytes`
+values, written in Mizan.
 
 | Function | Description |
 | --- | --- |
@@ -762,6 +763,8 @@ DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) over whole `Bytes` value
 | `Deflate.compress_with(data, level:)`, `Zlib.compress_with(data, level:)` | `level` is `CompressFast` or `CompressDefault` |
 | `Gzip.compress_with(data, level:, mtime:)` | `mtime` in seconds since 1970; panics outside `0..=4294967295` |
 | `Deflate.decompress(data, max_size:)`, `Zlib.decompress`, `Gzip.decompress` `-> Result[Bytes, CompressError]` | `max_size` is the most bytes that may come out; panics when negative |
+| `Zstd.compress(data) -> Bytes` | one frame, with the size of the data and a checksum |
+| `Zstd.decompress(data, max_size:) -> Result[Bytes, CompressError]` | all frames, joined; skippable ones are passed over |
 | `Gzip.header(data) -> Result[GzipHeader, CompressError]` | `name`, `comment` (`Option[String]`, ISO 8859-1), `extra: Option[Bytes]`, `mtime` of the first member; the compressed data is not looked at |
 
 - `CompressError { message, offset }`: `offset` is a byte offset into the input, where the problem was
@@ -771,7 +774,12 @@ DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) over whole `Bytes` value
   length, a wrong header CRC or reserved gzip flag, and output past `max_size`.
 - Nothing may follow a DEFLATE or zlib stream. `Gzip.decompress` reads every member (`max_size`
   bounds their total) and ignores zero bytes after the last one.
-- zlib preset dictionaries are not supported. There is no streaming interface.
+- zlib preset dictionaries and Zstandard dictionaries are not supported. There is no streaming
+  interface.
+- `Zstd` reads what the `zstd` tool writes, at every level and with `--long`, and checks sizes and
+  checksums. Its compressor is simple and has no levels: on text its output is from a little
+  smaller than that of `zstd -1` to a third larger. Natively, on a busy machine, it compresses
+  about 2 MB/s and decompresses about 17 MB/s.
 - The same input and level give the same bytes. On the inputs tried (text, sources, skewed random
   data) `CompressDefault` output is within 0.1% of the size of `gzip -6` or smaller.
 - Speed on 10 MB of text, natively, on a busy 12-core x86-64 machine: the LLVM backend compressed

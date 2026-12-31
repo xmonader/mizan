@@ -1,0 +1,139 @@
+// Zstandard: frames made by the `zstd` tool 1.5.5, round trips, limits and damaged input.
+// expect-output: -19: 1551 bytes, starts "frame huffman "
+// expect-output: -1: true
+// expect-output: runs: 140000 true
+// expect-output: skippable and two frames: true
+// expect-output: round trips: true
+// expect-output: limit: decompressed data is larger than max_size
+// expect-output: limit of runs: decompressed data is larger than max_size
+// expect-output: checksum: wrong checksum
+// expect-output: not zstd: not a zstd frame
+// expect-output: cut short: all refused
+// expect-output: damaged: all answered
+import std.compress.{Zstd, CompressError}
+import std.encoding.{Base64}
+
+// 1551 bytes of words: Huffman literals with coded weights, sequences with tables of their own.
+const HARD: String = [
+  "KLUv/WQPBb0KALLFERTA69vX/23pCttk2d2ScnNVOWqcG2D51y//L136y8vLJ0IRt0j7EYwCIxRnGYjJ",
+  "+Uprk7bL6Iy0QTq6QS2in1Q97bqiJJ1tgJCoURMVpNB+ByBCwhi7OiEEJAISTQI5NVOSYjXTyTaTs6rX",
+  "kWEzalOSE40SUuQhqrVcUBZ30ldBmhl3OrS6S57VO3fgCjFg+fDdmHMidj/gly9dHZ9VjTz0uVXST1Vd",
+  "UOyIbzJKB0wLl7M60cz6rVkiFB80pWf7FkfxHJs4Zx6ANDidwdaBDmCfVbkUVdiFd6iN4bCamRs1ubKV",
+  "9defN5f5xo+knjPMuW2RdmL6RszjCM9fUhwu1e4fMcAPuwpPJ3rl93ZcTmfd/5pe0y6jXCXf0k1oa14Z",
+  "V+pFYQBMyJ75qR1TMRmc42oNyiNl3IAyM9mvT9RrOquVgY9HTHnQYVPCKcMo8ULFpMKTWQXcVBQi",
+].join(
+  "",
+)
+
+// The same text at level 1, without a checksum.
+const FAST: String = [
+  "KLUv/WAPBX0MADJHFRmwJx14HJJUxAqSth2SrHkypERbTJKCBKYlgBYaU+s+1kn01UmSWvfVffT5fNQ6",
+  "S4wehB4OyFngzA6JKswgEoU6vcc+o+kFRsWPgYqchQwW+yhqoXGAuKhhDxWk0H4HIELEGFodEXREzeE0",
+  "SZsBi9xTRZ7txmdWJDODfmPseEI5y1vJBosspIuJkpuWJOaUg4FKHqoyqJmdNGdwJw5/EvdEgAsqRNgY",
+  "Tp0Y6VuNseC0TDsMKFPBAzVeujTq2dLwNuwwfRKSrXfZLjTAD/teAKc4uauv0POHHKM39cZFRgwXWjIw",
+  "azEImOoLIu8jUHMA1lzZhEvlDhT3676P90nhC9DxrALZ4LfL1scm06/puV7YkamCKBd/0UxyYJ/aCVS9",
+  "bmZsXlwtRDd+BS7ixD3y4lfJviuX8sp6F8IOGyH5mylodbe5uD5Hy2zf6tfsJHoVyS1FCVRNrTvw5Ftz",
+  "2njUUbhfzfeBD7+Vi+RI+9kpT++n+gAB907sL32NB44Z+TmoRyhLGZESQSoqFW7yKg==",
+].join(
+  "",
+)
+
+// 140000 times `a`.
+const RUNS: String = "KLUv/aTgIgIATAAACGEBAPz/ORACAxcBYb0CEtE="
+
+fn frame(text: String) -> Bytes = Base64.decode(text).or(Bytes.empty())
+
+fn why(r: Result[Bytes, CompressError]) -> String = match r {
+  Ok(d) => "decoded ${d.len()} bytes"
+  Err(e) => e.message
+}
+
+fn plain(data: Bytes) -> Bytes = Zstd.decompress(data, max_size: 1000000).or(Bytes.empty())
+
+// A number below `n`, the same in every backend.
+fn draw(inout state: Int, n: Int) -> Int {
+  state = (state * 1103515245 + 12345) % 2147483648
+  state / 65536 % n
+}
+
+fn made(length: Int, kinds: Int, inout state: Int) -> Bytes {
+  var out = Bytes.empty()
+  while out.len() < length {
+    if out.len() > 20 and draw(inout state, n: 3) == 0 {
+      let back = 1 + draw(inout state, n: out.len().min(3000))
+      for i in 0..<3 + draw(inout state, n: 30) {
+        out.push(out[out.len() - back])
+      }
+    } else {
+      out.push(draw(inout state, n: kinds))
+    }
+  }
+  out
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let text = plain(frame(HARD))
+  out.print_line("-19: ${text.len()} bytes, starts \"${text.slice(0, 14).to_text_lossy()}\"")
+  out.print_line("-1: ${plain(frame(FAST)) == text}")
+  let runs = plain(frame(RUNS))
+  out.print_line("runs: ${runs.len()} ${runs == Bytes.from_text("a".repeat(140000))}")
+  var two = Bytes.from_list([80, 42, 77, 24, 3, 0, 0, 0, 1, 2, 3]).or(Bytes.empty())
+  two.append(frame(HARD))
+  two.append(frame(FAST))
+  var both = text
+  both.append(text)
+  out.print_line("skippable and two frames: ${plain(two) == both}")
+  var state = 5
+  var same = true
+  for (length, kinds) in [
+    (0, 1),
+    (1, 1),
+    (7, 3),
+    (63, 2),
+    (64, 5),
+    (300, 4),
+    (1100, 30),
+    (5000, 256),
+    (20000, 100),
+    (140000, 3),
+    (9000, 200),
+  ] {
+    let data = made(length, kinds: kinds, state: inout state)
+    if Zstd.decompress(Zstd.compress(data), max_size: data.len()) != Ok(data) { same = false }
+  }
+  out.print_line("round trips: ${same}")
+  out.print_line("limit: ${why(Zstd.decompress(frame(HARD), max_size: 1550))}")
+  out.print_line("limit of runs: ${why(Zstd.decompress(frame(RUNS), max_size: 1000))}")
+  var wrong = frame(HARD)
+  wrong[wrong.len() - 1] = (wrong[wrong.len() - 1] + 1) % 256
+  out.print_line("checksum: ${why(Zstd.decompress(wrong, max_size: 2000))}")
+  out.print_line("not zstd: ${why(Zstd.decompress(Bytes.from_text("plain text"), max_size: 100))}")
+  var accepted = 0
+  for data in [frame(HARD), frame(FAST), frame(RUNS)] {
+    for n in 0..<data.len() {
+      if Zstd.decompress(data.take(n), max_size: 1000000).is_ok() { accepted += 1 }
+    }
+  }
+  out.print_line("cut short: ${if accepted == 0 { "all refused" } else { "${accepted} accepted" }}")
+  // Change bytes: every result is data within the limit or an error.
+  var answered = 0
+  let frames = [
+    frame(HARD),
+    frame(FAST),
+    frame(RUNS),
+    Zstd.compress(made(400, kinds: 9, state: inout state)),
+  ]
+  for i in 0..<120 {
+    var damaged = frames[i % 4]
+    for j in 0..<1 + draw(inout state, n: 4) {
+      let at = draw(inout state, n: damaged.len())
+      damaged[at] = draw(inout state, n: 256)
+    }
+    match Zstd.decompress(damaged, max_size: 400000) {
+      Ok(d) => if d.len() <= 400000 { answered += 1 }
+      Err(_) => { answered += 1 }
+    }
+  }
+  out.print_line("damaged: ${if answered == 120 { "all answered" } else { "${answered}" }}")
+}

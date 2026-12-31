@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.compress` has Zstandard: `Zstd.compress` and `Zstd.decompress` with a size limit.
 - `pkg/html`: an HTML5 parser, CSS selectors, writing and an allow-list sanitiser.
 - A type that lacks a trait gives one error, with the reason down to the innermost type: "`List[T]`
   implements `Show` only when `T` does, and `Opaque` does not".
