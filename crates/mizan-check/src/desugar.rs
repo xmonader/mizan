@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet};
 
 /// `SCREAMING_CASE`: at least one uppercase letter, and only uppercase letters, digits and `_`.
 pub fn is_const_name(n: &str) -> bool {
+    // Two modules with one constant: `text::WIDTH`.
+    let n = crate::names::plain(n);
     n.chars().any(|c| c.is_ascii_uppercase()) && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 

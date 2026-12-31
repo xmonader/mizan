@@ -1,0 +1,5 @@
+module text
+
+pub const WIDTH: Int = 4
+
+pub fn w() -> Int = WIDTH

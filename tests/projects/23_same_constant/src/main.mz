@@ -1,0 +1,9 @@
+module main
+
+import text.{w}
+
+const WIDTH: Int = 1
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${w()} ${WIDTH}")
+}
