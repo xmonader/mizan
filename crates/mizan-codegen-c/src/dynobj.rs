@@ -28,7 +28,8 @@ impl<'a> Gen<'a> {
         if entries.is_empty() {
             entries.push("(MzAnyFn)0".into());
         }
-        let name = format!("VT{}", self.next());
+        // Not a number from `next`, which counts within one C function.
+        let name = names::unique(&mut self.symbols, format!("mz_vt_{}", ident(&format!("{tr}__{t}"))));
         let _ = writeln!(self.globals, "static const MzAnyFn {name}_m[] = {{{}}};", entries.join(", "));
         let _ = writeln!(self.globals, "static const MzVt {name} = {{{}, {name}_m}};", cstr(&t.to_string()));
         self.vtables.insert(key, name.clone());
@@ -76,7 +77,7 @@ impl<'a> Gen<'a> {
         if let Some(c) = self.thunks.get(&key) {
             return Some((m, c.clone()));
         }
-        let c = format!("dt{}_{}_{}", self.next(), ident(tr), ident(name));
+        let c = names::unique(&mut self.symbols, format!("dt_{}_{}", ident(tr), ident(name)));
         let sig = Self::sig(m, &c, &Sig::default(), None);
         let mut ps: Vec<&str> = m.params.iter().map(|p| if p.inout { "V *" } else { "V" }).collect();
         ps.push("const char *");
