@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 mod audit;
 mod build;
+mod coverage;
 mod doc;
 mod repl;
 
@@ -19,7 +20,9 @@ const USAGE: &str = "usage:
   mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
                                                   for the Lean reference checker (proof/RefMain.lean)
   mizan test <file.mz|project> [--format json] [--trust-proofs] [--elide-proved-checks]
-                                          run `test` blocks and property-check trait laws
+             [--coverage] [--coverage-out dir]
+                                          run `test` blocks and property-check trait laws; --coverage
+                                          reports the lines and branches that ran (docs/coverage.md)
   mizan repl                              interactive session (reads stdin; :help for commands)
   mizan lsp                               run the language server (LSP over stdin/stdout)
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
@@ -138,6 +141,22 @@ fn real_main() -> u8 {
     }
     let cmd = args.remove(0);
     let file = args.remove(0);
+    let mut coverage_out = None;
+    if cmd == "test" {
+        if let Some(i) = args.iter().position(|a| a == "--coverage-out") {
+            if i + 1 >= args.len() {
+                eprintln!("error: `--coverage-out` needs a directory");
+                return 1;
+            }
+            coverage_out = Some(std::path::PathBuf::from(args.remove(i + 1)));
+            args.remove(i);
+        }
+        if let Some(i) = args.iter().position(|a| a == "--coverage") {
+            args.remove(i);
+            let base = if std::path::Path::new(&file).is_dir() { std::path::Path::new(&file) } else { std::path::Path::new(".") };
+            coverage_out.get_or_insert_with(|| base.join(".mizan-cache").join("coverage"));
+        }
+    }
     let mut json = false;
     if cmd != "run" {
         if let Some(i) = args.iter().position(|a| a == "--format") {
@@ -259,6 +278,10 @@ fn real_main() -> u8 {
         }
         _ => {
             let mut it = Interp::new(&mods, &info, &sm, out, args);
+            let measured = coverage_out.map(|dir| (std::sync::Arc::new(coverage::measure(&mods, &sm, std::path::Path::new(&file))), dir));
+            if let Some((c, _)) = &measured {
+                it.set_coverage(c.clone());
+            }
             let (mut passed, mut failed, mut skipped) = (0, 0, 0);
             let tests = it.run_tests();
             let laws = it.run_laws(LAW_SEED, LAW_CASES);
@@ -296,6 +319,16 @@ fn real_main() -> u8 {
                 }
             }
             let _ = writeln!(o, "{passed} passed, {failed} failed, {skipped} skipped");
+            let _ = o.flush();
+            if let Some((c, dir)) = &measured {
+                match coverage::report(c, &sm, dir) {
+                    Ok(index) => println!("report: {} (and lcov.info beside it)", index.display()),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return 1;
+                    }
+                }
+            }
             u8::from(failed > 0)
         }
     }

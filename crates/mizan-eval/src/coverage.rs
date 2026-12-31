@@ -1,0 +1,180 @@
+//! Line and branch coverage of an interpreted run (`mizan test --coverage`).
+//!
+//! The points are found before the run: the statements of every function and the branches of
+//! every `if`, `match` and `select`. The interpreter counts them by the address of their node,
+//! which stays where it is while the program runs. Tasks and `par_map` workers share the
+//! counters.
+use mizan_syntax::ast::*;
+use mizan_syntax::Span;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Point {
+    span: Span,
+    /// Does it stand for its line? A branch that is a block does not: its statements do.
+    line: bool,
+    /// The `if`, `match` or `select` it is a way out of, and which.
+    branch: Option<(u32, u32)>,
+}
+
+#[derive(Default)]
+pub struct Coverage {
+    points: Vec<Point>,
+    by_node: HashMap<usize, u32>,
+    counts: Vec<AtomicU64>,
+    groups: u32,
+}
+
+/// The key of the way out of an `if` that has no `else`.
+pub(crate) fn no_else(e: &Expr) -> usize {
+    e as *const Expr as usize | 1
+}
+
+pub(crate) fn expr_key(e: &Expr) -> usize {
+    e as *const Expr as usize
+}
+
+pub(crate) fn stmt_key(s: &Stmt) -> usize {
+    s as *const Stmt as usize
+}
+
+/// How often the code of one source line ran, and the ways each branch on it went.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub hits: u64,
+    /// Is there code here, not only a branch?
+    pub code: bool,
+    /// Per `if`, `match` or `select` that starts a way out on this line: `(group, way, hits)`.
+    pub branches: Vec<(u32, u32, u64)>,
+}
+
+impl Coverage {
+    /// The points of the functions of `modules` in the source files that `wanted` accepts, except
+    /// where `generated` says the code is a macro's. Tests and laws are not measured.
+    pub fn new(modules: &[Module], wanted: &dyn Fn(u16) -> bool, generated: &dyn Fn(Span) -> bool) -> Coverage {
+        let mut c = Coverage::default();
+        for m in modules {
+            for it in &m.items {
+                if wanted(it.span.file) {
+                    c.item(it, generated);
+                }
+            }
+        }
+        c.counts = c.points.iter().map(|_| AtomicU64::new(0)).collect();
+        c
+    }
+
+    fn item(&mut self, it: &Item, generated: &dyn Fn(Span) -> bool) {
+        match &it.kind {
+            ItemKind::Fn(f) => self.function(f, generated),
+            ItemKind::Impl(im) => im.methods.iter().for_each(|f| self.function(f, generated)),
+            // A trait method with a body is a default that impls may run.
+            ItemKind::Trait(t) => t.methods.iter().for_each(|f| self.function(f, generated)),
+            ItemKind::Actor(a) => a.handlers.iter().for_each(|f| self.function(f, generated)),
+            ItemKind::Record(r) => r.drop.iter().for_each(|b| self.walk(b, generated)),
+            ItemKind::Attr { item, .. } => self.item(item, generated),
+            _ => {}
+        }
+    }
+
+    fn function(&mut self, f: &FnDecl, generated: &dyn Fn(Span) -> bool) {
+        let Some(body) = &f.body else { return };
+        if !matches!(body.kind, ExprKind::Block(_)) {
+            self.point(expr_key(body), body.span, true, None, generated);
+        }
+        self.walk(body, generated);
+    }
+
+    fn point(&mut self, key: usize, span: Span, line: bool, branch: Option<(u32, u32)>, generated: &dyn Fn(Span) -> bool) {
+        if span.line == 0 || generated(span) {
+            return;
+        }
+        match self.by_node.get(&key) {
+            // An arm that is also a lambda's or a function's body: one point, both facts.
+            Some(&i) => {
+                let p = &mut self.points[i as usize];
+                p.line |= line;
+                p.branch = p.branch.or(branch);
+            }
+            None => {
+                self.by_node.insert(key, self.points.len() as u32);
+                self.points.push(Point { span, line, branch });
+            }
+        }
+    }
+
+    /// A way out of a branch whose code is `e`.
+    fn way(&mut self, e: &Expr, group: u32, way: u32, generated: &dyn Fn(Span) -> bool) {
+        let line = !matches!(e.kind, ExprKind::Block(_));
+        self.point(expr_key(e), e.span, line, Some((group, way)), generated);
+    }
+
+    fn walk(&mut self, e: &Expr, generated: &dyn Fn(Span) -> bool) {
+        match &e.kind {
+            ExprKind::Block(stmts) => {
+                for s in stmts {
+                    self.point(stmt_key(s), s.span, true, None, generated);
+                }
+            }
+            ExprKind::If { then, els, .. } => {
+                let group = self.groups;
+                self.groups += 1;
+                self.way(then, group, 0, generated);
+                match els {
+                    Some(x) => self.way(x, group, 1, generated),
+                    None => self.point(no_else(e), e.span, false, Some((group, 1)), generated),
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                let group = self.groups;
+                self.groups += 1;
+                for (i, arm) in arms.iter().enumerate() {
+                    if arms.len() > 1 {
+                        self.way(&arm.body, group, i as u32, generated);
+                    } else {
+                        self.point(expr_key(&arm.body), arm.body.span, true, None, generated);
+                    }
+                }
+            }
+            ExprKind::Select { arms } => {
+                let group = self.groups;
+                self.groups += 1;
+                for (i, arm) in arms.iter().enumerate() {
+                    self.way(&arm.body, group, i as u32, generated);
+                }
+            }
+            ExprKind::Lambda { body, .. } if !matches!(body.kind, ExprKind::Block(_)) => self.point(expr_key(body), body.span, true, None, generated),
+            _ => {}
+        }
+        each_child(e, &mut |x| self.walk(x, generated));
+    }
+
+    #[inline]
+    pub(crate) fn hit(&self, key: usize) {
+        if let Some(&i) = self.by_node.get(&key) {
+            self.counts[i as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The counts by source file and line.
+    pub fn lines(&self) -> std::collections::BTreeMap<u16, std::collections::BTreeMap<u32, Line>> {
+        let mut out: std::collections::BTreeMap<u16, std::collections::BTreeMap<u32, Line>> = Default::default();
+        for (p, n) in self.points.iter().zip(&self.counts) {
+            let n = n.load(Ordering::Relaxed);
+            let l = out.entry(p.span.file).or_default().entry(p.span.line).or_default();
+            if p.line {
+                l.code = true;
+                l.hits = l.hits.max(n);
+            }
+            if let Some((group, way)) = p.branch {
+                l.branches.push((group, way, n));
+            }
+        }
+        for lines in out.values_mut() {
+            for l in lines.values_mut() {
+                l.branches.sort_unstable();
+            }
+        }
+        out
+    }
+}

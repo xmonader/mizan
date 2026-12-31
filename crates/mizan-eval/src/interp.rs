@@ -2,6 +2,7 @@
 //! run time everything the language promises to check in Checked mode: overflow, bounds,
 //! contracts, invariants, refinements and loop measures.
 use mizan_check::names::{self, plain};
+use crate::coverage::{expr_key, no_else, stmt_key, Coverage};
 use crate::value::*;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
@@ -200,6 +201,8 @@ pub struct Interp<'a> {
     std: Rc<RefCell<stdlib::StdState>>,
     /// Slots of `env` that own a resource, innermost last (docs/resources.md).
     owned: Vec<usize>,
+    /// Counts what runs, for `mizan test --coverage`.
+    coverage: Option<Arc<Coverage>>,
 }
 
 #[path = "stdlib.rs"]
@@ -443,6 +446,7 @@ impl<'a> Interp<'a> {
             me: 0,
             select_turn: HashMap::new(),
             owned: Vec::new(),
+            coverage: None,
             std: Default::default(),
         };
         for m in modules {
@@ -1343,7 +1347,15 @@ impl<'a> Interp<'a> {
     }
 
     // ===== expressions =====
+    /// Count what runs from now on in `c`.
+    pub fn set_coverage(&mut self, c: Arc<Coverage>) {
+        self.coverage = Some(c);
+    }
+
     pub fn eval(&mut self, e: &'a Expr) -> R<'a, Value<'a>> {
+        if let Some(c) = &self.coverage {
+            c.hit(expr_key(e));
+        }
         let v = self.eval_kind(e)?;
         if let Some(Ty::Named(alias, targs)) = self.info.ann.narrow.get(&e.id) {
             if let Err(m) = self.refine_ok(alias, targs, &v, e.span)? {
@@ -1540,6 +1552,9 @@ impl<'a> Interp<'a> {
                 } else if let Some(x) = els {
                     self.eval(x)
                 } else {
+                    if let Some(c) = &self.coverage {
+                        c.hit(no_else(e));
+                    }
                     Ok(Value::Unit)
                 }
             }
@@ -1717,6 +1732,9 @@ impl<'a> Interp<'a> {
     fn block(&mut self, stmts: &'a [Stmt]) -> R<'a, Value<'a>> {
         let mut last = Value::Unit;
         for (i, s) in stmts.iter().enumerate() {
+            if let Some(c) = &self.coverage {
+                c.hit(stmt_key(s));
+            }
             match &s.kind {
                 StmtKind::Expr(x) => {
                     let v = self.statement(x)?;
@@ -2668,6 +2686,7 @@ impl<'a> Interp<'a> {
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
+            coverage: self.coverage.clone(),
         }
     }
 
@@ -2702,6 +2721,7 @@ impl<'a> Interp<'a> {
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: self.std.clone(),
+            coverage: self.coverage.clone(),
         }
     }
 
