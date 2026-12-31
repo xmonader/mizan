@@ -221,6 +221,9 @@ pub struct Interp<'a> {
 #[path = "lower.rs"]
 mod lower;
 
+#[path = "quick.rs"]
+mod quick;
+pub use quick::Pure;
 #[path = "stdlib.rs"]
 mod stdlib;
 
@@ -784,6 +787,7 @@ impl<'a> Interp<'a> {
         for (i, a) in &args.items {
             let v = match a {
                 ArgCode::Value(n) => self.eval(n),
+                ArgCode::Place(_) if args.variables => Ok(Value::Unit),
                 ArgCode::Place(p) => self.place(p).map(|place| {
                     places.push(InOut { param: *i as usize, place });
                     Value::Unit
@@ -804,6 +808,14 @@ impl<'a> Interp<'a> {
 
     #[inline(never)]
     fn call(&mut self, c: &Call<'a>, span: Span) -> R<Value<'a>> {
+        if c.args.lends && c.args.variables {
+            let base = self.push_args(&c.args, &mut Vec::new())?;
+            self.swap_lent(&c.args, base);
+            let r = self.call_frame(c.inst, base, span);
+            self.swap_lent(&c.args, base);
+            self.stack.truncate(base);
+            return r;
+        }
         if c.args.lends {
             let mut places = Vec::new();
             let base = self.push_args(&c.args, &mut places)?;
@@ -813,6 +825,15 @@ impl<'a> Interp<'a> {
         let r = self.call_frame(c.inst, base, span);
         self.stack.truncate(base);
         r
+    }
+
+    /// What `lend` does for whole variables: move each into the frame of the callee at `base`, or back.
+    fn swap_lent(&mut self, args: &Args<'a>, base: usize) {
+        for (i, a) in &args.items {
+            if let ArgCode::Place(p) = a {
+                self.stack.swap(self.base + p.slot as usize, base + *i as usize);
+            }
+        }
     }
 
     /// Make `call` with `places` lent to its `inout` parameters; the other arguments are in the
@@ -1315,6 +1336,11 @@ impl<'a> Interp<'a> {
 
     /// An `Int`.
     fn int(&mut self, n: &Node<'a>) -> R<i64> {
+        if n.quick {
+            if let Some(i) = self.quick_int(n) {
+                return Ok(i);
+            }
+        }
         match &n.op {
             Op::Int(i) => Ok(*i),
             Op::Local(i) => Ok(int(&self.stack[self.base + *i as usize])),
@@ -1332,39 +1358,32 @@ impl<'a> Interp<'a> {
 
     #[inline]
     fn int_arith(&self, op: BinOp, x: i64, y: i64, span: Span) -> R<i64> {
-        let r = match op {
-            BinOp::Add => x.checked_add(y),
-            BinOp::Sub => x.checked_sub(y),
-            BinOp::Mul => x.checked_mul(y),
-            BinOp::Div if y != 0 => x.checked_div(y),
-            BinOp::Rem if y != 0 => x.checked_rem(y),
-            BinOp::Div | BinOp::Rem => return self.panic(span, format!("division by zero: {x} {} 0", op.symbol())),
-            BinOp::AddWrap => Some(x.wrapping_add(y)),
-            BinOp::SubWrap => Some(x.wrapping_sub(y)),
-            BinOp::MulWrap => Some(x.wrapping_mul(y)),
-            BinOp::AddSat | BinOp::SubSat | BinOp::MulSat => Some(Self::int_saturating(op, x, y)),
-            _ => None,
-        };
-        match r {
+        match quick::int_op(op, x, y) {
             Some(v) => Ok(v),
-            None => self.panic(span, format!("integer overflow: {x} {} {y}", op.symbol())),
+            None => self.no_int(op, x, y, span),
+        }
+    }
+
+    #[cold]
+    fn no_int(&self, op: BinOp, x: i64, y: i64, span: Span) -> R<i64> {
+        match op {
+            BinOp::Div | BinOp::Rem if y == 0 => self.panic(span, format!("division by zero: {x} {} 0", op.symbol())),
+            _ => self.panic(span, format!("integer overflow: {x} {} {y}", op.symbol())),
         }
     }
 
     /// Is it `true`?
     fn bool(&mut self, n: &Node<'a>) -> R<bool> {
+        if n.quick {
+            if let Some(b) = self.quick_bool(n) {
+                return Ok(b);
+            }
+        }
         match &n.op {
             Op::IntCmp(op, x) => {
                 let a = self.int(&x[0])?;
                 let b = self.int(&x[1])?;
-                Ok(match op {
-                    BinOp::Eq => a == b,
-                    BinOp::Ne => a != b,
-                    BinOp::Lt => a < b,
-                    BinOp::Le => a <= b,
-                    BinOp::Gt => a > b,
-                    _ => a >= b,
-                })
+                Ok(quick::int_cmp(*op, a, b))
             }
             Op::And(x) => Ok(self.bool(&x[0])? && self.bool(&x[1])?),
             Op::Or(x) => Ok(self.bool(&x[0])? || self.bool(&x[1])?),
@@ -1374,6 +1393,11 @@ impl<'a> Interp<'a> {
     }
 
     pub(crate) fn eval(&mut self, n: &Node<'a>) -> R<Value<'a>> {
+        if n.quick {
+            if let Some(v) = self.quick(n) {
+                return Ok(v);
+            }
+        }
         match &n.op {
             Op::Unit => Ok(Value::Unit),
             Op::Bool(b) => Ok(Value::Bool(*b)),
@@ -1863,9 +1887,16 @@ impl<'a> Interp<'a> {
             }
             Step::SetInt(i, op, x, span) => {
                 let at = self.base + *i as usize;
-                let a = int(&self.stack[at]);
-                let b = self.int(x)?;
-                self.stack[at] = Value::Int(self.int_arith(*op, a, b, *span)?);
+                match self.stack[at].clone() {
+                    Value::Int(a) => {
+                        let b = self.int(x)?;
+                        self.stack[at] = Value::Int(self.int_arith(*op, a, b, *span)?);
+                    }
+                    a => {
+                        let b = self.eval(x)?;
+                        self.stack[at] = self.arith(*op, a, b, *span)?;
+                    }
+                }
             }
             Step::Append(x) => self.append(&x.0, &x.1)?,
             Step::Assign(a) => self.assign(a)?,
@@ -1886,6 +1917,59 @@ impl<'a> Interp<'a> {
     #[inline(never)]
     fn assign(&mut self, a: &Assign<'a>) -> R<()> {
         let target = a.place.span;
+        let slot = self.base + a.place.slot as usize;
+        match (a.simple, &*a.place.path) {
+            (Simple::Fields, path) => {
+                let none = Keys::default();
+                let v = match a.op {
+                    None => Some(self.eval(&a.value)?),
+                    Some(op) => match nav(&self.stack[slot], path, &none) {
+                        Ok(Value::Int(x)) => {
+                            let x = *x;
+                            let y = self.int(&a.value)?;
+                            Some(Value::Int(self.int_arith(op, x, y, a.span)?))
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(v) = v {
+                    match nav_mut(&mut self.stack[slot], path, &none) {
+                        Ok(at) => *at = v,
+                        Err(m) => return self.panic(target, m),
+                    }
+                    return Ok(());
+                }
+            }
+            (Simple::Element, [Way::Index(i)]) if a.op.is_none() && matches!(self.stack[slot], Value::List(_)) => {
+                let i = self.int(i)?;
+                let v = self.eval(&a.value)?;
+                match index_mut(&mut self.stack[slot], &Key(Value::Int(i), None)) {
+                    Ok(at) => *at = v,
+                    Err(m) => return self.panic(target, m),
+                }
+                return Ok(());
+            }
+            (Simple::Element, [Way::Index(i)]) if matches!(self.stack[slot], Value::List(_)) => {
+                // Only for a list of `Int`, whose elements are read and written without a copy.
+                let quick = match (&self.stack[slot], &i.op) {
+                    (Value::List(l), Op::Int(_) | Op::Local(_)) => self.quick_int(i).and_then(|i| usize::try_from(i).ok()).and_then(|i| match l.get(i) {
+                        Some(Value::Int(x)) => Some((i, *x)),
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                if let (Some((i, x)), Some(op)) = (quick, a.op) {
+                    let y = self.int(&a.value)?;
+                    let v = Value::Int(self.int_arith(op, x, y, a.span)?);
+                    match index_mut(&mut self.stack[slot], &Key(Value::Int(i as i64), None)) {
+                        Ok(at) => *at = v,
+                        Err(m) => return self.panic(target, m),
+                    }
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
         let mut place = self.place(&a.place)?;
         let nv = match a.op {
             None => self.eval(&a.value)?,
@@ -2057,6 +2141,22 @@ impl<'a> Interp<'a> {
 
     #[inline(never)]
     fn call_builtin_mut(&mut self, b: &BuiltinMut<'a>, span: Span) -> R<Value<'a>> {
+        if b.list_end {
+            let new = match b.args.first() {
+                Some(x) => Some(self.eval(x)?),
+                None => None,
+            };
+            let at = nav_mut(&mut self.stack[self.base + b.place.slot as usize], &b.place.path, &Keys::default());
+            return match (at, new) {
+                (Ok(Value::List(l)), Some(v)) => {
+                    Rc::make_mut(l).push(v);
+                    Ok(Value::Unit)
+                }
+                (Ok(Value::List(l)), None) => Ok(Rc::make_mut(l).pop().map_or_else(none, some)),
+                (Err(m), _) => self.panic(span, m),
+                _ => self.panic(span, format!("internal error: bad mutating method `{}`", b.name)),
+            };
+        }
         let mut place = self.place(&b.place)?;
         let vals = self.values(&b.args)?;
         self.norm_place(&mut place, span)?;

@@ -20,6 +20,16 @@ Lowering settles what does not change while the program runs:
   drops, an operand that is an `Int`) is in the node, and so are the coverage points. A node
   without such a note costs nothing.
 
+## Shortcuts
+
+- Expressions that only read variables and compute, such as `i < xs.len() and xs[i] != 0`, are
+  marked when they are lowered and computed on borrowed values (`quick.rs`). That code cannot
+  change anything, so for whatever is rare or would panic it gives up, and the expression is
+  evaluated from the start in the general way.
+- Assignments to a variable, a field or a list element, `push` and `pop`, and calls that lend whole
+  variables do not build a place first, unless a record's invariant or a refinement has to be
+  checked afterwards.
+
 ## Why this design
 
 The interpreter used to walk the syntax tree with the variables in a list of names. In a profile
@@ -34,7 +44,7 @@ Only the lowered tree was built and measured. The speeds of the others are estim
 | | Speed against the old walk | Cost to keep |
 | --- | --- | --- |
 | Tables beside the syntax tree: notes and slots by node number | estimate: 3 times | smallest change, but a generic function has one node for all its types, so types and methods are still found at each call |
-| **A lowered tree** | measured: 5 times fewer instructions for calls, 1.8 to 4.8 times for the other running programs in `bench/interp` | one more pass; a new construct needs a case in `lower.rs` and one in `interp.rs` |
+| **A lowered tree** | measured, before the shortcuts: 5 times fewer instructions for calls, 1.8 to 4.8 times for the other running programs in `bench/interp` | one more pass; a new construct needs a case in `lower.rs` and one in `interp.rs` |
 | Closures, one for each node | estimate: as the lowered tree | the same pass; harder to read, and no way to look inside a node for shortcuts |
 | Bytecode with registers | estimate: up to twice the lowered tree | a compiler with jumps, and drops, panics and `inout` places written out as instructions |
 

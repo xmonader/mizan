@@ -9,6 +9,7 @@
 //! Everything here belongs to a [`Program`], which only grows, and refers to other parts of it with
 //! [`Ref`]. The interpreters of a program (its tasks and `par_map` workers) share it.
 use crate::coverage::Coverage;
+use crate::interp::Pure;
 use mizan_check::{CheckOutput, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{SourceMap, Span};
@@ -167,6 +168,8 @@ pub struct ActorCode<'a> {
 }
 
 pub struct Node<'a> {
+    /// The whole of an expression that `quick.rs` computes.
+    pub quick: bool,
     pub op: Op<'a>,
     pub span: Span,
 }
@@ -286,6 +289,9 @@ pub struct Args<'a> {
     pub in_order: bool,
     /// Is any of them a place?
     pub lends: bool,
+    /// Are the places whole variables, with nothing to check after the call? Only for a [`Call`],
+    /// which then exchanges them with the callee's parameters.
+    pub variables: bool,
     pub items: Box<[(u32, ArgCode<'a>)]>,
 }
 
@@ -313,12 +319,15 @@ pub struct CallDyn<'a> {
 
 pub struct Builtin<'a> {
     pub name: &'a str,
+    pub pure: Pure,
     pub recv: Node<'a>,
     pub args: Box<[Node<'a>]>,
 }
 
 pub struct BuiltinMut<'a> {
     pub name: &'a str,
+    /// `push` or `pop` of a list that is a variable or a field, with nothing to check after it.
+    pub list_end: bool,
     pub place: PlaceCode<'a>,
     pub args: Box<[Node<'a>]>,
     pub owned: bool,
@@ -407,8 +416,19 @@ pub struct Assign<'a> {
     pub value: Node<'a>,
     /// The old value is a resource, which drops.
     pub drop_old: bool,
+    pub simple: Simple,
     /// Of the whole statement.
     pub span: Span,
+}
+
+/// Places with a shorter way to assign to them: nothing to drop or to check, and
+#[derive(Clone, Copy, PartialEq)]
+pub enum Simple {
+    No,
+    /// only fields on the way from the variable, or
+    Fields,
+    /// an element of a variable (which may turn out to be a map).
+    Element,
 }
 
 /// A place: a variable and the way from it.

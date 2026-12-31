@@ -4,7 +4,7 @@
 //! which variable is in which slot: a binding takes the next slot, and the end of its scope gives
 //! it back. The arguments of a call are evaluated right into the frame of the callee, on top of the
 //! caller's, so they take slots too while the ones after them are evaluated.
-use super::{free_idents, ints, type_key};
+use super::{free_idents, ints, type_key, Pure};
 use crate::code::*;
 use crate::coverage::{expr_key, no_else, stmt_key, way_keys};
 use mizan_check::{Res, Ty};
@@ -338,11 +338,11 @@ impl<'p, 'a> Lower<'p, 'a> {
     }
 
     fn node(&self, op: Op<'a>, span: Span) -> Node<'a> {
-        Node { op, span }
+        Node { quick: false, op, span }
     }
 
     fn fail(&self, span: Span, why: impl Into<String>) -> Node<'a> {
-        Node { op: Op::Fail(why.into().into()), span }
+        Node { quick: false, op: Op::Fail(why.into().into()), span }
     }
 
     fn func(&self, f: FuncRef<'a>) -> Op<'a> {
@@ -381,7 +381,7 @@ impl<'p, 'a> Lower<'p, 'a> {
             Some(n) => n,
             None => {
                 let op = self.op(e);
-                self.node(op, e.span)
+                self.quicken(e, op)
             }
         };
         if let Some(Ty::Named(alias, targs)) = ann.narrow.get(&e.id) {
@@ -395,6 +395,38 @@ impl<'p, 'a> Lower<'p, 'a> {
             Some(i) => self.node(Op::Hit(i, Box::new(n)), e.span),
             None => n,
         }
+    }
+
+    /// The node of `op`, the code of `e`. It is quick (quick.rs) if its parts are, which then are no
+    /// quick expressions of their own.
+    fn quicken(&self, e: &Expr, op: Op<'a>) -> Node<'a> {
+        let mut node = self.node(op, e.span);
+        // A part that is read where it is stored.
+        let place = |n: &Node| matches!(n.op, Op::Local(_)) || n.quick && matches!(n.op, Op::Field(_) | Op::Index(_));
+        let quick = |n: &Node| n.quick || matches!(n.op, Op::Local(_) | Op::Int(_) | Op::Bool(_) | Op::Str(_));
+        let ty = |e: &Expr| self.base_type(e);
+        let parts: Vec<&mut Node<'a>> = match (&mut node.op, &e.kind) {
+            (Op::IntBin(_, x) | Op::IntCmp(_, x) | Op::And(x) | Op::Or(x), _) if x.iter().all(quick) => x.iter_mut().collect(),
+            (Op::Bin(BinOp::Eq | BinOp::Ne, x), ExprKind::Binary(_, l, r)) if x.iter().all(quick) && ty(l) == Some(Ty::Str) && ty(r) == Some(Ty::Str) => x.iter_mut().collect(),
+            (Op::Not(x), _) if quick(x) => vec![x],
+            (Op::Field(x), ExprKind::Field { recv, .. }) if place(&x.0) => match ty(recv) {
+                Some(Ty::Tuple(_)) => vec![&mut x.0],
+                Some(Ty::Named(n, _)) if self.p.records.contains_key(n.as_str()) => vec![&mut x.0],
+                _ => return node,
+            },
+            (Op::Index(x), ExprKind::Index { recv, .. }) if place(&x[0]) && quick(&x[1]) => match ty(recv) {
+                Some(Ty::List(_)) => x.iter_mut().collect(),
+                Some(Ty::Map(..)) if !self.p.order_keys => x.iter_mut().collect(),
+                _ => return node,
+            },
+            (Op::Builtin(b), _) if b.pure != Pure::No && b.args.iter().all(quick) && (place(&b.recv) || matches!(b.pure, Pure::Int(_)) && quick(&b.recv)) => {
+                std::iter::once(&mut b.recv).chain(b.args.iter_mut()).collect()
+            }
+            _ => return node,
+        };
+        parts.into_iter().for_each(|n| n.quick = false);
+        node.quick = true;
+        node
     }
 
     /// The code of an expression that only stands for another one, whose place it panics at.
@@ -739,11 +771,18 @@ impl<'p, 'a> Lower<'p, 'a> {
         let slot = place.slot;
         match op {
             None if bare => return Step::Set(slot, self.expr(value)),
-            Some(op) if bare && self.is_int(target) && self.is_int(value) => return Step::SetInt(slot, op, self.expr(value), span),
+            // The checker notes no type for a target that is a variable: `SetInt` looks.
+            Some(op) if bare && self.is_int(value) => return Step::SetInt(slot, op, self.expr(value), span),
             _ => {}
         }
         // The keys of the place are not in slots, so the value finds its variables where they were.
-        Step::Assign(Box::new(Assign { place, op, value: self.expr(value), drop_old, span }))
+        let simple = match &*place.path {
+            _ if drop_old || !place.checks.is_empty() => Simple::No,
+            [Way::Index(_)] => Simple::Element,
+            path if path.iter().all(|w| matches!(w, Way::Field(_))) => Simple::Fields,
+            _ => Simple::No,
+        };
+        Step::Assign(Box::new(Assign { place, op, value: self.expr(value), drop_old, simple, span }))
     }
 
     /// `x = x + a + b` on a `String` variable: `a` and `b`, which are added to `x` in place, as the
@@ -865,7 +904,8 @@ impl<'p, 'a> Lower<'p, 'a> {
                     l.names.push(Name::Temp);
                 }
             }
-            Ok(Args { n, in_order, lends, items: items.into() })
+            let variables = items.iter().all(|(_, a)| !matches!(a, ArgCode::Place(p) if !p.path.is_empty() || !p.checks.is_empty()));
+            Ok(Args { n, in_order, lends, variables, items: items.into() })
         })
     }
 
@@ -916,7 +956,7 @@ impl<'p, 'a> Lower<'p, 'a> {
             Ok::<(), String>(())
         });
         match r {
-            Ok(()) => Op::CallValue(Box::new((f, Args { n: args.len(), in_order: true, lends: args.iter().any(|a| a.inout), items: items.into() }))),
+            Ok(()) => Op::CallValue(Box::new((f, Args { n: args.len(), in_order: true, lends: args.iter().any(|a| a.inout), variables: false, items: items.into() }))),
             Err(m) => Op::Fail(m.into()),
         }
     }
@@ -951,10 +991,14 @@ impl<'p, 'a> Lower<'p, 'a> {
             Some(Res::StaticBuiltin(m)) => Op::StaticBuiltin(Box::new((m, values(self)))),
             Some(Res::Builtin(m)) => {
                 let r = self.expr(recv);
-                Op::Builtin(Box::new(Builtin { name: m, recv: r, args: values(self) }))
+                let pure = self.base_type(recv).map_or(Pure::No, |t| Pure::of(&t, m, self.p.order_keys));
+                Op::Builtin(Box::new(Builtin { name: m, pure, recv: r, args: values(self) }))
             }
             Some(Res::BuiltinMut(m)) => match self.place(recv) {
-                Ok(place) => Op::BuiltinMut(Box::new(BuiltinMut { name: m, place, args: values(self), owned })),
+                Ok(place) => {
+                    let list_end = matches!(m.as_str(), "push" | "pop") && place.checks.is_empty() && place.path.iter().all(|w| matches!(w, Way::Field(_)));
+                    Op::BuiltinMut(Box::new(BuiltinMut { name: m, list_end, place, args: values(self), owned }))
+                }
                 Err(m) => Op::Fail(m.into()),
             },
             Some(Res::Method { self_ty, trait_name: Some(tr), name, targs }) if matches!(self.ty(self_ty), Ty::Dyn(_)) => {
@@ -963,7 +1007,7 @@ impl<'p, 'a> Lower<'p, 'a> {
                 };
                 let recv = if is_static { None } else { Some((recv, self.lends_self(e, &tm.params))) };
                 match self.args(recv, &tm.params[usize::from(!is_static)..], args) {
-                    Ok(args) => Op::CallDyn(Box::new(CallDyn { trait_name: tr, name, targs: self.tys(targs), args, owned })),
+                    Ok(args) => Op::CallDyn(Box::new(CallDyn { trait_name: tr, name, targs: self.tys(targs), args: Args { variables: false, ..args }, owned })),
                     Err(m) => Op::Fail(m.into()),
                 }
             }

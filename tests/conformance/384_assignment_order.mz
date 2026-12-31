@@ -1,0 +1,91 @@
+// What an assignment, a lent variable and a short condition read and write, and in which order.
+// expect-output: 6
+// expect-output: 8 [9]
+// expect-output: [10, 5]
+// expect-output: [2, 200]
+// expect-output: [8, 200] 8
+// expect-output: tu 6
+// expect-output: 3.5
+// expect-output: 6 7
+// expect-output: [8, 200] [0, 200, 202] None None Some(0) Some(200)
+// expect-output: 2 None true 5 -9223372036854775808 15
+// expect-output: 1 true false true
+// expect-output: 0102010
+module main
+
+fn bump(inout n: Int) -> Int {
+  n += 1
+  n
+}
+
+record P {
+  a: Int
+  xs: List[Int]
+  q: Q
+}
+
+record Q {
+  t: String
+  n: Int
+}
+
+fn change(inout p: P) -> Int {
+  p.a = 50
+  p.xs = [9]
+  7
+}
+
+fn two(inout a: Int, inout b: Int) {
+  a = b + 1
+  b = a + 1
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  var x = 1
+  x += {
+    x = 10
+    5
+  }
+  out.print_line("${x}")
+  var p = P(a: 1, xs: [1, 2, 3], q: Q(t: "t", n: 2))
+  p.a += change(inout p)
+  out.print_line("${p.a} ${p.xs}")
+  p.xs[0] += {
+    p.xs = [4, 5]
+    1
+  }
+  out.print_line("${p.xs}")
+  var xs = [1, 2, 3]
+  xs[0] += {
+    xs = [100, 200]
+    1
+  }
+  out.print_line("${xs}")
+  xs[bump(inout x) - 7] = bump(inout x)
+  out.print_line("${xs} ${x}")
+  p.q.t += "u"
+  p.q.n *= 3
+  out.print_line("${p.q.t} ${p.q.n}")
+  var d = 1.5
+  d += 2.0
+  out.print_line("${d}")
+  var a = 1
+  var b = 5
+  two(inout a, b: inout b)
+  out.print_line("${a} ${b}")
+  let ys = xs
+  xs[0] = 0
+  xs.push(xs[1] + xs.len())
+  out.print_line("${ys} ${xs} ${xs.get(-1)} ${xs.get(9)} ${xs.first()} ${ys.last()}")
+  let m = Map.from([("a", 1), ("b", 2)])
+  out.print_line(
+    "${m["a"] + 1} ${m.get("z")} ${m.contains_key("b")} ${3.min(2).max(5)} ${1.shift_left(63)} ${(-1).shift_right(60)}",
+  )
+  out.print_line("${"é".len()} ${"a" == "a"} ${p.q.t != "tu"} ${not xs.is_empty() and xs[0] == 0}")
+  var text = ""
+  for i in 0..<3 {
+    text = text + "${i}" + text
+  }
+  out.print_line(text)
+}
