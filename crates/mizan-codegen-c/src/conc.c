@@ -117,6 +117,9 @@ static void *mz_ctx_init(char *stack, size_t size, void (*fn)(intptr_t), intptr_
 #include <sys/epoll.h>
 #endif
 #endif
+#ifdef MZ_WIN
+#define MZ_IOWAIT 1 /* winsock.c has `WSAPoll` behind the calls of `poll` */
+#endif
 #if defined(__SANITIZE_THREAD__)
 #define MZ_TSAN 1
 #elif defined(__has_feature)
@@ -347,8 +350,10 @@ static int64_t mz_poll_until; /* when the poller wakes by itself, or -1 */
 static void mz_kick(void) {
     if (!mz_poller || mz_kicked) return;
     mz_kicked = 1;
-    ssize_t k = write(mz_wpipe[1], "", 1);
+#ifdef MZ_IOWAIT
+    ssize_t k = mz_sys_write(mz_wpipe[1], "", 1);
     (void)k;
+#endif
 }
 static void mz_worker_wake(MzWorker *w) {
     if (!w->sleeping) return;
@@ -811,7 +816,7 @@ static void mz_io_poll(int64_t until) {
     int n = mz_io_gather();
     int ms = mz_io_timeout(until);
     mz_io_release(ms);
-    int r = poll(mz_pfd, (nfds_t)n, ms);
+    int r = mz_sys_poll(mz_pfd, (nfds_t)n, ms);
     mz_io_acquire(ms);
     for (int i = 0; i < n && r > 0; i++) {
         if (!mz_pfd[i].revents || mz_pwho[i].id < 0) continue;
@@ -927,7 +932,7 @@ static void mz_wloop(MzWorker *w) {
             mz_poll_until = u;
             mz_io_poll(u);
             mz_poller = NULL;
-            if (mz_kicked) { char c[16]; while (read(mz_wpipe[0], c, sizeof c) > 0) {} mz_kicked = 0; }
+            if (mz_kicked) { char c[16]; while (mz_sys_read(mz_wpipe[0], c, sizeof c) > 0) {} mz_kicked = 0; }
             w->sleeping = 0;
             continue;
         }
@@ -971,10 +976,14 @@ static void mz_par_init(void) {
     if (n > 1024) n = 1024;
     mz_wk = mz_galloc(sizeof *mz_wk * (size_t)n);
 #ifdef MZ_IOWAIT
-    if (pipe(mz_wpipe) != 0) { fflush(stdout); fputs("error: cannot make the scheduler's wake-up pipe\n", stderr); exit(2); }
+    if (mz_sys_pipe(mz_wpipe) != 0) { fflush(stdout); fputs("error: cannot make the scheduler's wake-up pipe\n", stderr); exit(2); }
     for (int i = 0; i < 2; i++) {
+#ifdef MZ_WIN
+        mz_set_nonblock(mz_wpipe[i], 1);
+#else
         fcntl(mz_wpipe[i], F_SETFL, O_NONBLOCK);
         fcntl(mz_wpipe[i], F_SETFD, FD_CLOEXEC);
+#endif
     }
 #ifdef MZ_EPOLL
     struct epoll_event we = {EPOLLIN, {.fd = -1}};

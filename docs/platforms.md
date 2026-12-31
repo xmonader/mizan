@@ -19,8 +19,8 @@ had a passing run on a platform, the platform is listed as not yet confirmed.
 "Expected" means the code has no known obstacle on that platform and compiles for it, but no test
 has run there yet.
 
-Networking and TLS in native builds, and the parallel schedule (worker threads), need a Unix
-system. wasm modules are the same on every host; one that uses tasks needs an engine with the
+Native builds have networking, TLS and the parallel schedule (worker threads) on Unix and Windows.
+wasm modules are the same on every host; one that uses tasks needs an engine with the
 WebAssembly stack-switching proposal (wasmtime 51 with `-W stack-switching=y`, docs/wasm.md).
 
 ## What was run here
@@ -125,10 +125,10 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
 - File system confinement (`fs.under`) refuses the Windows spellings of a way out; see
   [stdlib.md](stdlib.md), "File systems".
 - TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
-- Native builds are supported on Linux and macOS only. On Windows the C backend compiles a
-  program that uses neither networking, TLS nor the OS capabilities (`Fs` beyond
-  `FsRead.read_text`, `Env`, `Clock`, `Rng`, `SecureRandom`, `Process`, `Signals`, stdin, open
-  files); any of those is refused with `M1004` when the program is built. The differential test
+- Native builds are complete on Linux and macOS. On Windows the C backend compiles a
+  program that uses neither the OS capabilities (`Fs` beyond `FsRead.read_text`, `Env`, `Clock`,
+  `Rng`, `SecureRandom`, `Process`, `Signals`, stdin, open files) nor Unix sockets; any of
+  those is refused with `M1004` when the program is built. The differential test
   skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
 - The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
   x86-64 or AAPCS64 convention): the bridge passes the 16-byte runtime value in two registers,
@@ -149,13 +149,18 @@ not to unwind through the system's exception tables, so a panic restores registe
 on Unix. The compiler is MinGW-w64's (`cc`, posix thread model), and the program is linked
 statically.
 
+### Networking in native Windows builds
+
+TCP, UDP, name lookup and TLS work as on Unix, over Winsock, with `WSAPoll` in place of `epoll`.
+The text of a system error is that of Windows, as under `mizan run`. The TLS library is built
+for the `gnu` target, so a `mizan` built with the MSVC toolchain needs
+`rustup target add x86_64-pc-windows-gnu`; without it TLS is rejected with `M1004`.
+
 ### What a native Windows build refuses
 
 | What | Refused | Why |
 | --- | --- | --- |
-| Networking: all of `sys.net`, `std.net`, the HTTP client and server | `M1004` | `net.c` and the poller are written over BSD sockets, `epoll` and `poll` |
-| TLS: `std.tls`, `https://` | `M1004` | `build.rs` builds the TLS library on Unix only, and it needs the sockets above |
-| Signature verification, ciphers and private keys of `std.crypto` | `M1004` | they are in the TLS library |
+| Unix sockets (`listen_unix`, `connect_unix`, `under`) | `M1004` | not written over Winsock |
 | `sys.random` (`SecureRandom`: keys, password salts, tokens) | `M1004` | the runtime reads randomness with `getrandom`/`getentropy` |
 | `sys.clock`, `sys.rng` | `M1004` | they are part of `os.c`, which is compiled on Unix only |
 | `sys.env` | `M1004` | the same; Windows names are UTF-16 and compare without regard to case |
@@ -169,24 +174,15 @@ statically.
 
 Program arguments are read in the system's code page, not as UTF-8.
 
-### A full Windows port of native builds (not started)
+### What is left of the Windows port of native builds
 
 The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in order:
 
-1. `conc.c` (2000), `runtime.c` (2600): tasks on fibers (`CreateFiberEx`, `SwitchToFiber`, with
-   `FIBER_FLAG_FLOAT_SWITCH`) instead of the assembly switch, which follows the SysV and AAPCS64
-   conventions; `SRWLOCK`, `CONDITION_VARIABLE` and `_beginthreadex` behind the `pthread_*` calls;
-   `WSAPoll` for `poll`/`epoll`, with a loopback socket pair where a pipe wakes it. `WSAPoll` first:
-   IOCP is completion-based and would change the scheduler's model.
-2. `net.c` (900), `tls.c` (400): Winsock (`WSAStartup`, `closesocket`, `ioctlsocket`,
-   `WSAGetLastError` and its messages, `recv`/`send` for `read`/`write`), and UDP truncation and
-   `WSAECONNRESET` as the interpreter handles them. `mizan-codegen-c/build.rs` must build the
-   `mizan-tls` library there, and `lib.rs` link `ws2_32`, `bcrypt` and `crypt32`.
-3. `os.c` (1300), `file.c` (400): the largest part, mostly new code: `CreateProcessW` with
+1. `os.c` (1300), `file.c` (400): the largest part, mostly new code: `CreateProcessW` with
    argument quoting, the `W` file functions from UTF-8, `LockFileEx`, `FlushFileBuffers`,
    `SetConsoleCtrlHandler`. Confinement needs the name rules above and
    `GetFinalPathNameByHandleW`, with their own tests.
-4. `main` must read the arguments with `wmain` to get them as UTF-8. `crypto.c` and `std.c` are
+2. `main` must read the arguments with `wmain` to get them as UTF-8. `crypto.c` and `std.c` are
    plain C and should not change.
 
 Separately, the interpreter's `iowait.rs` has no `poll` outside Unix and retries every millisecond;

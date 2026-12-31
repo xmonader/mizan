@@ -14,6 +14,7 @@
 #endif
 #include <winsock2.h> /* before windows.h */
 #include <windows.h>
+#include <ws2tcpip.h>
 #include <process.h>
 #include <setjmp.h>
 #include <stdint.h>

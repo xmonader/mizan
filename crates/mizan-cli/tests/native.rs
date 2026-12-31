@@ -151,8 +151,8 @@ fn strip_warnings(stderr: &str) -> String {
     out
 }
 
-/// On Windows the C backend has tasks but no networking or OS capabilities (docs/platforms.md): a
-/// program without those builds and behaves as under `mizan run`, one that needs them is refused
+/// On Windows the C backend has tasks and networking but no OS capabilities and no Unix sockets
+/// (docs/platforms.md): a program without those builds and behaves as under `mizan run`, one that needs them is refused
 /// with one diagnostic when it is built.
 #[test]
 fn windows_native_builds() {
@@ -170,6 +170,8 @@ fn windows_native_builds() {
         "tests/conformance/187_resource_tasks.mz",
         "crates/mizan-codegen-c/tests/programs/concurrency.mz",
         "crates/mizan-codegen-c/tests/programs/enum_values.mz",
+        "tests/stdlib/100_net_tcp_tasks.mz",
+        "tests/stdlib/91_tls_loopback.mz",
     ];
     for name in programs {
         match check(&root().join(name), &tmp) {
@@ -180,7 +182,7 @@ fn windows_native_builds() {
         }
     }
     let refused = [
-        ("net", "module net\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${sys.net.listen(\"127.0.0.1:0\").is_ok()}\")\n}\n"),
+        ("unix", "module unix\n\nimport std.path.{Path}\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${sys.net.listen_unix(Path.from(\"s.sock\")).is_ok()}\")\n}\n"),
     ];
     for (name, src) in refused {
         let file = tmp.join(format!("{name}.mz"));

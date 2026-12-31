@@ -51,9 +51,9 @@ static int mz_tls_rd(void *c, unsigned char *buf, size_t n, size_t *got) {
     MzTlsIo *x = c;
     for (;;) {
         if (!x->nowait && mz_past(x->poll)) { x->err = mz_net_timeout(x->what); return 1; }
-        ssize_t k = recv(x->fd, buf, n, 0);
+        ssize_t k = mz_sys_recv(x->fd, buf, n, 0);
         if (k >= 0) { *got = (size_t)k; return 0; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { x->events = POLLIN; int w = mz_tls_wait(x); if (w) return w; continue; }
+        if (mz_would_block(errno)) { x->events = POLLIN; int w = mz_tls_wait(x); if (w) return w; continue; }
         if (errno == EINTR) continue;
         if (!x->nowait) x->err = mz_net_io_err("read", errno, NULL);
         return 1;
@@ -64,10 +64,10 @@ static int mz_tls_wr(void *c, const unsigned char *data, size_t n) {
     size_t at = 0;
     while (at < n) {
         if (!x->nowait && mz_past(x->poll)) { x->err = mz_net_timeout(x->what); return 1; }
-        ssize_t k = send(x->fd, data + at, n - at, MSG_NOSIGNAL);
+        ssize_t k = mz_sys_send(x->fd, data + at, n - at, MSG_NOSIGNAL);
         if (k == 0) { if (!x->nowait) x->err = mz_net_closed(); return 1; }
         if (k > 0) { at += (size_t)k; continue; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { x->events = POLLOUT; int w = mz_tls_wait(x); if (w) return w; continue; }
+        if (mz_would_block(errno)) { x->events = POLLOUT; int w = mz_tls_wait(x); if (w) return w; continue; }
         if (errno == EINTR) continue;
         if (!x->nowait) x->err = mz_net_io_err("write", errno, NULL);
         return 1;
@@ -176,7 +176,7 @@ static V mz_tls_client(void *client, int fd, const char *name, size_t nlen, int6
     void *sess = mzt_connect(client, name, nlen, &io, &e);
     mzt_client_free(client);
     if (!sess) {
-        close(fd);
+        mz_sys_close(fd);
         if (mz_tls_ctrl(&e, &x)) { mz_tls_errfree(&e); mz_tls_raise(&x); }
         V v = mz_tls_handshake_err(&e, &x);
         mz_tls_errfree(&e);
@@ -243,10 +243,10 @@ static V mz_b_net_tls_upgrade(V r, V a0, V a1, V a2, const char *site) {
     if (fd < 0) return mz_tls_net(mz_net_closed());
     /* What came before the handshake is not protected by it: whoever can write to the
      * connection could have put it there to pass for data from inside TLS. */
-    if (c->blen) { c->blen = 0; close(fd); return mz_tls_config("the stream holds bytes that arrived before the handshake"); }
+    if (c->blen) { c->blen = 0; mz_sys_close(fd); return mz_tls_config("the stream holds bytes that arrived before the handshake"); }
     V err;
     void *client = mz_tls_client_config(a2, 1, &err);
-    if (!client) { close(fd); return err; }
+    if (!client) { mz_sys_close(fd); return err; }
     V sns, *sn = mz_opt_str(mz_rec_get(a2, "server_name"), &sns);
     V name = sn ? *sn : a1;
     int64_t end = mz_after_ms(mz_tls_limit(a2, 1));
@@ -299,7 +299,7 @@ static V mz_tls_server(void *cfg, int fd, int64_t end, const char *site) {
         n->tls = sess;
         return mz_ok(mz_obj(T_NET, n));
     }
-    close(fd);
+    mz_sys_close(fd);
     if (mz_tls_ctrl(&e, &x)) { free(peer); mz_tls_errfree(&e); mz_tls_raise(&x); }
     char *m;
     if (e.kind == 1) { V ne = mz_err_inner(x.err); m = mz_net_message(ne); mz_drop(ne); }
@@ -378,7 +378,7 @@ static void mz_tls_shutdown(MzNet *n, const char *site) {
     n->busy = 0;
     if (rc == 2) mz_tls_raise(&x);
     if (rc == 1) mz_drop(x.err);
-    shutdown(mz_fd(n), SHUT_WR);
+    mz_sys_shutdown(mz_fd(n), SHUT_WR);
 }
 static void mz_tls_free(MzNet *n) {
     if (!n->tls || n->busy) return;

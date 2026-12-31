@@ -38,8 +38,8 @@ cargo test --workspace                # every suite; tests whose tool is missing
 ```
 
 Linux on x86-64 and AArch64 is tested; macOS and Windows build but have not had a test run yet. On
-Windows the toolchain and interpreter build, while native builds, the LLVM backend and interpreter FFI
-are Linux and macOS only. [docs/platforms.md](docs/platforms.md) has the details and what each claim
+Windows the toolchain and interpreter build and native builds have tasks and networking but not yet
+the OS capabilities; the LLVM backend and interpreter FFI are Linux and macOS only. [docs/platforms.md](docs/platforms.md) has the details and what each claim
 rests on. `tools/test-aarch64-qemu.sh` runs the whole suite for AArch64 under qemu-user on an x86-64
 Linux machine, and `.github/workflows/ci.yml` runs it on Linux (x86-64 and AArch64), macOS and
 Windows.

@@ -30,7 +30,7 @@ pub fn dtab(singles: &[String]) -> String {
 }
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("win.c"), include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("proc.c"), include_str!("crypto.c"));
+pub const RUNTIME: &str = concat!(include_str!("win.c"), include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("winsock.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("proc.c"), include_str!("crypto.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -96,8 +96,8 @@ pub const NET_DESC_KEYS: [&str; 14] = [
     "V:TlsError.TlsNet", "V:TlsError.TlsCertificate", "V:TlsError.TlsAlert", "V:TlsError.TlsProtocol",
     "V:TlsError.TlsConfig", "V:TlsError.TlsClientFailed",
 ];
-/// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds on
-/// Unix; without it they are rejected with `M1004`.
+/// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds;
+/// without it they are rejected with `M1004`.
 pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "net_tls_upgrade", "tlsl_accept", "tlsl_upgrade", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite", "crypto_sigverify", "crypto_run"];
 /// The `mizan-tls` static library (docs/tls.md, "Backends"); empty when it could not be built.
 const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tls_c.a"));
@@ -143,14 +143,8 @@ pub fn os_capability(m: &str) -> Option<&'static str> {
 /// What a Windows executable cannot do yet, of the built-ins that `os_capability` does not
 /// name: rejected with `M1004` when the program is built (docs/platforms.md).
 fn windows_missing(m: &str) -> Option<&'static str> {
-    if wasm_net_builtin(m) {
-        Some(WINDOWS_NO_NET)
-    } else {
-        None
-    }
+    matches!(m, "net_under" | "net_connect_unix" | "net_listen_unix").then_some("Unix sockets on Windows")
 }
-
-const WINDOWS_NO_NET: &str = "networking (`Net`) on Windows";
 
 /// The line a wasm C unit starts with when the program uses tasks, channels or actors: the
 /// module is then built with stack switching (docs/wasm.md).
@@ -174,7 +168,13 @@ pub fn uses_tls(c: &str) -> bool {
 pub fn tls_link_args(dir: &Path) -> Result<Vec<String>, String> {
     let path = dir.join("libmizan_tls.a");
     std::fs::write(&path, TLS_ARCHIVE).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    let mut v = vec![path.display().to_string(), "-lpthread".into(), "-lm".into()];
+    let mut v = vec![path.display().to_string()];
+    if cfg!(windows) {
+        // What the Rust standard library and the system's certificate store need.
+        v.extend(["-lws2_32", "-lbcrypt", "-lcrypt32", "-ladvapi32", "-luserenv", "-lntdll"].map(String::from));
+    } else {
+        v.extend(["-lpthread", "-lm"].map(String::from));
+    }
     if cfg!(target_os = "linux") {
         v.push("-ldl".into());
     }
@@ -733,7 +733,7 @@ pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs
 pub(crate) fn windows_link_args() -> &'static [&'static str] {
     // MinGW's thread-local variables come from its pthread library: linked statically, the
     // executable needs no DLL of the compiler to run.
-    if cfg!(windows) { &["-static"] } else { &[] }
+    if cfg!(windows) { &["-static", "-lws2_32"] } else { &[] }
 }
 
 /// Built-in methods the wasm target rejects, with their diagnostic code and description.
@@ -4330,7 +4330,6 @@ impl<'a> Gen<'a> {
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return imm("MZ_UNIT"),
             Some(Res::Builtin(b)) if b == "sys_net" && self.wasm => return self.wasm_unsup("M1205", e.span, "networking (WASI preview1 cannot open sockets)"),
-            Some(Res::Builtin(b)) if b == "sys_net" && cfg!(windows) => return self.unsup("M1004", e.span, WINDOWS_NO_NET),
             Some(Res::Builtin(b)) if b == "sys_net" => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = mz_net_sys();"));
