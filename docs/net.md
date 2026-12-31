@@ -327,6 +327,10 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
   `serve_stream_connection`: `HttpClear(c)` or `HttpOverTls(t)`, a question asked while it waits for
   a request whether to close, and what was already read. `pkg/http2` serves one port for HTTP/2
   and HTTP/1.1 this way.
+- A response is in memory until the client has taken it: at most `max_connections` (64) of them
+  are, each for as long as `io_timeout` (30 s) lets one write stall. Clients that ask for large
+  answers and do not read can so hold every place for that long, and others wait; keep large
+  files in `serve_stream`, or raise `max_connections` and lower `io_timeout`.
 
 | Setting (`with_...`) | Default | Bounds |
 | --- | --- | --- |

@@ -128,17 +128,37 @@ call. `with_tls(config)` trusts other certificates than the system's.
 
 ## Limits
 
-`Http2Limits` (`with_limits`) bounds what a peer can cost. Each attack has a test in `tests`.
+`Http2Limits` (`with_limits`) bounds one connection, `Http2Server` the server. Each attack has a
+check in `tests`; the name in the last column is the one a failure prints.
 
-| Attack | Answer |
-| --- | --- |
-| Rapid reset (CVE-2023-44487), and resets the server has to send itself | a reset stream keeps its place until its handler has ended (`max_streams`, 100); more than `max_resets` (100) faster than two a second: GOAWAY `ENHANCE_YOUR_CALM` |
-| CONTINUATION flood (CVE-2024-27316) | `max_continuations` (16), `max_header_block` (64 KiB) |
-| HPACK bomb | `max_header_list` (64 KiB): 431, and the connection goes on |
-| PING, SETTINGS, PRIORITY, unknown and empty DATA floods, windows opened byte by byte | `max_control_frames` (500), which fades with time and traffic |
-| A peer that does not read, or gives no window | nothing is queued for it beyond fixed bounds; `io_timeout` (30 s) resets the stream or ends the connection |
-| Slow preface, headers, body | `header_timeout` (10 s), `body_timeout` (60 s; `None` for long streams) |
-| Request smuggling behind a proxy | a header with CR, LF, NUL or blanks at an end, capital letters in a name, `transfer-encoding`, `connection`, `upgrade`, a second `content-length` or one that does not match, `host` against `:authority`, a path or method with spaces: the stream is reset |
+| Attack | Limit and default | Answer | Test (`tests/src`) |
+| --- | --- | --- | --- |
+| Rapid reset (CVE-2023-44487) | `max_resets` 100, two a second forgiven; a reset stream keeps its place until its handler ended | GOAWAY `ENHANCE_YOUR_CALM` | attacks: "rapid reset" |
+| Requests the server has to reset | the same | the same | attacks: "malformed requests without end" |
+| CONTINUATION flood (CVE-2024-27316) | `max_continuations` 16 | GOAWAY | attacks: "CONTINUATION flood" |
+| A header block without end | `max_header_block` 64 KiB | GOAWAY | attacks: "a header block without end" |
+| HPACK bomb | `max_header_list` 64 KiB | 431, the connection goes on | attacks: "HPACK bomb" |
+| PING, SETTINGS, PRIORITY, unknown frames, empty DATA | `max_control_frames` 500, twenty a second forgiven and traffic earns more | GOAWAY | attacks: "PING flood", "SETTINGS flood", "PRIORITY flood", "unknown frames", "empty DATA frames" |
+| WINDOW_UPDATE a few bytes at a time | the same, for updates under 1 KiB | GOAWAY | attacks: "windows opened byte by byte" |
+| Streams per connection | `max_streams` 100 | RST `REFUSED_STREAM` | attacks: "streams at once" |
+| Request bodies | `stream_window` 128 KiB, `connection_window` 1 MiB, `max_body` 1 MiB | reset, 413 | attacks: "beyond the window", "a frame too large" |
+| Answers for a window that was never opened | `window_timeout` 5 s | RST `CANCEL` | memory: "a window never opened is not waited for long" |
+| A window that closes and stays closed, a write that stalls | `io_timeout` 30 s | RST or the connection ends | attacks: "a window that stays closed" |
+| Memory per connection: answers asked for and not taken | `max_queued_answers` 16 MiB | further requests wait | memory: "requests wait while answers are queued" |
+| Memory of the server | `with_max_queued_answers` 256 MiB | the connection that holds most and does not move for 1 s is sent away | memory: "one of two holders goes" |
+| Handlers at once | `with_max_handlers` 256, shared between connections; one each is always given | requests wait | memory: "four connections share one handler" |
+| Connections | `with_max_connections` 100 | idle ones make room, others wait | dual: "a silent connection makes room", "an idle HTTP/2 connection makes room" |
+| Idle connections | `idle_timeout` 120 s | GOAWAY | attacks: "an idle connection is closed" |
+| Slow preface, headers, SETTINGS | `header_timeout` 10 s | the connection ends | attacks: "slow headers", "no SETTINGS"; dual: "silence is closed" |
+| Slow request body | `body_timeout` 60 s (`None` for long streams) | reset | |
+| Request smuggling behind a proxy | a header with CR, LF, NUL or blanks at an end, capital letters in a name, `transfer-encoding`, `connection`, `upgrade`, a second `content-length` or one that does not match, `host` against `:authority`, a path or method with spaces | reset | attacks: the list in `smuggling` |
+
+The memory limits are reached from above, not exact: a handler's answer is in memory before its
+size is known, so expect the server's budget plus about two answers for each connection. An
+answer larger than a budget is still sent, alone. With answers of 4 MB and 40 connections that ask
+for 100 each and take nothing, a server peaked at 680 MB (4.6 GB without these limits), and a new
+client was answered within 0.1 s. Memory that was held stays with the C allocator for later use;
+it does not grow from one such attack to the next.
 
 ## Why a package
 
