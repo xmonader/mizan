@@ -1,0 +1,87 @@
+// A small note keeper over SQLite.
+//
+//   notes add <title> <text>    notes list    notes search <word>    notes delete <id>
+//
+// The notes are kept in `notes.db`, or in the file that `NOTES_DB` names.
+module main
+
+import sql.db.{Database, Migration, migrate}
+import sql.error.{SqlError}
+import sql.value.{Value, Row}
+import sqlite.client.{SqliteConnection, SqliteOptions}
+
+const USAGE: String = "usage: notes add <title> <text> | list | search <word> | delete <id>"
+
+fn schema() -> List[Migration] = [
+  Migration(
+    version: 1,
+    name: "notes",
+    statements: [
+      "CREATE TABLE note (id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL)",
+    ],
+  ),
+]
+
+fn show(out: Out, row: Row) -> Result[Unit, SqlError] {
+  out.print_line("${row.int("id")?}  ${row.text("title")?}: ${row.text("body")?}")
+  Ok(())
+}
+
+fn run(out: Out, inout db: SqliteConnection, args: List[String]) -> Result[Unit, SqlError] {
+  let _ = migrate(inout db, migrations: schema())?
+  if args.len() == 3 and args[0] == "add" {
+    // What the user typed is a parameter, never part of the statement.
+    let _ = db.execute(
+      "INSERT INTO note (title, body) VALUES ($1, $2)",
+      params: [Value.text(args[1]), Value.text(args[2])],
+    )?
+    out.print_line("added note ${db.last_insert_id()}")
+  } else if args.len() == 1 and args[0] == "list" {
+    for row in db.query("SELECT id, title, body FROM note ORDER BY id", params: [])?.all() {
+      show(out, row: row)?
+    }
+  } else if args.len() == 2 and args[0] == "search" {
+    let found = db.query(
+      "SELECT id, title, body FROM note WHERE instr(lower(title || ' ' || body), lower($1)) > 0 ORDER BY id",
+      params: [Value.text(args[1])],
+    )?
+    for row in found.all() {
+      show(out, row: row)?
+    }
+  } else if args.len() == 2 and args[0] == "delete" {
+    let id = match Int.parse(args[1]) {
+      Ok(n) => n
+      Err(_) => return Err(SqlError.usage("`${args[1]}` is not the number of a note"))
+    }
+    if db.execute("DELETE FROM note WHERE id = $1", params: [Value.int(id)])? == 0 {
+      return Err(SqlError.usage("there is no note ${id}"))
+    }
+    out.print_line("deleted note ${id}")
+  } else {
+    out.print_line(USAGE)
+  }
+  Ok(())
+}
+
+fn main(sys: System) {
+  let path = sys.env.get("NOTES_DB").or("notes.db")
+  let done = match SqliteConnection.open(
+    sys.foreign,
+    clock: sys.clock,
+    path: path,
+    options: SqliteOptions(),
+  ) {
+    Ok(c) => {
+      var db = c
+      run(sys.out, db: inout db, args: sys.args.all())
+    }
+    Err(e) => Err(e)
+  }
+  match done {
+    Ok(_) => {}
+    Err(e) => {
+      sys.err.print_line("notes: ${e.message_text()}")
+      sys.process.exit(1)
+    }
+  }
+}
