@@ -408,9 +408,9 @@ impl<'a> Interp<'a> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-const NONBLOCK_NOCTTY: i32 = 0o4000 | 0o400;
+pub(super) const NONBLOCK_NOCTTY: i32 = 0o4000 | 0o400;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-const NONBLOCK_NOCTTY: i32 = 0x4 | 0x20000;
+pub(super) const NONBLOCK_NOCTTY: i32 = 0x4 | 0x20000;
 
 /// What the fake file system says where Unix says `ENOTDIR`, the same on every host (20 is
 /// another error on Windows).

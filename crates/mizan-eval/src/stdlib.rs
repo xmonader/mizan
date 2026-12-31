@@ -999,13 +999,14 @@ impl<'a> Interp<'a> {
             None
         };
         let unit = || ok(Value::Unit);
+        let narrowed = matches!(c, Cap::FsAt { .. });
         Ok(match t {
             Target::Real(pb) => match m {
-                "read_text" | "fs_read_text" => match std::fs::read_to_string(&pb) {
+                "read_text" | "fs_read_text" => match read_data(&pb, narrowed).and_then(|b| String::from_utf8(b).map_err(|_| not_utf8())) {
                     Ok(s) => ok(string(s)),
                     Err(e) => io_fs(&p, &e),
                 },
-                "fs_read_bytes" => match std::fs::read(&pb) {
+                "fs_read_bytes" => match read_data(&pb, narrowed) {
                     Ok(b) => ok(Value::Bytes(Rc::new(b))),
                     Err(e) => io_fs(&p, &e),
                 },
@@ -1022,13 +1023,15 @@ impl<'a> Interp<'a> {
                     Ok(md) => ok(file_info(md.len(), md.is_dir(), std::fs::symlink_metadata(&pb).is_ok_and(|l| l.file_type().is_symlink()))),
                     Err(e) => io_fs(&p, &e),
                 },
-                "fs_write_text" | "fs_write_bytes" => match std::fs::write(&pb, file_data(a1)) {
-                    Ok(()) => unit(),
-                    Err(e) => io_fs(&p, &e),
-                },
-                "fs_append_text" | "fs_append_bytes" => {
+                "fs_write_text" | "fs_write_bytes" | "fs_append_text" | "fs_append_bytes" => {
                     use std::io::Write as _;
-                    match std::fs::OpenOptions::new().append(true).create(true).open(&pb).and_then(|mut f| f.write_all(file_data(a1))) {
+                    let mut o = std::fs::OpenOptions::new();
+                    if m.starts_with("fs_append") {
+                        o.append(true);
+                    } else {
+                        o.write(true).truncate(true);
+                    }
+                    match open_data(o.create(true), &pb, narrowed).and_then(|mut f| f.write_all(file_data(a1))) {
                         Ok(()) => unit(),
                         Err(e) => io_fs(&p, &e),
                     }
@@ -1376,6 +1379,51 @@ fn real_env() -> Vec<(String, String)> {
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .filter(|(k, _)| !k.starts_with('='))
         .collect()
+}
+
+const NOT_REGULAR: &str = "not a regular file";
+
+fn not_regular() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Unsupported, NOT_REGULAR)
+}
+
+/// What `read_to_string` says of bytes that are not text.
+fn not_utf8() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, "stream did not contain valid UTF-8")
+}
+
+/// Open a file to read or write all of it. A capability narrowed with `under` (`narrowed`) is used
+/// with names from strangers: it opens only regular files (and directories, to fail on them as
+/// before), and does not wait for the other end of a pipe to find that out.
+fn open_data(o: &mut std::fs::OpenOptions, path: &std::path::Path, narrowed: bool) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    if narrowed {
+        std::os::unix::fs::OpenOptionsExt::custom_flags(o, filecall::NONBLOCK_NOCTTY);
+    }
+    let file = match o.open(path) {
+        Ok(f) => f,
+        // What opening a socket, or a pipe nobody reads, says differs between systems.
+        Err(_) if narrowed && std::fs::metadata(path).is_ok_and(|md| !md.is_file() && !md.is_dir()) => return Err(not_regular()),
+        Err(e) => return Err(e),
+    };
+    if narrowed {
+        let md = file.metadata()?;
+        if !md.is_file() && !md.is_dir() {
+            return Err(not_regular());
+        }
+    }
+    Ok(file)
+}
+
+fn read_data(path: &std::path::Path, narrowed: bool) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    if !narrowed {
+        return std::fs::read(path);
+    }
+    let mut file = open_data(std::fs::OpenOptions::new().read(true), path, true)?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok(data)
 }
 
 /// The real file `p` names under the directory `root` (`under`); `None` when that leaves it: an

@@ -254,3 +254,74 @@ fn only_std_file_reaches_the_handle() {
     );
     assert!(code != 0 && said.contains("private to `std.file`"), "{said}");
 }
+
+/// What a capability narrowed with `under` makes of things that are not regular files, and what
+/// the unnarrowed one still reads.
+const SPECIAL: &str = r#"
+import std.fs.{FsError}
+import std.file.{File}
+
+fn said[T](r: Result[T, FsError]) -> String = match r {
+  Ok(_) => "done"
+  Err(e) => e.message()
+}
+
+fn opened(sink r: Result[File, FsError]) -> String = match r {
+  Ok(f) => "opened"
+  Err(e) => e.message()
+}
+
+fn main(sys: System) {
+  let root = sys.fs.under(Path.from("root"))
+  let out = sys.out
+  for name in ["pipe", "link", "socket"] {
+    let p = Path.from(name)
+    out.print_line(said(root.read_text(p)))
+    out.print_line(said(root.read_bytes(p)))
+    out.print_line(said(root.read_only().read_text(p)))
+    out.print_line(said(root.write_text(p, "x")))
+    out.print_line(said(root.append_bytes(p, data: Bytes.from_text("x"))))
+  }
+  out.print_line(opened(File.open_read(root.read_only(), path: Path.from("pipe"))))
+  out.print_line(said(root.write_text(Path.from("plain"), "new")))
+  out.print_line(said(root.append_text(Path.from("plain"), " more")))
+  out.print_line("${root.read_text(Path.from("plain"))}")
+  out.print_line("${sys.fs.read_text(Path.from("/dev/stdin"))}")
+  out.print_line("${sys.fs.under(Path.from("/proc")).read_text(Path.from("version")).is_ok()}")
+  out.print_line("${sys.fs.write_text(Path.from("/dev/null"), "x").is_ok()}")
+}
+"#;
+
+#[test]
+fn a_narrowed_file_system_takes_regular_files_only() {
+    let p = write_prog("special", SPECIAL);
+    let mut want = String::new();
+    for name in ["pipe", "link", "socket"] {
+        want.push_str(&format!("{name}: not a regular file\n").repeat(5));
+    }
+    want.push_str("pipe: not a regular file\ndone\ndone\nOk(\"new more\")\nOk(\"from the pipe\")\n");
+    want.push_str(if cfg!(target_os = "linux") { "true\n" } else { "false\n" });
+    want.push_str("true\n");
+    for b in backends() {
+        let dir = folder("special");
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("root/pipe")).status().unwrap().success());
+        std::os::unix::fs::symlink("pipe", dir.join("root/link")).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join("root/socket")).unwrap();
+        let mut c = command(b, &p);
+        c.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"from the pipe").unwrap();
+        // A read that waits for the other end of a pipe never ends.
+        let start = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() > 60 {
+                child.kill().unwrap();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{b:?}: {}", String::from_utf8_lossy(&o.stderr));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

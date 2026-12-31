@@ -799,10 +799,39 @@ static int mz_open(const char *p, int flags) {
     do fd = open(p, flags | O_CLOEXEC, 0666); while (fd < 0 && errno == EINTR);
     return fd;
 }
-/* The whole file into `b` (initialised here); an errno on failure, `b` freed. */
-static int mz_slurp(const char *p, MzSB *b) {
-    int fd = mz_open(p, O_RDONLY);
-    if (fd < 0) return errno;
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0
+#endif
+#ifndef O_NOCTTY
+#define O_NOCTTY 0
+#endif
+#define MZ_NOT_REGULAR (-1)
+#define MZ_NOT_REGULAR_TEXT "not a regular file"
+/* `mz_open` into `*fd`; an errno on failure. A capability narrowed with `under` (`narrowed`) is
+ * used with names from strangers: it opens only regular files (and directories, to fail on them
+ * as before), and does not wait for the other end of a pipe to find that out. */
+static int mz_open_data(const char *p, int flags, int narrowed, int *fd) {
+    *fd = mz_open(p, narrowed ? flags | O_NONBLOCK | O_NOCTTY : flags);
+    struct stat st;
+    if (*fd < 0) {
+        /* what opening a socket, or a pipe nobody reads, says differs between systems */
+        int e = errno;
+        int special = narrowed && !stat(p, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode);
+        return special ? MZ_NOT_REGULAR : e;
+    }
+    if (narrowed && !fstat(*fd, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) {
+        close(*fd);
+        return MZ_NOT_REGULAR;
+    }
+    return 0;
+}
+static V mz_fs_failed(const MzS *shown, int e) {
+    return e == MZ_NOT_REGULAR ? mz_fs_err(OSD_OTHER, shown, MZ_NOT_REGULAR_TEXT) : mz_fs_errno(shown, e);
+}
+/* The whole file into `b` (initialised here); an errno or `MZ_NOT_REGULAR` on failure, `b` freed. */
+static int mz_slurp(const char *p, int narrowed, MzSB *b) {
+    int fd, failed = mz_open_data(p, O_RDONLY, narrowed, &fd);
+    if (failed) return failed;
     sb_init(b);
     char *buf = mz_galloc(65536);
     int e = 0;
@@ -818,9 +847,9 @@ static int mz_slurp(const char *p, MzSB *b) {
 }
 /* The whole file as `Bytes` in `*out`; an errno on failure. It reads straight into the value,
  * sized from the file's length, so a large file is held once. */
-static int mz_slurp_bytes(const char *p, V *out) {
-    int fd = mz_open(p, O_RDONLY);
-    if (fd < 0) return errno;
+static int mz_slurp_bytes(const char *p, int narrowed, V *out) {
+    int fd, failed = mz_open_data(p, O_RDONLY, narrowed, &fd);
+    if (failed) return failed;
     struct stat st;
     int64_t cap = 65536;
     /* one byte more than the file, to see its end without growing */
@@ -851,9 +880,9 @@ static const char *mz_file_data(V v, size_t *n) {
     *n = (size_t)STR(v)->len;
     return STR(v)->s;
 }
-static int mz_spill(const char *p, int flags, const char *data, size_t n) {
-    int fd = mz_open(p, O_WRONLY | O_CREAT | flags);
-    if (fd < 0) return errno;
+static int mz_spill(const char *p, int flags, int narrowed, const char *data, size_t n) {
+    int fd, failed = mz_open_data(p, O_WRONLY | O_CREAT | flags, narrowed, &fd);
+    if (failed) return failed;
     int e = 0;
     while (n) {
         ssize_t k = write(fd, data, n);
@@ -865,11 +894,11 @@ static int mz_spill(const char *p, int flags, const char *data, size_t n) {
     return e;
 }
 /* `read_to_string`; the `FsError` names the path `shown`. */
-static V mz_read_text_at(const MzS *path, const MzS *shown) {
+static V mz_read_text_at(const MzS *path, const MzS *shown, int narrowed) {
     if (mz_has_nul(path->p, path->n)) return mz_fs_err(OSD_OTHER, shown, MZ_NUL_PATH);
     MzSB b;
-    int e = mz_slurp(path->p, &b);
-    if (e) return mz_fs_errno(shown, e);
+    int e = mz_slurp(path->p, narrowed, &b);
+    if (e) return mz_fs_failed(shown, e);
     if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) {
         free(b.p);
         return mz_fs_err(OSD_OTHER, shown, MZ_NOT_UTF8);
@@ -1169,7 +1198,8 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
         out = mz_fake_op(op, store, &t, &p, a1, &t2, &q);
         goto done;
     }
-    if (op == FS_READ_TEXT) { out = mz_read_text_at(&t, &p); goto done; }
+    int narrowed = r.t == T_OS;
+    if (op == FS_READ_TEXT) { out = mz_read_text_at(&t, &p, narrowed); goto done; }
     if (mz_has_nul(t.p, t.n) || (op == FS_RENAME && mz_has_nul(t2.p, t2.n))) {
         out = op == FS_EXISTS ? mz_bool(0) : mz_fs_err(OSD_OTHER, &p, MZ_NUL_PATH);
         goto done;
@@ -1178,7 +1208,7 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
     struct stat st;
     switch (op) {
     case FS_READ_BYTES:
-        e = mz_slurp_bytes(t.p, &out);
+        e = mz_slurp_bytes(t.p, narrowed, &out);
         if (!e) { out = mz_ok(out); goto done; }
         break;
     case FS_EXISTS: out = mz_bool(stat(t.p, &st) == 0); goto done;
@@ -1195,7 +1225,7 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
     case FS_APPEND: {
         size_t dn;
         const char *data = mz_file_data(a1, &dn);
-        e = mz_spill(t.p, op == FS_WRITE ? O_TRUNC : O_APPEND, data, dn);
+        e = mz_spill(t.p, op == FS_WRITE ? O_TRUNC : O_APPEND, narrowed, data, dn);
         break;
     }
     case FS_CREATE_DIR: e = mkdir(t.p, 0777) ? errno : 0; break;
@@ -1221,7 +1251,7 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
     case FS_REMOVE_FILE: e = unlink(t.p) ? errno : 0; break;
     default: e = rename(t.p, t2.p) ? errno : 0; break;
     }
-    out = e ? mz_fs_errno(&p, e) : mz_ok(MZ_UNIT);
+    out = e ? mz_fs_failed(&p, e) : mz_ok(MZ_UNIT);
 done:
     free(p.p); free(t.p); free(q.p); free(t2.p);
     return out;
@@ -1252,7 +1282,7 @@ BI(read_text) {
     if (r.t == T_OS) return mz_fs_op(FS_READ_TEXT, r, a0, MZ_UNIT, "");
     if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
     MzS p = mz_s_val(a0);
-    V out = mz_read_text_at(&p, &p);
+    V out = mz_read_text_at(&p, &p, 0);
     free(p.p);
     return out;
 }
