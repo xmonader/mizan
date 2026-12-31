@@ -1,7 +1,7 @@
-// The generator comes with the parser of .proto files.
 module main
 
 import message.{ProtoMessage}
+import schema.{ProtoSchema}
 import wkt.{ProtoAny}
 
 fn main(sys: System) -> Unit {

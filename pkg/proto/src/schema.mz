@@ -1,0 +1,794 @@
+// What `.proto` files declare: proto3, and of proto2 and editions what is in common use.
+//
+// ```
+// var schema = ProtoSchema()
+// schema.add("shop.proto", source: text)?
+// schema.link()?
+// ```
+//
+// Options that say nothing about the wire or the JSON form are read and passed over, as are
+// `extend` blocks and extension ranges: an extension that comes over the wire is kept with the
+// fields that are not known.
+module schema
+
+import lexer.{PlToken, ProtoSyntaxError, pl_tokens}
+
+pub record ProtoFieldDesc {
+  pub name: String
+  pub number: Int
+  // "", "optional", "required" or "repeated", as written.
+  pub label: String
+  // A scalar type (`int32`, `string`, ...), "message", "enum" or "group". Before `link`, "named".
+  pub kind: String
+  // The name as written; after `link` the full name, without a leading dot.
+  pub type_name: String = ""
+  // Which oneof of the message, -1 for none.
+  pub oneof: Int = -1
+  // For a map: the scalar type of the key; `kind` and `type_name` are those of the value.
+  pub map_key: String = ""
+  pub json_name: String
+  pub default: Option[String] = None
+  pub packed: Option[Bool] = None
+  // The feature of editions, "" where the file and the message say.
+  pub presence: String = ""
+  pub encoding: String = ""
+  pub line: Int = 0
+}
+
+pub record ProtoMessageDesc {
+  pub full_name: String
+  // The names of the message and those it is in, without the package.
+  pub path: List[String]
+  pub file: String
+  pub fields: List[ProtoFieldDesc] = []
+  pub oneofs: List[String] = []
+}
+
+pub record ProtoEnumValue {
+  pub name: String
+  pub number: Int
+}
+
+pub record ProtoEnumDesc {
+  pub full_name: String
+  pub path: List[String]
+  pub file: String
+  pub values: List[ProtoEnumValue] = []
+  // A closed enum (proto2) does not take numbers that it has no name for.
+  pub closed: Bool = false
+}
+
+pub record ProtoMethodDesc {
+  pub name: String
+  pub input: String
+  pub output: String
+  pub client_streaming: Bool = false
+  pub server_streaming: Bool = false
+  pub line: Int = 0
+}
+
+pub record ProtoServiceDesc {
+  pub name: String
+  pub full_name: String
+  pub file: String
+  pub methods: List[ProtoMethodDesc] = []
+}
+
+pub record ProtoFileDesc {
+  // The name it is imported by.
+  pub name: String
+  pub package: String = ""
+  // "proto2", "proto3" or the year of an edition.
+  pub syntax: String = "proto2"
+  pub imports: List[String] = []
+  // The features of editions set for the whole file.
+  pub features: Map[String, String] = Map.empty()
+}
+
+// Files and all they declare, nested types included, each list in the order of the source.
+pub record ProtoSchema {
+  pub files: List[ProtoFileDesc] = []
+  pub messages: List[ProtoMessageDesc] = []
+  pub enums: List[ProtoEnumDesc] = []
+  pub services: List[ProtoServiceDesc] = []
+}
+
+// The files of `google/protobuf/` that the package stands for, so that none of them is read.
+pub fn proto_is_builtin(name: String) -> Bool = [
+  "google/protobuf/any.proto",
+  "google/protobuf/duration.proto",
+  "google/protobuf/empty.proto",
+  "google/protobuf/field_mask.proto",
+  "google/protobuf/struct.proto",
+  "google/protobuf/timestamp.proto",
+  "google/protobuf/wrappers.proto",
+  "google/protobuf/descriptor.proto",
+].contains(
+  name,
+)
+
+// The well-known messages; `NullValue` is the one enum among them.
+pub fn proto_well_known() -> List[String] = [
+  "Any",
+  "BoolValue",
+  "BytesValue",
+  "DoubleValue",
+  "Duration",
+  "Empty",
+  "FieldMask",
+  "FloatValue",
+  "Int32Value",
+  "Int64Value",
+  "ListValue",
+  "StringValue",
+  "Struct",
+  "Timestamp",
+  "UInt32Value",
+  "UInt64Value",
+  "Value",
+]
+
+pub fn proto_scalar(name: String) -> Bool = [
+  "double",
+  "float",
+  "int32",
+  "int64",
+  "uint32",
+  "uint64",
+  "sint32",
+  "sint64",
+  "fixed32",
+  "fixed64",
+  "sfixed32",
+  "sfixed64",
+  "bool",
+  "string",
+  "bytes",
+].contains(
+  name,
+)
+
+// lowerCamelCase, as protoc makes the JSON name of a field.
+pub fn proto_json_name_of(name: String) -> String {
+  var out = ""
+  var up = false
+  for c in name.chars() {
+    if c == "_" {
+      up = true
+    } else {
+      out += if up { c.to_upper() } else { c }
+      up = false
+    }
+  }
+  out
+}
+
+// ----- parsing -----
+
+record PsParser {
+  tokens: List[PlToken]
+  at: Int
+  file: String
+  depth: Int
+  out: ProtoSchema
+  info: ProtoFileDesc
+}
+
+fn ps_number(text: String) -> Option[Int] {
+  let lower = text.to_lower()
+  var base = 10
+  var digits = lower
+  if lower.starts_with("0x") {
+    base = 16
+    digits = lower.slice(2, lower.len())
+  } else if lower.len() > 1 and lower.starts_with("0") {
+    base = 8
+    digits = lower.slice(1, lower.len())
+  }
+  if digits == "" { return None }
+  var n = 0
+  for c in digits.codes() {
+    let d = if c >= 48 and c <= 57 { c - 48 } else if c >= 97 and c <= 102 { c - 87 } else { 99 }
+    if d >= base or n > 100000000000000000 { return None }
+    n = n * base + d
+  }
+  Some(n)
+}
+
+impl PsParser {
+  fn peek(self) -> PlToken = self.tokens[self.at]
+
+  fn after(self) -> PlToken = self.tokens[(self.at + 1).min(self.tokens.len() - 1)]
+
+  fn fail(self, message: String) -> ProtoSyntaxError = ProtoSyntaxError(
+    file: self.file,
+    line: self.tokens[self.at].line,
+    message: message,
+  )
+
+  fn next(inout self) -> PlToken {
+    let t = self.tokens[self.at]
+    if t.kind != "end" { self.at += 1 }
+    t
+  }
+
+  // Takes the punctuation or word `text` if it comes next.
+  fn take(inout self, text: String) -> Bool {
+    let t = self.tokens[self.at]
+    if t.text != text or t.kind == "string" { return false }
+    self.at += 1
+    true
+  }
+
+  fn expect(inout self, text: String) -> Result[Unit, ProtoSyntaxError] {
+    if not self.take(text) {
+      return Err(self.fail("expected `${text}`, found `${self.peek().text}`"))
+    }
+    Ok(())
+  }
+
+  fn word(inout self) -> Result[String, ProtoSyntaxError] {
+    if self.peek().kind != "word" {
+      return Err(self.fail("expected a name, found `${self.peek().text}`"))
+    }
+    Ok(self.next().text)
+  }
+
+  // Strings one after another are one.
+  fn string(inout self) -> Result[String, ProtoSyntaxError] {
+    if self.peek().kind != "string" { return Err(self.fail("expected a string")) }
+    var out = self.next().text
+    while self.peek().kind == "string" {
+      out += self.next().text
+    }
+    Ok(out)
+  }
+
+  // `a.b.C`, or `.a.b.C`.
+  fn type_name(inout self) -> Result[String, ProtoSyntaxError] {
+    var out = if self.take(".") { "." } else { "" }
+    out += self.word()?
+    while self.take(".") {
+      out += "."
+      out += self.word()?
+    }
+    Ok(out)
+  }
+
+  fn integer(inout self) -> Result[Int, ProtoSyntaxError] {
+    let negative = self.take("-")
+    let t = self.next()
+    if t.kind == "number" {
+      match ps_number(t.text) {
+        Some(n) => return Ok(if negative { -n } else { n })
+        None => ()
+      }
+    }
+    Err(self.fail("expected a whole number, found `${t.text}`"))
+  }
+
+  // Passes over what is in brackets of any kind, from the one that opens.
+  fn balanced(inout self) -> Result[Unit, ProtoSyntaxError] {
+    var depth = 0
+    loop {
+      let t = self.next()
+      if t.kind == "end" { return Err(self.fail("a bracket that is not closed")) }
+      if t.kind == "symbol" {
+        if t.text == "{" or t.text == "[" or t.text == "(" or t.text == "<" { depth += 1 }
+        if t.text == "}" or t.text == "]" or t.text == ")" or t.text == ">" { depth -= 1 }
+      }
+      if depth == 0 { break }
+    }
+    Ok(())
+  }
+
+  // The value of an option, as text; an aggregate gives "".
+  fn constant(inout self) -> Result[String, ProtoSyntaxError] {
+    let t = self.peek()
+    if t.kind == "string" { return self.string() }
+    if t.text == "{" or t.text == "[" or t.text == "<" {
+      self.balanced()?
+      return Ok("")
+    }
+    let sign = if self.take("-") { "-" } else { "" }
+    let _ = self.take("+")
+    if self.peek().kind == "number" { return Ok(sign + self.next().text) }
+    Ok(sign + self.type_name()?)
+  }
+
+  // `name = value` of an option: the name as written, with the parentheses of a custom one.
+  fn option_body(inout self) -> Result[(String, String), ProtoSyntaxError] {
+    var name = ""
+    loop {
+      if self.take("(") {
+        name += "(" + self.type_name()? + ")"
+        self.expect(")")?
+      } else {
+        name += self.word()?
+      }
+      if not self.take(".") { break }
+      name += "."
+    }
+    self.expect("=")?
+    Ok((name, self.constant()?))
+  }
+
+  // `option name = value;`
+  fn option(inout self) -> Result[(String, String), ProtoSyntaxError] {
+    let got = self.option_body()?
+    self.expect(";")?
+    Ok(got)
+  }
+
+  // The options in square brackets, if there are any.
+  fn brackets(inout self) -> Result[List[(String, String)], ProtoSyntaxError] {
+    var out: List[(String, String)] = []
+    if not self.take("[") { return Ok(out) }
+    loop {
+      out.push(self.option_body()?)
+      if not self.take(",") { break }
+    }
+    self.expect("]")?
+    Ok(out)
+  }
+
+  // Passes over `reserved ...;` and `extensions ...;`.
+  fn statement(inout self) -> Result[Unit, ProtoSyntaxError] {
+    loop {
+      if self.peek().text == "[" or self.peek().text == "{" {
+        self.balanced()?
+        continue
+      }
+      let t = self.next()
+      if t.kind == "end" { return Err(self.fail("expected `;`")) }
+      if t.kind == "symbol" and t.text == ";" { break }
+    }
+    Ok(())
+  }
+
+  fn full_name(self, path: List[String]) -> String {
+    if self.info.package == "" { return path.join(".") }
+    self.info.package + "." + path.join(".")
+  }
+
+  // Whether the next words begin a declaration `keyword Name {`, and are not a field of a type
+  // of that name.
+  fn declares(self, keyword: String) -> Bool {
+    let t = self.peek()
+    t.kind == "word" and t.text == keyword and self.after().kind == "word" and self.tokens[(self.at + 2).min(
+      self.tokens.len() - 1,
+    )].text == "{"
+  }
+
+  fn enumeration(inout self, path: List[String]) -> Result[Unit, ProtoSyntaxError] {
+    var desc = ProtoEnumDesc(full_name: self.full_name(path), path: path, file: self.file)
+    var closed = self.info.syntax == "proto2" or self.info.features.get_or("enum_type", other: "") == "CLOSED"
+    self.expect("{")?
+    while not self.take("}") {
+      if self.take(";") { continue }
+      if self.peek().text == "option" and self.after().text != "=" {
+        let _ = self.next()
+        let got = self.option()?
+        if got.0 == "features.enum_type" { closed = got.1 == "CLOSED" }
+        continue
+      }
+      if self.peek().text == "reserved" and self.after().text != "=" {
+        self.statement()?
+        continue
+      }
+      let name = self.word()?
+      self.expect("=")?
+      let number = self.integer()?
+      if number < -2147483648 or number > 2147483647 {
+        return Err(self.fail("the value ${number} of an enum does not fit 32 bits"))
+      }
+      for v in desc.values {
+        if v.name == name { return Err(self.fail("the value `${name}` is declared twice")) }
+      }
+      let _ = self.brackets()?
+      self.expect(";")?
+      desc.values.push(ProtoEnumValue(name: name, number: number))
+    }
+    if desc.values.is_empty() { return Err(self.fail("an enum without values")) }
+    if not closed and desc.values[0].number != 0 {
+      return Err(self.fail("the first value of an open enum must be 0"))
+    }
+    desc.closed = closed
+    self.out.enums.push(desc)
+    Ok(())
+  }
+
+  // One field. `into` is the message; `oneof` the number of its oneof or -1.
+  fn field(inout self, path: List[String], inout into: ProtoMessageDesc, oneof: Int) -> Result[Unit, ProtoSyntaxError] {
+    let line = self.peek().line
+    var label = ""
+    let first = self.peek().text
+    if (first == "optional" or first == "required" or first == "repeated") and self.after().text != "=" {
+      label = self.next().text
+    }
+    if oneof >= 0 and label != "" { return Err(self.fail("a member of a oneof has no label")) }
+    var map_key = ""
+    var kind = "named"
+    var type_name = ""
+    var group = false
+    if self.peek().text == "group" and self.after().kind == "word" {
+      let _ = self.next()
+      group = true
+    } else if self.peek().text == "map" and self.after().text == "<" {
+      let _ = self.next()
+      let _ = self.next()
+      map_key = self.word()?
+      if not proto_scalar(map_key) or map_key == "double" or map_key == "float" or map_key == "bytes" {
+        return Err(self.fail("`${map_key}` cannot be the key of a map"))
+      }
+      self.expect(",")?
+      type_name = self.type_name()?
+      self.expect(">")?
+      if label != "" or oneof >= 0 {
+        return Err(self.fail("a map has no label and is in no oneof"))
+      }
+    } else {
+      type_name = self.type_name()?
+    }
+    if proto_scalar(type_name) {
+      kind = type_name
+      type_name = ""
+    }
+    var name = self.word()?
+    var group_name = ""
+    if group {
+      kind = "group"
+      group_name = name
+      type_name = name
+      name = name.to_lower()
+    }
+    self.expect("=")?
+    let number = self.integer()?
+    if number < 1 or number > 536870911 or number >= 19000 and number <= 19999 {
+      return Err(self.fail("${number} cannot be the number of a field"))
+    }
+    let options = self.brackets()?
+    var desc = ProtoFieldDesc(
+      name: name,
+      number: number,
+      label: label,
+      kind: kind,
+      type_name: type_name,
+      oneof: oneof,
+      map_key: map_key,
+      json_name: proto_json_name_of(name),
+      line: line,
+    )
+    for option in options {
+      if option.0 == "default" { desc.default = Some(option.1) }
+      if option.0 == "packed" { desc.packed = Some(option.1 == "true") }
+      if option.0 == "json_name" { desc.json_name = option.1 }
+      if option.0 == "features.field_presence" { desc.presence = option.1 }
+      if option.0 == "features.repeated_field_encoding" { desc.packed = Some(option.1 == "PACKED") }
+      if option.0 == "features.message_encoding" { desc.encoding = option.1 }
+    }
+    for other in into.fields {
+      if other.number == number { return Err(self.fail("the number ${number} is used twice")) }
+      if other.name == name { return Err(self.fail("the field `${name}` is declared twice")) }
+    }
+    into.fields.push(desc)
+    if group {
+      var inner = path
+      inner.push(group_name)
+      self.message_body(inner)?
+    } else {
+      self.expect(";")?
+    }
+    Ok(())
+  }
+
+  fn message_body(inout self, path: List[String]) -> Result[Unit, ProtoSyntaxError] {
+    if self.depth >= 32 { return Err(self.fail("messages nested more than 32 deep")) }
+    self.depth += 1
+    var desc = ProtoMessageDesc(full_name: self.full_name(path), path: path, file: self.file)
+    // Its place is taken now, so that an outer message stands before those in it.
+    let at = self.out.messages.len()
+    self.out.messages.push(desc)
+    self.expect("{")?
+    var presence = ""
+    while not self.take("}") {
+      if self.take(";") { continue }
+      let t = self.peek()
+      if t.kind == "end" { return Err(self.fail("a message without its end")) }
+      if self.declares("message") {
+        let _ = self.next()
+        var inner = path
+        inner.push(self.word()?)
+        self.message_body(inner)?
+      } else if self.declares("enum") {
+        let _ = self.next()
+        var inner = path
+        inner.push(self.word()?)
+        self.enumeration(inner)?
+      } else if t.text == "oneof" and self.after().kind == "word" {
+        let _ = self.next()
+        let name = self.word()?
+        let index = desc.oneofs.len()
+        desc.oneofs.push(name)
+        self.expect("{")?
+        while not self.take("}") {
+          if self.take(";") { continue }
+          if self.peek().text == "option" and self.after().text != "=" {
+            let _ = self.next()
+            let _ = self.option()?
+            continue
+          }
+          self.field(path, into: inout desc, oneof: index)?
+        }
+      } else if t.text == "option" and self.after().kind != "number" and self.after().text != "=" and self.tokens[(self.at + 2).min(
+        self.tokens.len() - 1,
+      )].kind != "number" {
+        let _ = self.next()
+        let got = self.option()?
+        if got.0 == "features.field_presence" { presence = got.1 }
+      } else if (t.text == "reserved" or t.text == "extensions") and self.after().kind != "word" {
+        self.statement()?
+      } else if t.text == "extend" and self.after().kind != "number" {
+        self.extend()?
+      } else {
+        self.field(path, into: inout desc, oneof: -1)?
+      }
+    }
+    if presence != "" {
+      for i in 0..<desc.fields.len() {
+        if desc.fields[i].presence == "" { desc.fields[i].presence = presence }
+      }
+    }
+    self.out.messages[at] = desc
+    self.depth -= 1
+    Ok(())
+  }
+
+  // `extend Type { ... }`: read and passed over.
+  fn extend(inout self) -> Result[Unit, ProtoSyntaxError] {
+    let _ = self.next()
+    let _ = self.type_name()?
+    self.balanced()
+  }
+
+  fn service(inout self) -> Result[Unit, ProtoSyntaxError] {
+    let name = self.word()?
+    var desc = ProtoServiceDesc(name: name, full_name: self.full_name([name]), file: self.file)
+    self.expect("{")?
+    while not self.take("}") {
+      if self.take(";") { continue }
+      if self.take("option") {
+        let _ = self.option()?
+        continue
+      }
+      self.expect("rpc")?
+      let line = self.peek().line
+      let method = self.word()?
+      self.expect("(")?
+      var client = false
+      if self.peek().text == "stream" and self.after().text != ")" {
+        let _ = self.next()
+        client = true
+      }
+      let input = self.type_name()?
+      self.expect(")")?
+      self.expect("returns")?
+      self.expect("(")?
+      var server = false
+      if self.peek().text == "stream" and self.after().text != ")" {
+        let _ = self.next()
+        server = true
+      }
+      let output = self.type_name()?
+      self.expect(")")?
+      if self.peek().text == "{" { self.balanced()? } else { self.expect(";")? }
+      for other in desc.methods {
+        if other.name == method {
+          return Err(self.fail("the method `${method}` is declared twice"))
+        }
+      }
+      desc.methods.push(
+        ProtoMethodDesc(
+          name: method,
+          input: input,
+          output: output,
+          client_streaming: client,
+          server_streaming: server,
+          line: line,
+        ),
+      )
+    }
+    self.out.services.push(desc)
+    Ok(())
+  }
+
+  fn file_body(inout self) -> Result[Unit, ProtoSyntaxError] {
+    if self.peek().text == "syntax" and self.after().text == "=" {
+      let _ = self.next()
+      let _ = self.next()
+      let value = self.string()?
+      if value != "proto2" and value != "proto3" {
+        return Err(self.fail("the syntax `${value}` is not known"))
+      }
+      self.info.syntax = value
+      self.expect(";")?
+    } else if self.peek().text == "edition" and self.after().text == "=" {
+      let _ = self.next()
+      let _ = self.next()
+      self.info.syntax = self.string()?
+      if self.info.syntax != "2023" and self.info.syntax != "2024" {
+        return Err(self.fail("the edition `${self.info.syntax}` is not known"))
+      }
+      self.expect(";")?
+    }
+    while self.peek().kind != "end" {
+      if self.take(";") { continue }
+      if self.take("import") {
+        if self.peek().kind == "word" { let _ = self.next() }
+        let imported = self.string()?
+        self.info.imports.push(imported)
+        self.expect(";")?
+      } else if self.take("package") {
+        self.info.package = self.type_name()?
+        self.expect(";")?
+      } else if self.take("option") {
+        let got = self.option()?
+        if got.0.starts_with("features.") {
+          self.info.features.insert(got.0.slice(9, got.0.len()), got.1)
+        }
+      } else if self.take("message") {
+        let name = self.word()?
+        self.message_body([name])?
+      } else if self.take("enum") {
+        let name = self.word()?
+        self.enumeration([name])?
+      } else if self.take("service") {
+        self.service()?
+      } else if self.peek().text == "extend" {
+        self.extend()?
+      } else {
+        return Err(self.fail("expected a declaration, found `${self.peek().text}`"))
+      }
+    }
+    Ok(())
+  }
+}
+
+// ----- linking -----
+
+fn ps_error(file: String, line: Int, message: String) -> ProtoSyntaxError = ProtoSyntaxError(
+  file: file,
+  line: line,
+  message: message,
+)
+
+// The full name that `name` means where `within` is the message or package it is written in.
+fn ps_resolve(names: Map[String, String], within: String, name: String) -> Option[String] {
+  if name.starts_with(".") {
+    let full = name.slice(1, name.len())
+    return if names.contains_key(full) { Some(full) } else { None }
+  }
+  var parts = if within == "" { [] } else { within.split(".") }
+  loop {
+    let full = if parts.is_empty() { name } else { parts.join(".") + "." + name }
+    if names.contains_key(full) { return Some(full) }
+    if parts.is_empty() { break }
+    parts = parts.take(parts.len() - 1)
+  }
+  None
+}
+
+impl ProtoSchema {
+  // Reads the file `name`; what it imports is asked for by `missing`. A file that is already
+  // there is not read again.
+  pub fn add(inout self, name: String, source: String) -> Result[Unit, ProtoSyntaxError] {
+    for f in self.files {
+      if f.name == name { return Ok(()) }
+    }
+    let tokens = pl_tokens(name, source: source)?
+    var parser = PsParser(
+      tokens: tokens,
+      at: 0,
+      file: name,
+      depth: 0,
+      out: ProtoSchema(),
+      info: ProtoFileDesc(name: name),
+    )
+    parser.file_body()?
+    self.files.push(parser.info)
+    self.messages.append(parser.out.messages)
+    self.enums.append(parser.out.enums)
+    self.services.append(parser.out.services)
+    Ok(())
+  }
+
+  // The imports that are not there yet.
+  pub fn missing(self) -> List[String] {
+    var have: Set[String] = Set.empty()
+    for f in self.files {
+      have.insert(f.name)
+    }
+    var out: List[String] = []
+    for f in self.files {
+      for name in f.imports {
+        if not have.contains(name) and not proto_is_builtin(name) and not out.contains(name) {
+          out.push(name)
+        }
+      }
+    }
+    out
+  }
+
+  // The file of the name `name`.
+  pub fn file(self, name: String) -> Option[ProtoFileDesc] = self.files.find(
+    fn(f) => f.name == name,
+  )
+
+  // Finds what every type name means. It is called once, when nothing is missing.
+  pub fn link(inout self) -> Result[Unit, ProtoSyntaxError] {
+    let missing = self.missing()
+    if not missing.is_empty() {
+      return Err(ps_error(missing[0], line: 0, message: "this import has not been read"))
+    }
+    // Each full name and what it is.
+    var names: Map[String, String] = Map.empty()
+    for n in proto_well_known() {
+      names.insert("google.protobuf." + n, "message")
+    }
+    names.insert("google.protobuf.NullValue", "enum")
+    for m in self.messages {
+      if names.contains_key(m.full_name) {
+        return Err(ps_error(m.file, line: 0, message: "`${m.full_name}` is declared twice"))
+      }
+      names.insert(m.full_name, "message")
+    }
+    for e in self.enums {
+      if names.contains_key(e.full_name) {
+        return Err(ps_error(e.file, line: 0, message: "`${e.full_name}` is declared twice"))
+      }
+      names.insert(e.full_name, "enum")
+    }
+    for i in 0..<self.messages.len() {
+      var message = self.messages[i]
+      for j in 0..<message.fields.len() {
+        var field = message.fields[j]
+        if field.kind == "named" or field.kind == "group" {
+          let full = match ps_resolve(names, within: message.full_name, name: field.type_name) {
+            Some(full) => full
+            None => return Err(
+              ps_error(
+                message.file,
+                line: field.line,
+                message: "the type `${field.type_name}` is not declared",
+              ),
+            )
+          }
+          field.type_name = full
+          if field.kind == "named" { field.kind = names.get(full).or("message") }
+          message.fields[j] = field
+        }
+      }
+      self.messages[i] = message
+    }
+    for i in 0..<self.services.len() {
+      var service = self.services[i]
+      let within = service.full_name
+      for j in 0..<service.methods.len() {
+        var method = service.methods[j]
+        for side in [method.input, method.output] {
+          let found = ps_resolve(names, within: within, name: side)
+          if found.is_none() or names.get(found.or("")) != Some("message") {
+            return Err(
+              ps_error(service.file, line: method.line, message: "`${side}` is not a message"),
+            )
+          }
+        }
+        method.input = ps_resolve(names, within: within, name: method.input).or("")
+        method.output = ps_resolve(names, within: within, name: method.output).or("")
+        service.methods[j] = method
+      }
+      self.services[i] = service
+    }
+    Ok(())
+  }
+}
