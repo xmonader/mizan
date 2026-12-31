@@ -1,5 +1,5 @@
 //! The JSON-RPC loop and the LSP methods.
-use crate::index::{analyze_file, analyze_project, type_name, Analysis, Kind, Loc};
+use crate::index::{analyze_file, analyze_project, type_name, Analysis, Kind, Loc, Sym};
 use crate::json::Json;
 use crate::pos::LineIndex;
 use mizan_check::names::plain;
@@ -179,6 +179,18 @@ fn windows_uri_path(p: &str) -> String {
         Some(host_and_path) => host_and_path.to_string(),
         None if p.starts_with('/') => p,
         None => format!("/{p}"),
+    }
+}
+
+/// The doc comment of a declared symbol (locals and parameters have none).
+fn doc_of(a: &Analysis, s: &Sym) -> String {
+    if matches!(s.kind, Kind::Local | Kind::Param) {
+        return String::new();
+    }
+    let comments = mizan_syntax::doc::Comments::new(a.text(s.full.file));
+    match s.kind {
+        Kind::Field | Kind::Variant => comments.member(s.full.start as usize),
+        _ => comments.above(s.full.start as usize),
     }
 }
 
@@ -555,6 +567,10 @@ impl Server {
             _ => s.detail.clone(),
         };
         out.push_str(&format!("```mizan\n{code}\n```"));
+        let doc = doc_of(a, s);
+        if !doc.is_empty() {
+            out.push_str(&format!("\n\n{doc}"));
+        }
         if let Some(c) = &s.container {
             let what = match s.kind {
                 Kind::Method => "method of",

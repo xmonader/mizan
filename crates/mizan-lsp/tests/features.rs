@@ -429,3 +429,32 @@ fn an_imported_name_with_another_name() {
     assert!(result(&msgs, 7).to_string().contains("a: Int"), "{}", result(&msgs, 7).to_string());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+const DOCS: &str = "module d
+
+// A place on a grid.
+record Point {
+  x: Int // to the right
+  y: Int
+}
+
+// The distance from the origin.
+// Never negative.
+fn norm(p: Point) -> Int = p.x + p.y
+
+pub fn main(sys: System) -> Unit {
+  let p = Point(x: 1, y: 2)
+  sys.out.print_line(\"${norm(p)} ${p.x}\")
+}
+";
+
+#[test]
+fn hover_shows_doc_comments() {
+    let uri = "file:///nonexistent/mizan-lsp/d.mz";
+    let input = init() + &open(uri, DOCS) + &at(1, "textDocument/hover", uri, 14, 26) + &at(2, "textDocument/hover", uri, 14, 37) + &at(3, "textDocument/hover", uri, 13, 11) + &end();
+    let (_, msgs) = session(&input);
+    let h = |id| result(&msgs, id).at(&["contents", "value"]).unwrap().as_str().unwrap().to_string();
+    assert!(h(1).contains("The distance from the origin.\nNever negative."), "{}", h(1));
+    assert!(h(2).contains("to the right"), "{}", h(2));
+    assert!(h(3).contains("A place on a grid."), "{}", h(3));
+}
