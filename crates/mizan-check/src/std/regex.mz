@@ -171,6 +171,7 @@ fn rx_escape(inout p: RxP) -> Result[RxNode, RegexError] {
   if c == 100 or c == 68 { return Ok(RxSet(ranges: rx_digit(), negated: c == 68)) }
   if c == 119 or c == 87 { return Ok(RxSet(ranges: rx_word(), negated: c == 87)) }
   if c == 115 or c == 83 { return Ok(RxSet(ranges: rx_space(), negated: c == 83)) }
+  if c == 98 or c == 66 { return Ok(RxWordEdge(negated: c == 66)) }
   if c == 110 { return Ok(RxLit(c: 10)) }
   if c == 116 { return Ok(RxLit(c: 9)) }
   if c == 114 { return Ok(RxLit(c: 13)) }

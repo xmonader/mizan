@@ -1,7 +1,9 @@
-// The DFA of std.regex and the VM beside it: positions in text that is not ASCII, anchors, empty
-// matches and a pattern with too many states for a whole table.
+// The DFA of std.regex and the VM beside it: positions in text that is not ASCII, word
+// boundaries, anchors, empty matches and a pattern with too many states for a whole table.
 //
 // expect-output: 1-3:éé 4-5:é
+// expect-output: 0-3:ab1 9-12:ab2
+// expect-output: -a- -é- -b- [3-4:é]
 // expect-output: 3-6 Some("def") None
 // expect-output: -a-é- aé,a,é,
 // expect-output: true false true
@@ -24,6 +26,11 @@ fn spans(pattern: String, text: String) -> String {
 
 fn main(sys: System) -> Unit {
   sys.out.print_line(spans("é+", text: "aééoé"))
+  sys.out.print_line(spans(r"\bab\d\b", text: "ab1 xab3 ab2 ab4x"))
+  let bound = re(r"\b").replace("a", replacement: "-")
+  sys.out.print_line(
+    "${bound} ${re(r"\B|\b").replace("é b", replacement: "-")} [${spans(r"\Bé\B", text: "aé é")}]",
+  )
   let tail = re("def$")
   let at = tail.find("abcdef").map(fn(m) => "${m.start}-${m.end}").or("none")
   sys.out.print_line(
