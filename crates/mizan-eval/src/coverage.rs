@@ -149,11 +149,13 @@ impl Coverage {
         each_child(e, &mut |x| self.walk(x, generated));
     }
 
-    #[inline]
-    pub(crate) fn hit(&self, key: usize) {
-        if let Some(&i) = self.by_node.get(&key) {
-            self.counts[i as usize].fetch_add(1, Ordering::Relaxed);
-        }
+    /// The point of the node with this key.
+    pub(crate) fn point_of(&self, key: usize) -> Option<u32> {
+        self.by_node.get(&key).copied()
+    }
+
+    pub(crate) fn hit(&self, point: u32) {
+        self.counts[point as usize].fetch_add(1, Ordering::Relaxed);
     }
 
     /// The counts by source file and line.

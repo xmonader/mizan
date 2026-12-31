@@ -128,7 +128,7 @@ fn write_real(f: &mut File, at: u64, data: &[u8]) -> std::io::Result<()> {
 
 impl<'a> Interp<'a> {
     /// The built-ins behind `File`, `Fs.sync_dir` and `Fs.crash`; `None` for another one.
-    pub(super) fn file_op(&mut self, m: &str, c: Cap, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<'a, Option<Value<'a>>> {
+    pub(super) fn file_op(&mut self, m: &str, c: Cap, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<Option<Value<'a>>> {
         Ok(Some(match (m, c) {
             ("fs_handle_open", _) => {
                 let path = super::str_of(a0).to_string();
@@ -330,7 +330,7 @@ impl<'a> Interp<'a> {
 
     /// Nothing wakes a waiter for a lock, so it looks again, after 1 ms and then up to every
     /// 20 ms, parked meanwhile.
-    fn lock_wait(&mut self, id: usize, excl: bool, timeout_ms: i64, span: Span) -> R<'a, Value<'a>> {
+    fn lock_wait(&mut self, id: usize, excl: bool, timeout_ms: i64, span: Span) -> R<Value<'a>> {
         let until = Instant::now().checked_add(Duration::from_millis(timeout_ms.max(0) as u64));
         let mut step = 1;
         loop {

@@ -2,16 +2,18 @@
 //! (`Rc::make_mut`), so assignment is a logical copy: value semantics without deep copies.
 use mizan_check::names::plain;
 pub use crate::text::Text;
-use mizan_check::{IntKind, Res, Ty};
-use mizan_syntax::ast::{Expr, Param};
+use crate::code::{Inst, Lambda, Program, Ref, StaticFn};
+use mizan_check::{IntKind, Ty};
 use mizan_syntax::Span;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub type Env<'a> = Vec<(Rc<str>, Value<'a>)>;
+/// Variables with their names, as the REPL keeps them between its inputs.
+pub type Env<'a> = Vec<(&'a str, Value<'a>)>;
 
 #[derive(Clone)]
 pub enum Value<'a> {
@@ -42,7 +44,7 @@ pub enum Value<'a> {
     Sender(Rc<SenderTok<'a>>),
     Receiver(Rc<RefCell<Chan<'a>>>),
     Actor(Rc<RefCell<ActorInst<'a>>>),
-    ActorInit(Rc<str>),
+    ActorInit(&'a str),
     /// The `Net` capability or a socket (`TcpListener`, `TcpStream`, `UdpSocket`).
     Net(Rc<crate::net::NetObj>),
     /// A `dyn Trait` value: a value with the concrete type its methods dispatch on (docs/dyn.md).
@@ -51,31 +53,39 @@ pub enum Value<'a> {
 
 /// The payload of a `dyn Trait` value. It is never mutated: methods take `self` by value.
 pub struct DynVal<'a> {
-    pub ty: Ty,
+    pub ty: Arc<Ty>,
     pub val: Value<'a>,
 }
 
 #[derive(Clone)]
 pub struct Rec<'a> {
-    pub name: Rc<str>,
-    pub fields: Vec<(Rc<str>, Value<'a>)>,
+    pub name: &'a str,
+    pub fields: Vec<(&'a str, Value<'a>)>,
 }
 
 #[derive(Clone)]
 pub struct Var<'a> {
     /// Position of the variant in its enum's declaration, which orders values.
     pub idx: usize,
-    pub enum_name: Rc<str>,
-    pub name: Rc<str>,
-    pub fields: Vec<(Rc<str>, Value<'a>)>,
+    pub enum_name: &'a str,
+    pub name: &'a str,
+    pub fields: Vec<(&'a str, Value<'a>)>,
 }
 
-pub enum Func<'a> {
-    User { name: String, targs: Vec<Ty> },
-    Method { self_ty: Ty, trait_name: Option<String>, name: String, targs: Vec<Ty> },
-    Closure { params: &'a [Param], body: &'a Expr, env: Env<'a>, tyenv: Vec<(String, Ty)> },
+/// A function value. It keeps the program that its code is part of.
+pub struct Func<'a> {
+    pub program: Arc<Program<'a>>,
+    pub kind: FuncKind<'a>,
+}
+
+pub enum FuncKind<'a> {
+    Inst(Ref<Inst<'a>>),
+    /// A trait method whose first argument is a `dyn` value.
+    Dyn { trait_name: &'a str, name: &'a str, targs: Vec<Ty> },
+    /// A lambda with the values of the variables around it that it uses.
+    Closure { code: Ref<Lambda<'a>>, captures: Vec<Value<'a>> },
     /// `T.check`, `T.parse`, `T.from` used as function values.
-    Static(Res),
+    Static(StaticFn<'a>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,15 +174,16 @@ pub struct ScopeState<'a> {
 }
 
 pub struct Msg<'a> {
-    pub handler: String,
+    pub handler: Ref<Inst<'a>>,
     pub args: Vec<Value<'a>>,
     pub span: Span,
     pub reply: bool,
 }
 
 pub struct ActorInst<'a> {
-    pub name: Rc<str>,
-    pub fields: Vec<(Rc<str>, Value<'a>)>,
+    pub name: &'a str,
+    /// The values of its fields, in declaration order.
+    pub fields: Vec<Value<'a>>,
     pub queue: VecDeque<Msg<'a>>,
     pub running: bool,
     pub failed: Option<String>,
@@ -261,12 +272,12 @@ pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
             cmp_values(&Value::List(Rc::new(xs)), &Value::List(Rc::new(ys)))
         }
         (Value::Record(x), Value::Record(y)) => {
-            x.name.cmp(&y.name).then_with(|| cmp_seq(x.fields.iter().map(|f| &f.1), y.fields.iter().map(|f| &f.1)))
+            x.name.cmp(y.name).then_with(|| cmp_seq(x.fields.iter().map(|f| &f.1), y.fields.iter().map(|f| &f.1)))
         }
         (Value::Dyn(x), Value::Dyn(y)) => x.ty.to_string().cmp(&y.ty.to_string()).then_with(|| cmp_values(&x.val, &y.val)),
         (Value::Variant(x), Value::Variant(y)) => x
             .enum_name
-            .cmp(&y.enum_name)
+            .cmp(y.enum_name)
             .then_with(|| x.idx.cmp(&y.idx))
             .then_with(|| cmp_seq(x.fields.iter().map(|f| &f.1), y.fields.iter().map(|f| &f.1))),
         _ => rank(a).cmp(&rank(b)),
@@ -359,7 +370,7 @@ fn show_bytes(b: &[u8]) -> String {
 /// Display a value. At the top level strings print raw; inside containers they are quoted.
 pub fn show(v: &Value, top: bool) -> String {
     let seq = |xs: &mut dyn Iterator<Item = &Value>| xs.map(|x| show(x, false)).collect::<Vec<_>>().join(", ");
-    let fields = |fs: &[(Rc<str>, Value)]| fs.iter().map(|(n, x)| format!("{n}: {}", show(x, false))).collect::<Vec<_>>().join(", ");
+    let fields = |fs: &[(&str, Value)]| fs.iter().map(|(n, x)| format!("{n}: {}", show(x, false))).collect::<Vec<_>>().join(", ");
     match v {
         Value::Unit => "()".into(),
         Value::Int(n) => n.to_string(),
@@ -381,15 +392,15 @@ pub fn show(v: &Value, top: bool) -> String {
             format!("{{{}}}", inner.join(", "))
         }
         // `std.secret`'s `Secret` does not print what it holds.
-        Value::Record(r) if &*r.name == "Secret" && r.fields.len() == 1 && &*r.fields[0].0 == "masked_secret" => "***".into(),
-        Value::Record(r) => format!("{}({})", plain(&r.name), fields(&r.fields)),
+        Value::Record(r) if r.name == "Secret" && r.fields.len() == 1 && r.fields[0].0 == "masked_secret" => "***".into(),
+        Value::Record(r) => format!("{}({})", plain(r.name), fields(&r.fields)),
         Value::Variant(x) => {
             if x.fields.is_empty() {
-                plain(&x.name).to_string()
-            } else if matches!(&*x.enum_name, "Option" | "Result") {
-                format!("{}({})", plain(&x.name), show(&x.fields[0].1, false))
+                plain(x.name).to_string()
+            } else if matches!(x.enum_name, "Option" | "Result") {
+                format!("{}({})", plain(x.name), show(&x.fields[0].1, false))
             } else {
-                format!("{}({})", plain(&x.name), fields(&x.fields))
+                format!("{}({})", plain(x.name), fields(&x.fields))
             }
         }
         Value::Range(a, b) => format!("{a}..<{b}"),
@@ -407,37 +418,37 @@ pub fn show(v: &Value, top: bool) -> String {
         Value::Task(_) => "<task>".into(),
         Value::Sender(t) => format!("<sender of channel #{}>", t.chan.borrow().id),
         Value::Receiver(c) => format!("<receiver of channel #{}>", c.borrow().id),
-        Value::Actor(a) => format!("<actor {}>", plain(&a.borrow().name)),
+        Value::Actor(a) => format!("<actor {}>", plain(a.borrow().name)),
         Value::ActorInit(n) => format!("<new {}>", plain(n)),
         Value::Net(o) => o.show(),
         Value::Dyn(d) => show(&d.val, top),
     }
 }
 
-pub fn variant<'a>(enum_name: &str, name: &str, fields: Vec<(Rc<str>, Value<'a>)>) -> Value<'a> {
+pub fn variant<'a>(enum_name: &'a str, name: &'a str, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
     variant_at(enum_name, name, usize::from(matches!(name, "Some" | "Ok")), fields)
 }
 /// A variant declared at position `idx` of its enum.
-pub fn variant_at<'a>(enum_name: &str, name: &str, idx: usize, fields: Vec<(Rc<str>, Value<'a>)>) -> Value<'a> {
-    Value::Variant(Rc::new(Var { idx, enum_name: enum_name.into(), name: name.into(), fields }))
+pub fn variant_at<'a>(enum_name: &'a str, name: &'a str, idx: usize, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
+    Value::Variant(Rc::new(Var { idx, enum_name, name, fields }))
 }
 pub fn some(v: Value) -> Value {
-    variant("Option", "Some", vec![("value".into(), v)])
+    variant("Option", "Some", vec![("value", v)])
 }
 pub fn none<'a>() -> Value<'a> {
     variant("Option", "None", vec![])
 }
 pub fn ok(v: Value) -> Value {
-    variant("Result", "Ok", vec![("value".into(), v)])
+    variant("Result", "Ok", vec![("value", v)])
 }
 pub fn err(v: Value) -> Value {
-    variant("Result", "Err", vec![("error".into(), v)])
+    variant("Result", "Err", vec![("error", v)])
 }
 pub fn string<'a>(s: impl Into<Text>) -> Value<'a> {
     Value::Str(s.into())
 }
 pub fn io_error<'a>(msg: String) -> Value<'a> {
-    Value::Record(Rc::new(Rec { name: "IoError".into(), fields: vec![("message".into(), string(msg))] }))
+    Value::Record(Rc::new(Rec { name: "IoError", fields: vec![("message", string(msg))] }))
 }
 
 /// The value of a sized integer's stored bits.

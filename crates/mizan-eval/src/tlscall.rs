@@ -11,7 +11,7 @@ use mizan_tls::{ClientConfig, Error as TErr, Io, ServerConfig, TlsError as TE};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 
-type O<'a> = R<'a, Option<Value<'a>>>;
+type O<'a> = R<Option<Value<'a>>>;
 
 /// The handshake must finish within this time.
 const HANDSHAKE: Duration = Duration::from_secs(30);
@@ -19,7 +19,7 @@ const HANDSHAKE: Duration = Duration::from_secs(30);
 pub(super) enum IoFail<'a> {
     /// A `Result.Err(NetError)` value.
     Net(Value<'a>),
-    Ctrl(Ctrl<'a>),
+    Ctrl(Ctrl),
 }
 
 /// The socket as the TLS engine sees it: blocking calls that park the task in the scheduler.
@@ -77,13 +77,13 @@ impl<'a> Io for TaskIo<'_, 'a> {
 /// The NetError inside a `Result.Err` value.
 fn inner<'a>(v: Value<'a>) -> Value<'a> {
     match &v {
-        Value::Variant(x) if &*x.name == "Err" => x.fields[0].1.clone(),
+        Value::Variant(x) if x.name == "Err" => x.fields[0].1.clone(),
         _ => v,
     }
 }
 
-fn tls_err<'a>(kind: &str, fields: Vec<(&str, Value<'a>)>) -> Value<'a> {
-    err(variant("TlsError", kind, fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect()))
+fn tls_err<'a>(kind: &'a str, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
+    err(variant("TlsError", kind, fields))
 }
 
 fn config_err<'a>(m: impl Into<String>) -> Value<'a> {
@@ -117,7 +117,7 @@ fn field<'v, 'a>(v: &'v Value<'a>, name: &str) -> Option<&'v Value<'a>> {
 
 fn opt_str(v: Option<&Value>) -> Option<String> {
     match v {
-        Some(Value::Variant(x)) if &*x.name == "Some" => match &x.fields[0].1 {
+        Some(Value::Variant(x)) if x.name == "Some" => match &x.fields[0].1 {
             Value::Str(s) => Some(s.to_string()),
             _ => None,
         },
@@ -173,7 +173,7 @@ fn client_config<'a>(cfg: Option<&Value<'a>>) -> Result<ClientConfig, Value<'a>>
 
 fn handshake_timeout(cfg: &Value) -> Option<Duration> {
     match field(cfg, "handshake_timeout") {
-        Some(Value::Variant(x)) if &*x.name == "Some" => match x.fields[0].1 {
+        Some(Value::Variant(x)) if x.name == "Some" => match x.fields[0].1 {
             Value::Duration(ms) => Some(Duration::from_millis(ms.max(1) as u64)),
             _ => None,
         },
@@ -284,7 +284,7 @@ impl<'a> Interp<'a> {
     }
 
     /// The server handshake on `tcp`; a `Result[TlsStream, TlsError]`.
-    fn tls_server(&mut self, tcp: TcpStream, cfg: &ServerConfig, mut poll: Poll, span: Span) -> R<'a, Value<'a>> {
+    fn tls_server(&mut self, tcp: TcpStream, cfg: &ServerConfig, mut poll: Poll, span: Span) -> R<Value<'a>> {
         let peer = tcp.peer_addr().map(|a| a.to_string()).unwrap_or_default();
         let r = {
             let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
@@ -299,7 +299,7 @@ impl<'a> Interp<'a> {
         })
     }
 
-    fn tls_connect(&mut self, p: &Policy, addr: &str, cfg: Option<&Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+    fn tls_connect(&mut self, p: &Policy, addr: &str, cfg: Option<&Value<'a>>, span: Span) -> R<Value<'a>> {
         let Some((host, port)) = split_addr(addr) else { return Ok(tls_err("TlsNet", vec![("error", inner(super::netcall::bad_addr(addr)))])) };
         // Before the configuration: what a `Net` does not allow is denied, whatever else is wrong.
         if !p.allows(&host, port) {
@@ -328,7 +328,7 @@ impl<'a> Interp<'a> {
 
     /// `net.tls_upgrade(stream, server_name, config)`: the client side of TLS on a connection
     /// that is already open. The stream is taken over whatever the result.
-    pub(super) fn tls_upgrade(&mut self, stream: &Value<'a>, server_name: &Value<'a>, cfg: &Value<'a>, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn tls_upgrade(&mut self, stream: &Value<'a>, server_name: &Value<'a>, cfg: &Value<'a>, span: Span) -> R<Value<'a>> {
         let gone = || tls_err("TlsNet", vec![("error", inner(closed()))]);
         let Value::Net(c) = stream else { return Ok(gone()) };
         let Obj::Stream(s, buf) = &c.obj else { return Ok(gone()) };
@@ -352,7 +352,7 @@ impl<'a> Interp<'a> {
     }
 
     /// The client handshake on `tcp`; a `Result[TlsStream, TlsError]`.
-    fn tls_client(&mut self, tcp: TcpStream, client: &ClientConfig, name: &str, mut poll: Poll, span: Span) -> R<'a, Value<'a>> {
+    fn tls_client(&mut self, tcp: TcpStream, client: &ClientConfig, name: &str, mut poll: Poll, span: Span) -> R<Value<'a>> {
         let r = {
             let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
             mizan_tls::connect(&mut io, client, name)

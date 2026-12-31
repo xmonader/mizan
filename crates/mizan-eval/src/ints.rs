@@ -31,7 +31,7 @@ pub(super) fn out_of_range(v: i128, k: Option<IntKind>) -> String {
 
 impl<'a> Interp<'a> {
     /// `x op y` for two values of the sized type `k`.
-    pub(super) fn sized_arith(&self, op: BinOp, k: IntKind, x: i128, y: i128, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn sized_arith(&self, op: BinOp, k: IntKind, x: i128, y: i128, span: Span) -> R<Value<'a>> {
         use BinOp::*;
         let sym = op.symbol();
         let r = match op {
@@ -62,7 +62,7 @@ impl<'a> Interp<'a> {
     }
 
     /// `-x` for a sized integer.
-    pub(super) fn sized_neg(&self, k: IntKind, x: i128, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn sized_neg(&self, k: IntKind, x: i128, span: Span) -> R<Value<'a>> {
         if k.contains(-x) {
             Ok(sized(k, -x))
         } else {
@@ -71,7 +71,7 @@ impl<'a> Interp<'a> {
     }
 
     /// `T.from(x)`, `T.narrow(x)`, `T.try_from(x)`, `T.wrapping_from(x)`, `T.saturating_from(x)`.
-    pub(super) fn int_conv(&self, to: Option<IntKind>, mode: ConvMode, v: &Value<'a>, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn int_conv(&self, to: Option<IntKind>, mode: ConvMode, v: &Value<'a>, span: Span) -> R<Value<'a>> {
         let Some((_, x)) = int_parts(v) else { return self.panic(span, "internal error: converting a non-integer") };
         let (lo, hi) = bounds(to);
         let fits = lo <= x && x <= hi;
@@ -99,7 +99,7 @@ impl<'a> Interp<'a> {
     }
 
     /// Methods of the sized integer types; `None` for a name that is not one of them.
-    pub(super) fn std_sized(&mut self, m: &str, k: IntKind, x: i128, a0: &Value<'a>, span: Span) -> R<'a, Option<Value<'a>>> {
+    pub(super) fn std_sized(&mut self, m: &str, k: IntKind, x: i128, a0: &Value<'a>, span: Span) -> R<Option<Value<'a>>> {
         let y = int_parts(a0).map_or(0, |p| p.1);
         let bits = i128::from(k.bits());
         // Two's complement bit pattern of `v` at this width, as an unsigned number.

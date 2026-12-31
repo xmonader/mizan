@@ -5,6 +5,10 @@ the README.
 
 ## Unreleased
 
+- The interpreter (`mizan run`, `mizan test`, the REPL and macros) runs a lowered form of the program
+  and is several times faster ([docs/interpreter.md](docs/interpreter.md)). A closure in it keeps only
+  the variables it uses, as in compiled programs: a `Sender` that is merely in scope where a closure
+  is made no longer keeps its channel open.
 - The command line ([docs/cli.md](docs/cli.md)): options may stand before or after the path, a command
   without a path uses the project around the current directory, `mizan help <command>` explains each
   one, unknown commands and options come with a suggestion, and there are `--version` and

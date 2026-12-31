@@ -13,7 +13,7 @@ use crate::sched::Wait;
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 
-type O<'a> = R<'a, Option<Value<'a>>>;
+type O<'a> = R<Option<Value<'a>>>;
 
 /// How many connections a listener holds that nothing has accepted yet, unless the program says
 /// otherwise. The system may hold fewer (`somaxconn`).
@@ -45,8 +45,8 @@ pub(super) fn listen_default(addr: &str) -> std::io::Result<TcpListener> {
     listen(addr, BACKLOG)
 }
 
-fn net_err<'a>(kind: &str, field: &str, v: Value<'a>) -> Value<'a> {
-    err(variant("NetError", kind, vec![(Rc::from(field), v)]))
+fn net_err<'a>(kind: &'a str, field: &'a str, v: Value<'a>) -> Value<'a> {
+    err(variant("NetError", kind, vec![(field, v)]))
 }
 
 pub(super) fn denied<'a>(target: &str, p: &Policy) -> Value<'a> {
@@ -140,8 +140,8 @@ fn fake_stream<'a>(s: TcpStream, addrs: Option<Addrs>) -> Value<'a> {
 }
 
 fn datagram<'a>(from: String, d: &[u8]) -> Value<'a> {
-    let fields = vec![(Rc::from("from"), string(from)), (Rc::from("data"), bytes(d.to_vec())), (Rc::from("text"), text(d))];
-    ok(Value::Record(Rc::new(Rec { name: "Datagram".into(), fields })))
+    let fields = vec![("from", string(from)), ("data", bytes(d.to_vec())), ("text", text(d))];
+    ok(Value::Record(Rc::new(Rec { name: "Datagram", fields })))
 }
 
 fn text<'a>(b: &[u8]) -> Value<'a> {
@@ -172,12 +172,12 @@ impl Poll {
 }
 
 /// What an operation that may block produced: a value, or an error value for the program.
-pub(super) type Step<'a, T> = R<'a, Result<T, Value<'a>>>;
+pub(super) type Step<'a, T> = R<Result<T, Value<'a>>>;
 
 impl<'a> Interp<'a> {
     /// Park this task until `fd` is ready to be read (or written, with `write`). `Ok(false)`
     /// when the operation's timeout has passed.
-    pub(super) fn io_pause(&mut self, what: &str, fd: Fd, write: bool, p: &mut Poll, span: Span) -> R<'a, bool> {
+    pub(super) fn io_pause(&mut self, what: &str, fd: Fd, write: bool, p: &mut Poll, span: Span) -> R<bool> {
         let now = Instant::now();
         let scope = self.io_until;
         if p.deadline.is_some_and(|d| now >= d && scope.is_none_or(|(end, _)| d <= end)) {
@@ -212,7 +212,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn count_arg(&self, v: &Value<'a>, span: Span) -> R<'a, usize> {
+    fn count_arg(&self, v: &Value<'a>, span: Span) -> R<usize> {
         let n = int(v);
         if n < 0 {
             return self.panic(span, format!("byte count {n} is negative"));
@@ -463,7 +463,7 @@ impl<'a> Interp<'a> {
         Ok(Some(v))
     }
 
-    fn connect(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> R<'a, Value<'a>> {
+    fn connect(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> R<Value<'a>> {
         Ok(match self.connect_tcp(p, addr, limit, span)? {
             Ok((s, addrs)) => ok(fake_stream(s, addrs)),
             Err(e) => e,
@@ -526,7 +526,7 @@ impl<'a> Interp<'a> {
     }
 
     /// `net.connect_unix(path)`: a `Result[TcpStream, NetError]`.
-    fn connect_unix(&mut self, p: &Policy, path: &str, span: Span) -> R<'a, Value<'a>> {
+    fn connect_unix(&mut self, p: &Policy, path: &str, span: Span) -> R<Value<'a>> {
         if path.is_empty() || path.contains('\0') {
             return Ok(bad_addr(path));
         }
@@ -556,7 +556,7 @@ impl<'a> Interp<'a> {
     }
 
     /// `net.listen_unix(path)`: a `Result[TcpListener, NetError]`.
-    fn listen_unix(&mut self, p: &Policy, path: &str) -> R<'a, Value<'a>> {
+    fn listen_unix(&mut self, p: &Policy, path: &str) -> R<Value<'a>> {
         if path.is_empty() || path.contains('\0') {
             return Ok(bad_addr(path));
         }
@@ -783,7 +783,7 @@ impl<'a> Interp<'a> {
         Ok(Ok(()))
     }
 
-    fn udp_send(&mut self, o: &NetObj, data: &[u8], to: &str, span: Span) -> R<'a, Value<'a>> {
+    fn udp_send(&mut self, o: &NetObj, data: &[u8], to: &str, span: Span) -> R<Value<'a>> {
         if let Obj::FakeUdp(u, p) = &o.obj {
             let Some(from) = u.borrow().clone() else { return Ok(closed()) };
             let (Some(fake), Some((h, port))) = (&p.fake, split_addr(to)) else { return Ok(bad_addr(to)) };
@@ -813,7 +813,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn fake_recv(&mut self, u: &RefCell<Option<std::sync::Arc<FakeUdp>>>, o: &NetObj, n: usize, span: Span) -> R<'a, Value<'a>> {
+    fn fake_recv(&mut self, u: &RefCell<Option<std::sync::Arc<FakeUdp>>>, o: &NetObj, n: usize, span: Span) -> R<Value<'a>> {
         let mut p = Poll::new(o);
         loop {
             let Some(x) = u.borrow().clone() else { return Ok(closed()) };
@@ -828,7 +828,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn udp_recv(&mut self, o: &NetObj, n: usize, span: Span) -> R<'a, Value<'a>> {
+    fn udp_recv(&mut self, o: &NetObj, n: usize, span: Span) -> R<Value<'a>> {
         if let Obj::FakeUdp(u, _) = &o.obj {
             return self.fake_recv(u, o, n, span);
         }

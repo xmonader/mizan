@@ -48,7 +48,7 @@ enum Target {
     Fake(usize, String),
 }
 
-type Opt<'a> = R<'a, Option<Value<'a>>>;
+type Opt<'a> = R<Option<Value<'a>>>;
 
 #[path = "filecall.rs"]
 mod filecall;
@@ -57,8 +57,8 @@ use filecall::Inode;
 /// The PCG32 stream of `SecureRandom.fake` (`Rng` uses 54).
 const FAKE_RANDOM_STREAM: u64 = 55;
 
-fn rec<'a>(name: &str, fields: Vec<(&str, Value<'a>)>) -> Value<'a> {
-    Value::Record(Rc::new(Rec { name: name.into(), fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect() }))
+fn rec<'a>(name: &'a str, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
+    Value::Record(Rc::new(Rec { name, fields }))
 }
 
 fn mk<'a>(v: Vec<Value<'a>>) -> Value<'a> {
@@ -97,10 +97,10 @@ fn file_info<'a>(size: u64, is_dir: bool, is_link: bool) -> Value<'a> {
     rec("FileInfo", vec![("size", Value::Int(size as i64)), ("is_dir", Value::Bool(is_dir)), ("is_link", Value::Bool(is_link))])
 }
 
-fn fs_err<'a>(kind: &str, path: &str, msg: Option<String>) -> Value<'a> {
-    let mut f = vec![(Rc::from("path"), string(path))];
+fn fs_err<'a>(kind: &'a str, path: &str, msg: Option<String>) -> Value<'a> {
+    let mut f = vec![("path", string(path))];
     if let Some(m) = msg {
-        f.push((Rc::from("message"), string(m)));
+        f.push(("message", string(m)));
     }
     err(variant("FsError", kind, f))
 }
@@ -190,7 +190,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    pub(super) fn std_static(&mut self, m: &str, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn std_static(&mut self, m: &str, args: Vec<Value<'a>>, span: Span) -> R<Value<'a>> {
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         if m.starts_with("bytes_") {
             return self.bytes_static(m, &a0, span);
@@ -265,7 +265,7 @@ impl<'a> Interp<'a> {
     }
 
     /// A std built-in method, or `None` when `m` is one of the core built-ins.
-    pub(super) fn std_builtin(&mut self, m: &str, recv: &Value<'a>, args: &[Value<'a>], span: Span) -> Option<R<'a, Value<'a>>> {
+    pub(super) fn std_builtin(&mut self, m: &str, recv: &Value<'a>, args: &[Value<'a>], span: Span) -> Option<R<Value<'a>>> {
         if m == "core_panic" {
             return Some(self.panic(span, str_of(recv).to_string()));
         }
@@ -596,7 +596,7 @@ impl<'a> Interp<'a> {
     }
 
     /// Wait up to `ms` for a request to stop, while other tasks run.
-    fn stop_wait(&mut self, c: Cap, ms: i64, span: Span) -> R<'a, Value<'a>> {
+    fn stop_wait(&mut self, c: Cap, ms: i64, span: Span) -> R<Value<'a>> {
         let now = std::time::Instant::now;
         let until = now().checked_add(std::time::Duration::from_millis(ms.max(0) as u64));
         loop {
@@ -611,7 +611,7 @@ impl<'a> Interp<'a> {
 
     /// The next bytes of `sys.random`, or of a fake's stream. There is no weaker source to fall
     /// back on: when the operating system gives none, the program panics.
-    fn random_fill(&mut self, c: Cap, buf: &mut [u8], span: Span) -> R<'a, ()> {
+    fn random_fill(&mut self, c: Cap, buf: &mut [u8], span: Span) -> R<()> {
         if let Cap::FakeSecureRandom(i) = c {
             let st = &mut self.std.borrow_mut().fake_random[i];
             buf.iter_mut().for_each(|b| *b = (pcg_step(st) >> 24) as u8);
@@ -621,7 +621,7 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
-    fn random_bytes(&mut self, c: Cap, n: i64, what: &str, span: Span) -> R<'a, Vec<u8>> {
+    fn random_bytes(&mut self, c: Cap, n: i64, what: &str, span: Span) -> R<Vec<u8>> {
         if n < 0 {
             return self.panic(span, format!("SecureRandom.{what}: length {n} is negative"));
         }
@@ -658,7 +658,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn fs_op(&mut self, m: &str, c: Cap, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<'a, Value<'a>> {
+    fn fs_op(&mut self, m: &str, c: Cap, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<Value<'a>> {
         let p = str_of(a0).to_string();
         let t = match self.fs_target(c, &p) {
             Ok(t) => t,
@@ -956,13 +956,13 @@ impl<'a> Interp<'a> {
         })
     }
 
-    pub(super) fn std_builtin_mut(&mut self, m: &str, place: &Place<'a>, args: &[Value<'a>], span: Span) -> Option<R<'a, Value<'a>>> {
+    pub(super) fn std_builtin_mut(&mut self, m: &str, place: &Place<'a>, args: &[Value<'a>], span: Span) -> Option<R<Value<'a>>> {
         if !matches!(m, "map_update" | "set_insert" | "set_remove") && !m.starts_with("list_") {
             return None;
         }
-        if m == "list_sort_by" || m == "list_sort" && self.order_keys {
+        if m == "list_sort_by" || m == "list_sort" && self.program.order_keys {
             // Finding the keys runs the program's code, which can panic: the list changes after it.
-            let old = match nav(&self.env[place.slot].1, &place.path) {
+            let old = match self.at(place) {
                 Ok(v) => v.clone(),
                 Err(e) => return Some(self.panic(span, e)),
             };
@@ -970,7 +970,7 @@ impl<'a> Interp<'a> {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
-            if let Ok(at) = nav_mut(&mut self.env[place.slot].1, &place.path) {
+            if let Ok(at) = self.at_mut(place) {
                 *at = new;
             }
             return Some(Ok(Value::Unit));
@@ -985,7 +985,7 @@ impl<'a> Interp<'a> {
             _ => Key(Value::Unit, None),
         };
         if m == "map_update" {
-            let old = match nav_mut(&mut self.env[place.slot].1, &place.path) {
+            let old = match self.at_mut(place) {
                 Ok(Value::Map(mp)) => mp.get(&key).cloned().unwrap_or(a1),
                 _ => return Some(self.panic(span, "internal error: bad map_update")),
             };
@@ -994,12 +994,12 @@ impl<'a> Interp<'a> {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
-            if let Ok(Value::Map(mp)) = nav_mut(&mut self.env[place.slot].1, &place.path) {
+            if let Ok(Value::Map(mp)) = self.at_mut(place) {
                 Rc::make_mut(mp).insert(key, nv);
             }
             return Some(Ok(Value::Unit));
         }
-        let res: Result<Value<'a>, String> = match (m, nav_mut(&mut self.env[place.slot].1, &place.path)) {
+        let res: Result<Value<'a>, String> = match (m, self.at_mut(place)) {
             ("list_insert", Ok(Value::List(l))) => {
                 let (i, n) = (int(&a0), l.len() as i64);
                 if i < 0 || i > n {

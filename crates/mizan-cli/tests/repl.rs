@@ -54,3 +54,22 @@ fn scripted_session() {
     assert!(!lines[h..].iter().any(|l| l.contains("= 8 : Int")), "twice survived :reset:\n{out}");
     assert!(lines[h..].iter().any(|l| l.contains("error")), "no error after :reset:\n{out}");
 }
+
+/// A closure made in one input runs in later ones, with the variables it had when it was made.
+#[test]
+fn closures_outlive_their_input() {
+    let script = "let x = 5\nlet add = fn(a: Int) => { let b = a * 10\n  b + x }\nlet x = 1000\nadd(1)\nlet more = [1, 2, 3].map(add)\n1 / 0\nmore\nlet twice = fn(a: Int) => add(add(a))\nadd(2)\ntwice(1)\n:quit\n";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mizan"))
+        .arg("repl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{out}\n{}", String::from_utf8_lossy(&o.stderr));
+    let values: Vec<&str> = out.lines().filter(|l| l.trim_start().starts_with("= ")).map(str::trim).collect();
+    assert_eq!(values, ["= 15 : Int", "= [15, 25, 35] : List[Int]", "= 25 : Int", "= 155 : Int"], "{out}");
+}

@@ -94,7 +94,7 @@ impl<'a> Interp<'a> {
         self.std.borrow_mut().no_stdin = true;
     }
 
-    pub(super) fn stdin_take(&mut self, line: bool, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn stdin_take(&mut self, line: bool, span: Span) -> R<Value<'a>> {
         let bytes = |b: Vec<u8>| ok(Value::Bytes(Rc::new(b)));
         if self.std.borrow().no_stdin {
             return Ok(bytes(Vec::new()));

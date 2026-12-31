@@ -1,0 +1,19 @@
+// A closure keeps the variables it uses and no others: the sender `tx`, which the task does not
+// use, is dropped at the end of its block, and that closes the channel.
+// expect-output: Some(1) None
+module main
+
+fn main(sys: System) -> Unit {
+  scope(deadline: 5.seconds) { s =>
+    let (out, result) = channel[String](capacity: 1)
+    {
+      let (tx, rx) = channel[Int](capacity: 1)
+      tx.send(1)
+      s.spawn(fn() => out.send("${rx.recv()} ${rx.recv()}"))
+    }
+    match result.recv() {
+      Some(text) => sys.out.print_line(text)
+      None => sys.out.print_line("nothing")
+    }
+  }
+}

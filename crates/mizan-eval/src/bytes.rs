@@ -70,14 +70,14 @@ fn find(hay: &[u8], sub: &[u8]) -> Option<usize> {
 }
 
 impl<'a> Interp<'a> {
-    pub(super) fn byte_at(&self, b: &[u8], i: i64, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn byte_at(&self, b: &[u8], i: i64, span: Span) -> R<Value<'a>> {
         match usize::try_from(i).ok().and_then(|k| b.get(k)) {
             Some(x) => Ok(Value::Int(i64::from(*x))),
             None => self.panic(span, out_of_bounds(i, b.len())),
         }
     }
 
-    pub(super) fn bytes_static(&mut self, m: &str, a0: &Value<'a>, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn bytes_static(&mut self, m: &str, a0: &Value<'a>, span: Span) -> R<Value<'a>> {
         Ok(match m {
             "bytes_empty" => mk(Vec::new()),
             "bytes_from_text" => mk(str_of(a0).as_bytes().to_vec()),
@@ -108,7 +108,7 @@ impl<'a> Interp<'a> {
         })
     }
 
-    pub(super) fn bytes_method(&mut self, m: &str, b: &Rc<Vec<u8>>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<'a, Option<Value<'a>>> {
+    pub(super) fn bytes_method(&mut self, m: &str, b: &Rc<Vec<u8>>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<Option<Value<'a>>> {
         let n = b.len() as i64;
         let clamp = |k: i64| k.clamp(0, n) as usize;
         let m = m.strip_prefix("bytes_").unwrap_or(m);
@@ -140,9 +140,9 @@ impl<'a> Interp<'a> {
     }
 
     /// `push` and `append`.
-    pub(super) fn bytes_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn bytes_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<Value<'a>> {
         let a0 = args.into_iter().next().unwrap_or(Value::Unit);
-        let res = match nav_mut(&mut self.env[place.slot].1, &place.path) {
+        let res = match self.at_mut(place) {
             Ok(Value::Bytes(b)) => match m.strip_prefix("bytes_").unwrap_or(m) {
                 "push" => to_byte(int(&a0)).map(|x| Rc::make_mut(b).push(x)),
                 "append" => {

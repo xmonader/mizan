@@ -8,7 +8,7 @@
 //! levels. Expansion is deterministic: the interpreter is, and gensym numbers count up per
 //! module.
 use mizan_eval::interp::{Ctrl, Interp};
-use mizan_eval::value::{Func, Rec, Value};
+use mizan_eval::value::{Rec, Value};
 use mizan_syntax::ast::*;
 use mizan_syntax::lexer::{self, describe, StrPart, Tok, Token, KEYWORDS};
 use mizan_syntax::parser::Parser;
@@ -292,8 +292,8 @@ fn vstr<'a>(s: &str) -> Value<'a> {
 fn vlist<'a>(xs: Vec<Value<'a>>) -> Value<'a> {
     Value::List(Rc::new(xs))
 }
-fn vrec<'a>(name: &str, fields: Vec<(&str, Value<'a>)>) -> Value<'a> {
-    Value::Record(Rc::new(Rec { name: name.into(), fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect() }))
+fn vrec<'a>(name: &'a str, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
+    Value::Record(Rc::new(Rec { name, fields }))
 }
 fn field<'b, 'a>(v: &'b Value<'a>, n: &str) -> Option<&'b Value<'a>> {
     match v {
@@ -786,8 +786,7 @@ impl<'a> Ex<'a> {
             return None;
         }
         let vals = self.args(u, what, &sig, item)?;
-        let f = Value::Func(Rc::new(Func::User { name: format!("__macro_{}", u.name), targs: vec![] }));
-        let v = match self.it.call_value(&f, vals, u.span) {
+        let v = match self.it.call_named(&format!("__macro_{}", u.name), vals, u.span) {
             Ok(v) => v,
             Err(Ctrl::Panic(p)) => {
                 self.err("M1105", u.span, what, format!("macro `{what}` panicked: {}", p.message));

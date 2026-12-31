@@ -71,7 +71,7 @@ fn raw<'v>(v: &'v Value<'_>) -> &'v [u8] {
 }
 
 impl<'a> Interp<'a> {
-    pub(super) fn crypto_method(&mut self, m: &str, b: &[u8], args: &[Value<'a>], span: Span) -> R<'a, Option<Value<'a>>> {
+    pub(super) fn crypto_method(&mut self, m: &str, b: &[u8], args: &[Value<'a>], span: Span) -> R<Option<Value<'a>>> {
         let unit = Value::Unit;
         let arg = |i: usize| args.get(i).unwrap_or(&unit);
         let a0 = arg(0);
@@ -84,10 +84,10 @@ impl<'a> Interp<'a> {
     }
 
     /// `state.sha256(data, from)` and its siblings.
-    pub(super) fn crypto_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+    pub(super) fn crypto_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<Value<'a>> {
         let data = args.first().map(raw).unwrap_or_default();
         let from = args.get(1).map_or(0, |v| int(v) as usize);
-        let done = match (nav_mut(&mut self.env[place.slot].1, &place.path), data.get(from..)) {
+        let done = match (self.at_mut(place), data.get(from..)) {
             (Ok(Value::Bytes(state)), Some(rest)) => blocks(m, &mut Rc::make_mut(state)[..], rest),
             _ => false,
         };
