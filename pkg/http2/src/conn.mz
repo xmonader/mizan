@@ -67,6 +67,8 @@ pub record H2Core {
   pub now: Int = 0
   streams: Map[Int, H2Stream]
   last_peer: Int = 0
+  // The highest stream the peer opened after our GOAWAY, which we do not process.
+  last_late: Int = 0
   next_id: Int = 1
   // Streams we have reset: their frames still on the way are not errors.
   forgotten: List[Int] = []
@@ -455,7 +457,11 @@ impl H2Core {
 
   // Whether no frame may arrive for `id` yet.
   fn idle_stream(self, id: Int) -> Bool {
-    if self.server { id % 2 == 0 or id > self.last_peer } else { id % 2 == 0 or id >= self.next_id }
+    if self.server {
+      id % 2 == 0 or id > self.last_peer.max(self.last_late)
+    } else {
+      id % 2 == 0 or id >= self.next_id
+    }
   }
 
   pub fn receive(inout self, kind: Int, flags: Int, stream: Int, payload: Bytes) -> Unit {
@@ -531,6 +537,11 @@ impl H2Core {
           return self.fail(H2_PROTOCOL_ERROR, message: "DATA on a stream that is not open")
         }
         self.give_back(size)
+        // What follows a request that came after our GOAWAY is ignored (RFC 9113 §6.8).
+        if self.server and id > self.last_peer {
+          if size == 0 and flags.bit_and(H2_END_STREAM) == 0 { self.cost() }
+          return
+        }
         if not self.forgotten.contains(id) {
           self.put_reset(id, code: H2_STREAM_CLOSED)
           self.cost()
@@ -684,6 +695,7 @@ impl H2Core {
 
   fn on_request(inout self, id: Int, fields: List[(String, String)], ends: Bool, too_large: Bool) {
     if self.goaway_sent {
+      self.last_late = self.last_late.max(id)
       self.put_reset(id, code: H2_REFUSED_STREAM)
       return self.cost()
     }

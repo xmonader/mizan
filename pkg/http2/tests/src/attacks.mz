@@ -8,6 +8,7 @@ import http2.server.{http2_server}
 import http2.client.{http2_client}
 import http2.types.{Http2Limits}
 import http2.frame.{H2_DATA, H2_HEADERS, H2_PRIORITY, H2_RST_STREAM, H2_SETTINGS, H2_PING, H2_GOAWAY, H2_WINDOW_UPDATE, H2_CONTINUATION, H2_END_STREAM, H2_ACK, H2_END_HEADERS, H2_PREFACE, h2_code_name, h2_put_frame, h2_u32}
+import http2.conn.{h2_core}
 import http2.hpack.{HpackDecoder, hpack_decoder, hpack_encode}
 
 fn word(n: Int) -> Bytes {
@@ -387,7 +388,22 @@ fn against(inout t: Checks, clock: Clock, body: fn(Net, Int, Checks) -> Checks) 
   listener.close()
 }
 
+// A request sent before the client saw our GOAWAY: it is refused, and its body is no error.
+fn late(inout t: Checks) {
+  var core = h2_core(true, limits: limits(), now: 0)
+  core.receive(H2_SETTINGS, flags: 0, stream: 0, payload: Bytes.empty())
+  let post = hpack_encode(fields("POST", path: "/echo"))
+  core.receive(H2_HEADERS, flags: H2_END_HEADERS, stream: 1, payload: post)
+  core.drain()
+  core.receive(H2_HEADERS, flags: H2_END_HEADERS, stream: 3, payload: post)
+  core.receive(H2_DATA, flags: H2_END_STREAM, stream: 3, payload: Bytes.from_text("late"))
+  t.that(core.dead == None, what: "DATA of a request after GOAWAY is ignored")
+  core.receive(H2_DATA, flags: H2_END_STREAM, stream: 5, payload: Bytes.from_text("x"))
+  t.that(core.dead != None, what: "DATA on a stream never opened is still an error")
+}
+
 pub fn attacks(inout t: Checks, clock: Clock) -> Unit {
+  late(inout t)
   against(inout t, clock: clock, body: fn(net, port, checks) {
     var t = checks
     floods(inout t, net: net, port: port)
