@@ -552,7 +552,7 @@ fn core(path: &str, entry: &str) -> u8 {
 fn expand(path: &str) -> u8 {
     let mut sm = SourceMap::default();
     let p = std::path::Path::new(path);
-    let (mods, diags) = if p.is_dir() {
+    let (mut mods, diags) = if p.is_dir() {
         let (proj, d) = mizan_check::project::load(&mut sm, p);
         (proj.modules, d)
     } else {
@@ -572,8 +572,10 @@ fn expand(path: &str) -> u8 {
         eprintln!("{} error(s)", diags.len());
         return 1;
     }
-    // Neither the prelude nor the built-ins written in Mizan are part of the program.
-    let shown: Vec<_> = mods.iter().skip(1).filter(|m| m.name.as_ref().is_none_or(|n| n[..] != ["prelude", "core"])).collect();
+    mods.iter_mut().for_each(mizan_check::restore_default_values);
+    // Neither the prelude nor the library is part of the program.
+    let library = |n: &[String]| n[0] == "std" || n[0] == "prelude";
+    let shown: Vec<_> = mods.iter().skip(1).filter(|m| m.name.as_ref().is_none_or(|n| !library(n))).collect();
     let many = shown.len() > 1;
     for m in shown {
         if many {

@@ -24,7 +24,7 @@ pub mod types;
 use mizan_syntax::ast::{each_child, item_exprs_mut, visit, visit_mut, Arg, BinOp, Expr, ExprKind, FnDecl, Module, NodeId, StmtKind};
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
-pub use desugar::{is_const, is_default, is_literal_const};
+pub use desugar::{is_const, is_default, is_literal_const, restore_default_values};
 pub use types::{IntKind, Ty};
 
 /// Items every program sees. Written in Mizan itself.

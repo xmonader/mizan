@@ -141,6 +141,23 @@ enum M<'a> {
     SelArm(&'a SelectArm),
 }
 
+/// The text between the quotes of a string literal with the value `v`.
+fn escaped(v: &str) -> String {
+    let mut s = String::new();
+    for c in v.chars() {
+        match c {
+            '"' => s.push_str("\\\""),
+            '\\' => s.push_str("\\\\"),
+            '\n' => s.push_str("\\n"),
+            '\t' => s.push_str("\\t"),
+            '\r' => s.push_str("\\r"),
+            '$' => s.push_str("\\$"),
+            c => s.push(c),
+        }
+    }
+    s
+}
+
 struct Fmt<'s> {
     src: &'s str,
     cs: Vec<Comment>,
@@ -857,6 +874,7 @@ impl Fmt<'_> {
             PatKind::Macro(u) => self.snippet(u.span).to_string(),
             PatKind::Bind(n) => n.clone(),
             PatKind::Int(n) => n.to_string(),
+            PatKind::Str(v) if self.src.is_empty() => format!("\"{}\"", escaped(v)),
             PatKind::Str(_) => self.snippet(p.span).to_string(),
             PatKind::Bool(b) => b.to_string(),
             PatKind::Range(a, b) => format!("{a}..={b}"),
@@ -989,16 +1007,7 @@ impl Fmt<'_> {
                 for g in segs {
                     match g {
                         crate::ast::StrSeg::Lit(l) => {
-                            for c in l.chars() {
-                                match c {
-                                    '"' => s.push_str("\\\""),
-                                    '\\' => s.push_str("\\\\"),
-                                    '\n' => s.push_str("\\n"),
-                                    '\t' => s.push_str("\\t"),
-                                    '\r' => s.push_str("\\r"),
-                                    c => s.push(c),
-                                }
-                            }
+                            s += &escaped(l);
                         }
                         crate::ast::StrSeg::Expr(x) => {
                             // An interpolation is lexed without newlines: put a multi-line
