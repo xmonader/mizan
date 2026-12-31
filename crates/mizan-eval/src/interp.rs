@@ -195,6 +195,8 @@ pub struct Interp<'a> {
     /// Values of the constants used so far, by the address of their function, shared by the tasks
     /// of the program.
     consts: Rc<RefCell<HashMap<usize, Value<'a>>>>,
+    /// Buffered values of channels that are gone, in a program with resources.
+    orphans: Option<Orphans<'a>>,
     made: Made<'a>,
     /// The `order_key` of each type that was compared, if it has one.
     order_fns: HashMap<&'a str, Option<Ref<Inst<'a>>>>,
@@ -507,7 +509,10 @@ impl<'a> Interp<'a> {
     pub fn new(modules: &'a [Module], info: &'a CheckOutput, sm: &'a SourceMap, out: Box<dyn Write>, args: Vec<String>) -> Self {
         let out = SharedOut::new(out);
         let errout = SharedOut::new(Box::new(std::io::stderr()));
-        Interp::on(Program::new(modules, info, sm), out, errout, args, Sched::new())
+        let mut it = Interp::on(Program::new(modules, info, sm), out, errout, args, Sched::new());
+        let resources = modules.iter().flat_map(|m| &m.items).any(|i| matches!(&i.kind, ItemKind::Record(r) if r.resource));
+        it.orphans = resources.then(Default::default);
+        it
     }
 
     /// An interpreter of `program` in which nothing has run yet.
@@ -520,6 +525,7 @@ impl<'a> Interp<'a> {
             owned: Vec::new(),
             passing: Value::Unit,
             consts: Default::default(),
+            orphans: None,
             made: Made::default(),
             order_fns: HashMap::new(),
             depth: 0,
@@ -600,7 +606,25 @@ impl<'a> Interp<'a> {
     fn leave<T>(&mut self, mark: usize, r: R<T>) -> R<T> {
         let r = if self.owned.last().is_some_and(|&i| i >= mark) { self.drop_owned(mark, r) } else { r };
         self.stack.truncate(mark);
-        r
+        match r {
+            Ok(v) if self.orphans.is_some() => self.collect().map(|()| v),
+            r => r,
+        }
+    }
+
+    /// Run the `drop` blocks of what was buffered in channels that have gone since the last call
+    /// (docs/resources.md). Called after each statement and on leaving a scope.
+    #[cold]
+    #[inline(never)]
+    fn collect(&mut self) -> R<()> {
+        loop {
+            let Some(v) = self.orphans.as_ref().and_then(|q| q.borrow_mut().pop_front()) else { return Ok(()) };
+            // The `drop` blocks have `return`s of their own.
+            let passing = self.passed();
+            let done = self.drop_value(v);
+            self.passing = passing;
+            done?;
+        }
     }
 
     /// Drop the resources owned from `mark` on. A drop that panics while the scope is left normally
@@ -1909,14 +1933,21 @@ impl<'a> Interp<'a> {
                 }
                 s => self.step(s)?,
             }
-        }
-        match last {
-            Step::Expr(x) => self.eval(x),
-            s => {
-                self.step(s)?;
-                Ok(Value::Unit)
+            if self.orphans.is_some() {
+                self.collect()?;
             }
         }
+        let v = match last {
+            Step::Expr(x) => self.eval(x)?,
+            s => {
+                self.step(s)?;
+                Value::Unit
+            }
+        };
+        if self.orphans.is_some() {
+            self.collect()?;
+        }
+        Ok(v)
     }
 
     fn step(&mut self, s: &Step<'a>) -> R<()> {
@@ -2780,6 +2811,7 @@ impl<'a> Interp<'a> {
     fn child(&self, id: usize) -> Interp<'a> {
         Interp {
             consts: self.consts.clone(),
+            orphans: self.orphans.clone(),
             me: id,
             std: self.std.clone(),
             io_until: self.io_until,
@@ -2882,6 +2914,9 @@ impl<'a> Interp<'a> {
                 slot.borrow_mut().cancelled = cancelled;
                 // A deadlock concerns the whole program, and no task contains its own cancellation.
                 if isolated && !cancelled && !(sched.deadlocked() && p.message.starts_with("deadlock:")) {
+                    // What the failed task had in channels drops before the report, as in the
+                    // native runtime, which frees the task's memory here.
+                    let _ = child.collect();
                     res = Ok(err(child.contain(p, id)));
                 }
             } else if isolated {
@@ -2994,7 +3029,7 @@ impl<'a> Interp<'a> {
             return self.panic(capacity.span, format!("channel capacity must be at least 1, got {cap}"));
         }
         let id = self.sched.chan_id();
-        let chan = Rc::new(RefCell::new(Chan { id, cap: cap as usize, buf: VecDeque::new(), closed: false, origin: self.sm.location(span) }));
+        let chan = Rc::new(RefCell::new(Chan { id, cap: cap as usize, buf: VecDeque::new(), closed: false, origin: self.sm.location(span), orphans: self.orphans.clone() }));
         let tx = Value::Sender(Rc::new(SenderTok { chan: chan.clone(), sched: self.sched.clone() }));
         Ok(Value::Tuple(Rc::new([tx, Value::Receiver(chan)])))
     }

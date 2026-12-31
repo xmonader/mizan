@@ -134,6 +134,14 @@ panic ends the program, so the runtime drops every entry before it prints the pa
 block that panics during that is never resumed; its interrupted unwinding goes on from the second
 panic, so the output is the same as elsewhere.
 
+## Channels
+
+A resource sent on a channel belongs to the channel until it is received. When the last end of the
+channel goes away (every `Sender` and the `Receiver`, wherever they were copied to), what is still
+buffered drops, first sent first. `close` drops nothing: what is buffered can still be received. A
+channel that is only reachable through itself (a resource in its buffer holds one of its ends) is
+never dropped.
+
 ## Closures and tasks
 
 A closure copies what it captures, so a closure that captures a resource is `M0483`, except a
@@ -180,8 +188,9 @@ deterministic schedule), and the parallel tests run 250-259 in the parallel sche
 
 ## Not done yet
 
-- A resource still buffered in a channel when the channel is no longer reachable is not dropped
-  (nothing owns the buffer); receive it, or close the channel and drain it.
+- A channel end that a panic passes is not released in native builds (see the last point), so
+  what such a channel buffers does not drop, except inside a `spawn_isolated` task, whose memory is
+  freed when it fails.
 - A value moved into a store whose index check fails (`xs[9] = r` on a short list) is lost with the
   panic rather than dropped.
 - Generic user types (`record Box[T]`) cannot hold resources, and `Map`/`Set` never can.

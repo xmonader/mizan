@@ -1414,14 +1414,20 @@ static V mz_c_smap(V r, V xs, V f, const char *site, int res) {
 static V mz_b_map_result(V r, V a0, V a1, const char *site) { return mz_c_smap(r, a0, a1, site, 1); }
 
 /* ---------- channels ---------- */
-typedef struct { int64_t rc, id, cap, head, len; int closed; V *buf; char *origin; } MzChan;
+typedef struct { int64_t rc, id, cap, head, len; int closed; V *buf; char *origin; const char *site; } MzChan;
 typedef struct { MzObj h; MzChan *c; } MzEnd;
 #define CHAN(v) (((MzEnd *)(v).u.o)->c)
 static const MzDesc *mz_full_desc;
 
-static void mz_chan_unref(MzChan *c) {
-    if (--c->rc) return;
-    for (int64_t i = 0; i < c->len; i++) mz_drop(c->buf[(c->head + i) % c->cap]);
+/* Gives up one of the two ends; true for the last one, after which `mz_chan_free` is due. */
+static int mz_chan_unref(MzChan *c) { return !--c->rc; }
+/* What is still buffered is dropped with the channel, `drop` blocks and all, outside the lock. */
+static void mz_chan_free(MzChan *c) {
+    for (int64_t i = 0; i < c->len; i++) {
+        V v = c->buf[(c->head + i) % c->cap];
+        mz_rdrop(v, c->site);
+        mz_drop(v);
+    }
     free(c->buf); free(c->origin); free(c);
 }
 static V mz_channel(V capv, const char *csite, const char *site) {
@@ -1433,7 +1439,7 @@ static V mz_channel(V capv, const char *csite, const char *site) {
     mz_lock();
     c->id = mz_next_chan++;
     mz_unlock();
-    c->rc = 2; c->cap = cap; c->origin = mz_loc(site);
+    c->rc = 2; c->cap = cap; c->origin = mz_loc(site); c->site = site;
     c->buf = mz_galloc(sizeof(V) * (size_t)(cap < 1024 ? cap : 1024));
     if (cap > 1024) c->buf = mz_grealloc(c->buf, sizeof(V) * (size_t)cap);
     MzEnd *tx = mz_galloc(sizeof *tx), *rx = mz_galloc(sizeof *rx);
@@ -1827,12 +1833,21 @@ static void mz_conc_free(V v) {
         mz_lock();
         c->closed = 1;
         mz_wake(c->id);
-        mz_chan_unref(c);
+        int last = mz_chan_unref(c);
         mz_unlock();
+        if (last) mz_chan_free(c);
         free(v.u.o);
         break;
     }
-    case T_RECV: mz_lock(); mz_chan_unref(CHAN(v)); mz_unlock(); free(v.u.o); break;
+    case T_RECV: {
+        MzChan *c = CHAN(v);
+        mz_lock();
+        int last = mz_chan_unref(c);
+        mz_unlock();
+        if (last) mz_chan_free(c);
+        free(v.u.o);
+        break;
+    }
     case T_ACTOR: {
         MzActor *a = (MzActor *)v.u.o;
         if (a->reg) mz_region_end(a->reg);

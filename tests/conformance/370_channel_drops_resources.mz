@@ -1,0 +1,147 @@
+// A resource still buffered when the last end of its channel goes away is dropped then.
+// expect-output: -- left in a local channel
+// expect-output: end of the function
+// expect-output: drop a
+// expect-output: drop b
+// expect-output: -- received, one left
+// expect-output: got c
+// expect-output: drop c
+// expect-output: drop d
+// expect-output: -- in a record that is returned
+// expect-output: still open
+// expect-output: the record goes
+// expect-output: drop e
+// expect-output: -- only the receiver is gone first
+// expect-output: sender still here
+// expect-output: drop f
+// expect-output: -- a channel in a channel
+// expect-output: drop g
+// expect-output: -- a list of channels
+// expect-output: drop h
+// expect-output: drop i
+// expect-output: -- in a task
+// expect-output: task ends
+// expect-output: drop j
+// expect-output: -- cleared
+// expect-output: drop k
+// expect-output: after
+// expect-output: done
+module main
+
+resource record Guard {
+  name: String
+  out: Out
+  drop {
+    out.print_line("drop ${name}")
+  }
+}
+
+record Box {
+  rx: Receiver[Guard]
+}
+
+record Held {
+  channel: Option[(Sender[Guard], Receiver[Guard])]
+}
+
+fn local(out: Out) {
+  let (tx, rx) = channel[Guard](capacity: 4)
+  tx.send(Guard(name: "a", out: out))
+  tx.send(Guard(name: "b", out: out))
+  out.print_line("end of the function")
+}
+
+fn take_one(out: Out) {
+  let (tx, rx) = channel[Guard](capacity: 4)
+  tx.send(Guard(name: "c", out: out))
+  tx.send(Guard(name: "d", out: out))
+  match rx.recv() {
+    Some(g) => out.print_line("got ${g.name}")
+    None => {}
+  }
+}
+
+fn boxed(out: Out) -> Box {
+  let (tx, rx) = channel[Guard](capacity: 1)
+  tx.send(Guard(name: "e", out: out))
+  Box(rx: rx)
+}
+
+fn hold(out: Out) {
+  let b = boxed(out)
+  out.print_line("still open")
+  out.print_line("the record goes")
+}
+
+fn keep_sender(out: Out) -> Sender[Guard] {
+  let (tx, rx) = channel[Guard](capacity: 1)
+  tx.send(Guard(name: "f", out: out))
+  tx
+}
+
+fn sender_only(out: Out) {
+  let tx = keep_sender(out)
+  out.print_line("sender still here")
+}
+
+fn nested(out: Out) {
+  let (outer_tx, outer_rx) = channel[Receiver[Guard]](capacity: 1)
+  if true {
+    let (tx, rx) = channel[Guard](capacity: 1)
+    tx.send(Guard(name: "g", out: out))
+    outer_tx.send(rx)
+  }
+}
+
+fn listed(out: Out) {
+  var all: List[Sender[Guard]] = []
+  for name in ["h", "i"] {
+    let (tx, rx) = channel[Guard](capacity: 1)
+    tx.send(Guard(name: name, out: out))
+    all.push(tx)
+  }
+}
+
+fn in_task(out: Out) {
+  scope(deadline: 10.seconds) { s =>
+    let t = s.spawn(
+      fn() {
+        let (tx, rx) = channel[Guard](capacity: 1)
+        tx.send(Guard(name: "j", out: out))
+        out.print_line("task ends")
+      },
+    )
+    t.join()
+  }
+}
+
+fn cleared(out: Out) {
+  var held = Held(channel: Some(channel[Guard](capacity: 1)))
+  match held.channel {
+    Some((tx, _)) => tx.send(Guard(name: "k", out: out))
+    None => {}
+  }
+  held.channel = None
+  out.print_line("after")
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  out.print_line("-- left in a local channel")
+  local(out)
+  out.print_line("-- received, one left")
+  take_one(out)
+  out.print_line("-- in a record that is returned")
+  hold(out)
+  out.print_line("-- only the receiver is gone first")
+  sender_only(out)
+  out.print_line("-- a channel in a channel")
+  nested(out)
+  out.print_line("-- a list of channels")
+  listed(out)
+  out.print_line("-- in a task")
+  in_task(out)
+  out.print_line("-- cleared")
+  cleared(out)
+  out.print_line("done")
+}

@@ -173,6 +173,19 @@ pub struct Chan<'a> {
     pub buf: VecDeque<Value<'a>>,
     pub closed: bool,
     pub origin: String,
+    /// Where what is still buffered goes when the channel does, for the interpreter to run the
+    /// `drop` blocks of the resources in it; `None` in a program without resources.
+    pub orphans: Option<Orphans<'a>>,
+}
+
+pub type Orphans<'a> = Rc<RefCell<VecDeque<Value<'a>>>>;
+
+impl Drop for Chan<'_> {
+    fn drop(&mut self) {
+        if let Some(q) = &self.orphans {
+            q.borrow_mut().append(&mut self.buf);
+        }
+    }
 }
 
 /// The sending side. Copies of a `Sender` value share one token; dropping the last copy closes
