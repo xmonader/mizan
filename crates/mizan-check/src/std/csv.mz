@@ -47,12 +47,7 @@ fn cv_text(text: String) -> Bytes {
 }
 
 // The text of bytes `lo..<hi`, which are whole characters.
-fn cv_piece(cs: Bytes, lo: Int, hi: Int) -> String {
-  match cs.slice(lo, hi).to_text() {
-    Ok(s) => s
-    Err(m) => m
-  }
-}
+fn cv_piece(cs: Bytes, lo: Int, hi: Int) -> String = cs.slice_text(lo, hi)
 
 // Line and column (both from 1, the column in characters) of the byte at `offset`; a line ends
 // at LF.

@@ -6,6 +6,8 @@ the README.
 ## Unreleased
 
 - `Bytes.slice_text` and `Bytes.append_text`.
+- `std.json` is two to three times as fast again in both directions; a float with few digits is
+  turned into text much faster in compiled programs.
 - The deadline of a scope ends every wait inside it at once: `sleep`, `select`, channels, `join`,
   `ask`, child processes, file locks, watchers. So does a task that fails, for its siblings and the
   body of the scope. A fake clock counts deadlines in its own time.

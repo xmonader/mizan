@@ -1237,12 +1237,7 @@ fn rx_text_codes(text: Bytes) -> List[Int] {
   }
 }
 
-fn rx_piece(text: Bytes, lo: Int, hi: Int) -> String {
-  match text.slice(lo, hi).to_text() {
-    Ok(s) => s
-    Err(m) => m
-  }
-}
+fn rx_piece(text: Bytes, lo: Int, hi: Int) -> String = text.slice_text(lo, hi)
 
 // The groups of the match at bytes `lo..<hi`, as character positions.
 fn rx_groups(inout q: RxSearch, lo: Int, hi: Int) -> List[Int] {

@@ -452,8 +452,8 @@ machine was loaded, so read the figures for their ratios, and not closer than ab
 
 | Work | Mizan | Python | Go |
 |---|--:|--:|--:|
-| `Json.parse`, 3.8 MB, 30,000 records | 305 | 112 | 150 |
-| `stringify` of that value | 271 | 87 | 126 |
+| `Json.parse`, 3.8 MB, 30,000 records | 116 | 63 | 122 |
+| `stringify` of that value | 75 | 86 | 105 |
 | `Csv.parse`, 3 MB, 60,000 rows | 161 | 107 | 28 |
 | `Csv.stringify` of those rows | 114 | 118 | 20 |
 | `find_all` of `(GET\|POST) (/[a-z0-9/]+) (500\|404) (\d+)ms` in 4.5 MB | 75 | 70 | 677 |
@@ -463,13 +463,13 @@ machine was loaded, so read the figures for their ratios, and not closer than ab
 | `Base64.decode` of the result | 129 | 92 | 35 |
 | 1,000,000 times `s += "item ${i};"` | 206 | 370 | 95 |
 
-The rows of regular expressions were measured again, later, on their own; `compile` takes 0.1 to
+The rows of JSON and of regular expressions were measured again, later, on their own; `compile` takes 0.1 to
 1 ms, more than in the other two.
 
 Where Mizan is behind:
 
-- **JSON** takes about three times as long as Python's C module: a `Json` value is built of small
-  allocations.
+- **JSON** is read at Go's speed and at a bit more than half of Python's: a `Json` value is made of
+  small allocations, one by one. It is written faster than by either.
 - **Base64, CSV and SHA-256** are within a factor of six of the best. SHA-256 is plain C against
   hand-written assembly; Base64 and CSV are Mizan code, whose numbers are 16 bytes each and checked
   for overflow.
