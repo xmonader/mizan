@@ -446,33 +446,34 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Speed against Python and Go
 
-Milliseconds for the same work on the same input, on one busy 12-core x86-64 Linux machine (each
-program repeats the work and was run three times; the best figure): `mizan build --release` (C backend), CPython 3.12, Go 1.26. Smaller is faster. The
-machine was loaded, so read the figures for their ratios, and not closer than about a third.
+Milliseconds for the same work on the same input, on one shared 12-core x86-64 Linux machine (each
+program repeats the work and was run several times; the best figure): `mizan build --release` (C
+backend), CPython 3.12, Go 1.26. Smaller is faster. Other work ran on the machine, so read the
+figures for their ratios, and not closer than about a third.
 
 | Work | Mizan | Python | Go |
 |---|--:|--:|--:|
-| `Json.parse`, 3.8 MB, 30,000 records | 116 | 63 | 122 |
-| `stringify` of that value | 75 | 86 | 105 |
-| `Csv.parse`, 3 MB, 60,000 rows | 161 | 107 | 28 |
-| `Csv.stringify` of those rows | 114 | 118 | 20 |
-| `find_all` of `(GET\|POST) (/[a-z0-9/]+) (500\|404) (\d+)ms` in 4.5 MB | 75 | 70 | 677 |
-| `is_match` of `[a-z0-9]+@[a-z]+\.com` on each of its 60,000 lines | 110 | 208 | 242 |
-| `Sha256.hash`, 16 MiB | 103 | 62 | 71 |
-| `Base64.encode`, 16 MiB | 177 | 49 | 51 |
-| `Base64.decode` of the result | 129 | 92 | 35 |
-| 1,000,000 times `s += "item ${i};"` | 206 | 370 | 95 |
+| `Json.parse`, 3.8 MB, 30,000 records | 82 | 52 | 58 |
+| `stringify` of that value | 38 | 46 | 61 |
+| `Csv.parse`, 3 MB, 60,000 rows | 80 | 57 | 13 |
+| `Csv.stringify` of those rows | 34 | 60 | 14 |
+| `find_all` of `(GET\|POST) (/[a-z0-9/]+) (500\|404) (\d+)ms` in 4.5 MB | 63 | 50 | 449 |
+| `is_match` of `[a-z0-9]+@[a-z]+\.com` on each of its 60,000 lines | 93 | 157 | 100 |
+| `Sha256.hash`, 16 MiB | 54 | 35 | 37 |
+| `Base64.encode`, 16 MiB | 48 | 27 | 22 |
+| `Base64.decode` of the result | 55 | 50 | 15 |
+| 1,000,000 times `s += "item ${i};"` | 111 | 234 | 63 |
 
-The rows of JSON and of regular expressions were measured again, later, on their own; `compile` takes 0.1 to
-1 ms, more than in the other two.
+`Regex.compile` takes 0.1 to 1 ms, more than in the other two.
 
 Where Mizan is behind:
 
-- **JSON** is read at Go's speed and at a bit more than half of Python's: a `Json` value is made of
-  small allocations, one by one. It is written faster than by either.
-- **Base64, CSV and SHA-256** are within a factor of six of the best. SHA-256 is plain C against
-  hand-written assembly; Base64 and CSV are Mizan code, whose numbers are 16 bytes each and checked
-  for overflow.
+- **SHA-256, Base64 encoding and reading CSV** take up to twice as long as Python, and reading CSV
+  and decoding Base64 four to six times as long as Go. SHA-256 is plain C against hand-written
+  assembly; CSV and Base64 are Mizan code, whose numbers are 16 bytes each and checked for
+  overflow.
+- **Reading JSON** takes half as long again as in Python: a `Json` value is made of small
+  allocations, one by one.
 
 ## Not yet
 
