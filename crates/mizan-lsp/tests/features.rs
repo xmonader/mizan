@@ -336,7 +336,7 @@ fn inout_self_methods_hover_and_diagnostics() {
 #[test]
 fn a_name_bound_by_an_or_pattern_is_one_name() {
     let src = "enum E {\n  A(n: Int)\n  B(k: Int)\n}\n\nfn f(e: E) -> Int = match e {\n  A(n: x) | B(k: x) => x + 1\n}\n";
-    let uri = "file:///orpat.mz";
+    let uri = "file:///C:/orpat.mz";
     let input = init()
         + &open(uri, src)
         + &req(1, "textDocument/rename", Json::obj([("textDocument", doc(uri)), ("position", Json::obj([("line", 6i64.into()), ("character", 17i64.into())])), ("newName", "y".into())]))
@@ -350,7 +350,7 @@ fn a_name_bound_by_an_or_pattern_is_one_name() {
 #[test]
 fn default_values_have_references_and_no_symbols() {
     let src = "const N: Int = 2\n\nfn f(a: Int, b: Int = N) -> Int = a + b\n\nfn g() -> Int = f(1)\n";
-    let uri = "file:///defaults.mz";
+    let uri = "file:///C:/defaults.mz";
     let at = |line: i64, ch: i64| Json::obj([("textDocument", doc(uri)), ("position", Json::obj([("line", line.into()), ("character", ch.into())])), ("newName", "M".into())]);
     let input = init() + &open(uri, src) + &req(1, "textDocument/rename", at(0, 6)) + &req(2, "textDocument/documentSymbol", Json::obj([("textDocument", doc(uri))])) + &req(3, "textDocument/hover", at(4, 16)) + &end();
     let (_, msgs) = session(&input);
@@ -365,7 +365,7 @@ fn default_values_have_references_and_no_symbols() {
 fn a_type_with_the_name_of_a_library_type_is_the_programs_own() {
     // `Path` is a type of the prelude too.
     let src = "record Path {\n  steps: Int\n}\n\nfn far(p: Path) -> Bool = p.steps > 3\n\nfn go() -> Bool = far(Path(steps: 4))\n";
-    let uri = "file:///own.mz";
+    let uri = "file:///C:/own.mz";
     let at = |line: i64, ch: i64| Json::obj([("textDocument", doc(uri)), ("position", Json::obj([("line", line.into()), ("character", ch.into())])), ("newName", "Way".into())]);
     let input = init()
         + &open(uri, src)
