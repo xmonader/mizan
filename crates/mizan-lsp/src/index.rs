@@ -78,6 +78,8 @@ pub struct Index {
     pub refs: Vec<(Loc, usize)>,
     /// Every expression, for types under the cursor.
     pub exprs: Vec<(Loc, NodeId)>,
+    /// The other names that each module gives to what it imports, by internal name.
+    pub aliases: Vec<HashMap<String, String>>,
     /// Items each module can name: the prelude, its imports and its own items.
     pub visible: Vec<HashMap<String, usize>>,
     /// Members keyed by (type, trait or actor name; or `Enum.Variant`) and member name.
@@ -193,6 +195,11 @@ impl Analysis {
             }
         }
         best
+    }
+
+    /// Whether the module of `file` gave `name` to something that it imports.
+    pub fn is_alias(&self, file: u16, name: &str) -> bool {
+        self.module_of(file).and_then(|m| self.index.aliases.get(m)).is_some_and(|x| x.values().any(|n| n == name))
     }
 
     /// Members of the named type, trait, actor or enum.
@@ -406,11 +413,16 @@ fn build(sm: SourceMap, mods: Vec<Module>, names: Vec<String>, out: CheckOutput,
     // Visible names per module, and references from import lists.
     for (mi, m) in mods.iter().enumerate() {
         let mut vis = if mi == 0 { HashMap::new() } else { b.tables[0].clone() };
+        let mut aliases = HashMap::new();
         for imp in &m.imports {
             let Some(&t) = mod_index.get(imp.path.join(".").as_str()) else { continue };
-            for (n, sp) in &imp.names {
+            for ImportName { name: n, span: sp, alias } in &imp.names {
                 if let Some(&s) = b.tables[t].get(n) {
                     b.ix.refs.push((Loc::of(*sp), s));
+                    if let Some((new, sp)) = alias {
+                        b.ix.refs.push((Loc::of(*sp), s));
+                        aliases.insert(n.clone(), new.clone());
+                    }
                     vis.insert(n.clone(), s);
                     if b.ix.syms[s].kind == Kind::Enum {
                         for (vn, vi) in b.variants_of(n) {
@@ -424,12 +436,13 @@ fn build(sm: SourceMap, mods: Vec<Module>, names: Vec<String>, out: CheckOutput,
             vis.insert(k.clone(), *v);
         }
         b.ix.visible.push(vis);
+        b.ix.aliases.push(aliases);
     }
     let mut ix = b.ix;
     for (mi, m) in mods.iter().enumerate() {
         let file = ix.mod_files[mi];
-        let vis = ix.visible[mi].clone();
-        let mut w = Walker { ix: &mut ix, ann: &out.ann, text: &sm.file(file).text, vis, scopes: Vec::new(), module: mi, let_end: None };
+        let (vis, aliases) = (ix.visible[mi].clone(), ix.aliases[mi].clone());
+        let mut w = Walker { ix: &mut ix, ann: &out.ann, text: &sm.file(file).text, vis, aliases, scopes: Vec::new(), module: mi, let_end: None };
         w.module(m);
     }
     Analysis { sm, mods, out, diags, checked, root, index: ix, expansions: Vec::new() }
@@ -440,6 +453,7 @@ struct Walker<'a> {
     ann: &'a Annotations,
     text: &'a str,
     vis: HashMap<String, usize>,
+    aliases: HashMap<String, String>,
     scopes: Vec<Vec<(String, usize)>>,
     module: usize,
     let_end: Option<u32>,
@@ -453,6 +467,12 @@ impl Walker<'_> {
             }
         }
         self.vis.get(n).copied()
+    }
+
+    /// Where `name` stands in `area`, under the name that this module gave it when it imported it.
+    fn word(&self, area: Span, name: &str) -> Loc {
+        let alias = self.aliases.get(name).map(|a| find_word(self.text, area, a)).filter(|l| l.width() > 0);
+        alias.unwrap_or_else(|| find_word(self.text, area, name))
     }
 
     fn r(&mut self, l: Loc, s: usize) {
@@ -504,7 +524,7 @@ impl Walker<'_> {
             TypeKind::Named(n, args) => {
                 if let Some(&s) = self.vis.get(n) {
                     if self.ix.syms[s].kind.is_type() {
-                        let l = find_word(self.text, t.span, n);
+                        let l = self.word(t.span, n);
                         if l.width() > 0 {
                             self.r(l, s);
                         }
@@ -521,7 +541,7 @@ impl Walker<'_> {
             }
             TypeKind::Dyn(tr) => {
                 if let Some(&s) = self.vis.get(tr) {
-                    let l = find_word(self.text, t.span, tr);
+                    let l = self.word(t.span, tr);
                     if l.width() > 0 {
                         self.r(l, s);
                     }
@@ -559,10 +579,11 @@ impl Walker<'_> {
                     Some(q) => self.member(q, name),
                     None => self.vis.get(name).copied(),
                 };
-                let skip = qual.as_ref().map(|q| q.len() as u32 + 1).unwrap_or(0);
+                let dot = |t: &str| t.find('.').map_or(0, |i| i as u32 + 1);
+                let skip = if qual.is_some() { self.text.get(p.span.start as usize..).map_or(0, dot) } else { 0 };
                 let area = Span { start: (p.span.start + skip).min(p.span.end), ..p.span };
                 if let Some(s) = s {
-                    let l = find_word(self.text, area, name);
+                    let l = self.word(area, name);
                     if l.width() > 0 {
                         self.r(l, s);
                     }
@@ -617,7 +638,7 @@ impl Walker<'_> {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Continue | ExprKind::MacroCall(_) | ExprKind::Quote(_) => {}
             ExprKind::Ident(n) => {
                 if let Some(s) = self.lookup(n) {
-                    let l = find_word(self.text, e.span, n);
+                    let l = self.word(e.span, n);
                     if l.width() > 0 {
                         self.r(l, s);
                     }
@@ -880,7 +901,7 @@ impl Walker<'_> {
                 ItemKind::Impl(im) => {
                     if let Some((t, sp)) = &im.trait_name {
                         if let Some(&s) = self.vis.get(t) {
-                            self.r(find_word(self.text, *sp, t), s);
+                            self.r(self.word(*sp, t), s);
                         }
                     }
                     self.ty(&im.target);

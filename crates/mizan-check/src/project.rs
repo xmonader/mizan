@@ -480,8 +480,11 @@ impl Loader<'_> {
             let mut imported = Vec::new();
             for imp in m.imports.iter().filter(|i| !is_std(i)) {
                 let Some(defs) = self.macros.get(&imp.path.join(".")) else { continue };
-                for (n, _) in &imp.names {
-                    imported.extend(defs.iter().filter(|d| d.is_pub && d.decl.name == *n).cloned());
+                for n in &imp.names {
+                    imported.extend(defs.iter().filter(|d| d.is_pub && d.decl.name == n.name).cloned().map(|mut d| {
+                        d.decl.name = n.local().to_string();
+                        d
+                    }));
                 }
             }
             let d = crate::expand(fid, &text, &mut m, &mut self.next_id, &imported);
@@ -558,6 +561,16 @@ pub fn load_with(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
 
 /// [`load_with`]; with `verify_lock`, dependencies are checked against `mizan.lock`.
 pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, verify_lock: bool) -> (Project, Vec<Diagnostic>) {
+    load_to(sm, dir, overlay, verify_lock, false)
+}
+
+/// The modules of the project in `dir` with their macros expanded and everything else as written,
+/// for `mizan expand`.
+pub fn expanded(sm: &mut SourceMap, dir: &Path) -> (Project, Vec<Diagnostic>) {
+    load_to(sm, dir, &HashMap::new(), true, true)
+}
+
+fn load_to(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, verify_lock: bool, as_written: bool) -> (Project, Vec<Diagnostic>) {
     let mut next_id = 0;
     crate::clear_expansions();
     let p = sm.add("<prelude>", PRELUDE);
@@ -634,7 +647,7 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         for imp in m.imports.iter().filter(|i| !is_std(i)) {
             let path = imp.path.join(".");
             let Some(&t) = ld.index.get(&path) else { continue };
-            for (n, sp) in &imp.names {
+            for ImportName { name: n, span: sp, .. } in &imp.names {
                 let mac = ld.macros.get(&path).and_then(|ds| ds.iter().find(|d| d.decl.name == *n));
                 match ld.modules[t].items.iter().find(|it| item_name(it) == Some(n.as_str())) {
                     Some(it) if it.is_pub => {}
@@ -648,7 +661,14 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
                             Diagnostic::new("M0110", *sp, format!("macro `{n}` is private to module `{path}`"))
                                 .with_note(format!("declare it `pub macro fn {n}` in `{path}` to import it")),
                         ),
-                        None => diags.push(Diagnostic::new("M0103", *sp, format!("module `{path}` has no item `{n}`"))),
+                        None => match crate::names::enum_of(&ld.modules[t], n) {
+                            Some((_, true)) => {}
+                            Some((e, false)) => diags.push(
+                                Diagnostic::new("M0110", *sp, format!("`{n}` is a variant of `{e}`, which is private to module `{path}`"))
+                                    .with_note(format!("mark `{e}` `pub` in `{path}` to import it")),
+                            ),
+                            None => diags.push(Diagnostic::new("M0103", *sp, format!("module `{path}` has no item `{n}`"))),
+                        },
                     },
                 }
             }
@@ -666,7 +686,7 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
             let Some(&t) = ld.index.get(&path) else { return true };
             let Some(defs) = ld.macros.get(&path) else { return true };
             let target = &ld.modules[t];
-            imp.names.retain(|(n, _)| !defs.iter().any(|d| d.decl.name == *n) || target.items.iter().any(|it| item_name(it) == Some(n.as_str())));
+            imp.names.retain(|n| !defs.iter().any(|d| d.decl.name == n.name) || target.items.iter().any(|it| item_name(it) == Some(n.name.as_str())));
             !imp.names.is_empty()
         });
         ld.modules[i].imports = imports;
@@ -676,6 +696,9 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
     project.packages.extend(owner.iter().map(|&o| graph.packages[o].name.clone()));
     project.modules.append(&mut modules);
     project.names.extend(names);
+    if as_written {
+        return (project, diags);
+    }
     let (extra, d) = crate::std_modules(&mut *ld.sm, &project.modules, &mut ld.next_id);
     diags.extend(d);
     for m in extra {
@@ -752,6 +775,13 @@ impl<'p> Vis<'p> {
         );
     }
 
+    /// A variant is imported with its enum or by itself.
+    fn need_variant(&mut self, e: &str, variant: &str, sp: Span) {
+        if !self.visible.contains(variant) {
+            self.need(e, &format!("`{variant}` (a variant of `{e}`)"), sp);
+        }
+    }
+
     fn ty(&mut self, t: &TypeExpr) {
         match &t.kind {
             TypeKind::Named(n, args) => {
@@ -778,7 +808,7 @@ impl<'p> Vis<'p> {
             PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|x| self.pat(x)),
             PatKind::Variant { name, fields, positional, .. } => {
                 if let Some(e) = self.variant_enum.get(name.as_str()).copied() {
-                    self.need(e, &format!("`{name}` (a variant of `{e}`)"), p.span);
+                    self.need_variant(e, name, p.span);
                 }
                 fields.iter().for_each(|f| self.pat(&f.pat));
                 positional.iter().for_each(|x| self.pat(x));
@@ -854,7 +884,7 @@ impl<'p> Vis<'p> {
             match r {
                 Res::Fn { name, .. } => self.need(&name, &format!("`{name}`"), sp),
                 Res::Record(n) | Res::ActorNew(n) | Res::Check { alias: n, .. } | Res::Parse { alias: Some(n) } => self.need(&n, &format!("`{n}`"), sp),
-                Res::Variant { enum_name, variant } => self.need(&enum_name, &format!("`{variant}` (a variant of `{enum_name}`)"), sp),
+                Res::Variant { enum_name, variant } => self.need_variant(&enum_name, &variant, sp),
                 Res::Method { self_ty: crate::Ty::Named(t, _), trait_name: None, name, .. } => {
                     if let Some(&(o, false)) = self.methods.get(&(t.as_str(), name.as_str())) {
                         if o != self.cur && self.reported.insert(format!("{t}.{name}")) {
@@ -929,7 +959,7 @@ impl<'p> Vis<'p> {
     fn scope(&self, m: usize) -> HashSet<&'p str> {
         let module = &self.p.modules[m];
         let mut names: HashSet<&'p str> = module.items.iter().filter_map(item_name).collect();
-        names.extend(module.imports.iter().flat_map(|i| i.names.iter().map(|(n, _)| n.as_str())));
+        names.extend(module.imports.iter().flat_map(|i| i.names.iter().map(|n| n.name.as_str())));
         names
     }
 

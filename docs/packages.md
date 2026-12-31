@@ -227,7 +227,7 @@ addition; for `0.x` versions, minor for a breaking change and patch for an addit
 | Graph | Transitive dependencies, cycle detection, one version per name with a coded conflict | Several versions of one package in a build; features or optional dependencies; dev-dependencies |
 | Lockfile | Deterministic `mizan.lock` with sources, commits and SHA-256 tree hashes, verified on every build and by the language server | Hashes of non-`.mz` assets; offline verification of git history |
 | Vendoring | `mizan pkg vendor`; builds from `vendor/` checked against the lock | Partial vendoring |
-| Names | Package-qualified module paths; cross-package `pub` visibility; colliding names across packages | Renaming or aliasing imports; re-exports |
+| Names | Package-qualified module paths; cross-package `pub` visibility; colliding names across packages; `import p.{X as Y}` | Re-exports |
 | Capabilities | `uses` and `allow` per edge, checked on public functions, methods and actor handlers, through records, enums and aliases | Fine-grained narrowing in manifests (`Fs.under(path)`, `Net.only(host)`); checking what private code does with a capability |
 | Semver | `diff-api` and `check-version` on the public API including contracts | Proving that an edited contract is weaker or stronger; detecting behavior changes in bodies |
 | Builds | `run`, `check`, `test`, `prove`, `build` | Checking that native binaries are reproducible |

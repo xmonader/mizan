@@ -37,8 +37,24 @@ pub enum FnKind {
 #[derive(Debug, Clone)]
 pub struct Import {
     pub path: Vec<String>,
-    pub names: Vec<(String, Span)>,
+    pub names: Vec<ImportName>,
     pub span: Span,
+}
+
+/// `Url` or `Url as WebUrl` in an import.
+#[derive(Debug, Clone)]
+pub struct ImportName {
+    pub name: String,
+    pub span: Span,
+    /// The name that the importing module uses instead.
+    pub alias: Option<(String, Span)>,
+}
+
+impl ImportName {
+    /// What the importing module calls it.
+    pub fn local(&self) -> &str {
+        self.alias.as_ref().map_or(&self.name, |a| &a.0)
+    }
 }
 
 #[derive(Debug, Clone)]

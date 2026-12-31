@@ -16,6 +16,8 @@ pub(super) fn std_item_names(modules: &[Module]) -> HashMap<String, Vec<String>>
         if !p.starts_with("std.") {
             continue;
         }
+        let variants = m.items.iter().filter_map(|it| if let ItemKind::Enum(e) = &it.kind { Some(&e.variants) } else { None });
+        let variants = variants.flatten().map(|v| v.name.clone());
         let names = m.items.iter().filter_map(|it| match &it.kind {
             ItemKind::Record(r) => Some(r.name.clone()),
             ItemKind::Enum(e) => Some(e.name.clone()),
@@ -24,7 +26,7 @@ pub(super) fn std_item_names(modules: &[Module]) -> HashMap<String, Vec<String>>
             ItemKind::Fn(f) => Some(f.name.clone()),
             _ => None,
         });
-        out.entry(p).or_default().extend(names);
+        out.entry(p).or_default().extend(names.chain(variants));
     }
     out
 }

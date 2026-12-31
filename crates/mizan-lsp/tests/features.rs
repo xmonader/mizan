@@ -390,3 +390,42 @@ fn a_type_with_the_name_of_a_library_type_is_the_programs_own() {
     let items = result(&msgs, 5).get("items").unwrap().as_arr().unwrap();
     assert_eq!(items.iter().filter(|i| i.get("label").and_then(Json::as_str) == Some("Path")).count(), 1);
 }
+
+#[test]
+fn an_imported_name_with_another_name() {
+    let (dir, mu, uu, _, _) = project("alias");
+    // A module with its own `Point`, and `util.Point` as `Dot`.
+    let main = "module main\n\nimport util.{Point as Dot, add as plus}\n\nrecord Point {\n  z: Int\n}\n\nfn f(d: Dot, p: Point) -> Int = plus(d.x, b: p.z)\n";
+    let at = |uri: &str, line: i64, ch: i64, new: &str| Json::obj([("textDocument", doc(uri)), ("position", Json::obj([("line", line.into()), ("character", ch.into())])), ("newName", new.into())]);
+    let input = init()
+        + &open(&mu, main)
+        + &req(1, "textDocument/definition", at(&mu, 8, 8, ""))
+        + &req(2, "textDocument/rename", at(&mu, 8, 8, "Spot"))
+        + &req(3, "textDocument/rename", at(&uu, 7, 7, "sum"))
+        + &req(4, "textDocument/rename", at(&mu, 8, 16, "Mine"))
+        + &req(5, "textDocument/prepareRename", at(&mu, 8, 32, ""))
+        + &req(6, "textDocument/completion", at(&mu, 7, 0, ""))
+        + &req(7, "textDocument/signatureHelp", at(&mu, 8, 37, ""))
+        + &end();
+    let (_, msgs) = session(&input);
+    assert!(diagnostics(&msgs, &mu)[0].is_empty(), "{msgs:?}");
+    let def = result(&msgs, 1);
+    assert_eq!((def.get("uri").unwrap().as_str(), num(def, &["range", "start", "line"])), (Some(uu.as_str()), 2));
+    let edits = |id: i64, uri: &str| -> Vec<(i64, i64)> {
+        let Some(es) = result(&msgs, id).get("changes").unwrap().get(uri) else { return Vec::new() };
+        let mut v: Vec<_> = es.as_arr().unwrap().iter().map(|e| (num(e, &["range", "start", "line"]), num(e, &["range", "start", "character"]))).collect();
+        v.sort_unstable();
+        v
+    };
+    // The new name belongs to this module.
+    assert_eq!((edits(2, &mu), edits(2, &uu)), (vec![(2, 22), (8, 8)], vec![]));
+    // The declared name changes where it is declared and imported, not where the new one is used.
+    assert_eq!((edits(3, &mu), edits(3, &uu)), (vec![(2, 27)], vec![(7, 7)]));
+    assert_eq!((edits(4, &mu), edits(4, &uu)), (vec![(4, 7), (8, 16)], vec![]));
+    assert_eq!(result(&msgs, 5).get("placeholder").unwrap().as_str(), Some("plus"));
+    let items = result(&msgs, 6).get("items").unwrap().as_arr().unwrap();
+    let count = |l: &str| items.iter().filter(|i| i.get("label").and_then(Json::as_str) == Some(l)).count();
+    assert_eq!((count("Dot"), count("Point"), count("plus"), count("add")), (1, 1, 1, 0));
+    assert!(result(&msgs, 7).to_string().contains("a: Int"), "{}", result(&msgs, 7).to_string());
+    let _ = std::fs::remove_dir_all(dir);
+}

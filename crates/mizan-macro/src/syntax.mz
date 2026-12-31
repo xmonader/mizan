@@ -441,7 +441,7 @@ fn __enc_fields(fs: List[FieldInfo], keys: Map[String, String], prefix: String) 
     parts.push(quote { ($k, $v.to_json_value()) })
   }
   let all = sep_by(parts, sep: ",")
-  quote { JsonObj(fields: [$all]) }
+  quote { DeriveJson.JsonObj(fields: [$all]) }
 }
 
 // `let p_a: A = src.field("a")?` for each field.
@@ -473,7 +473,7 @@ fn __ctor_args(fs: List[FieldInfo], prefix: String) -> Code {
 
 fn __derive_json(d: Decl, keys: Map[String, String]) -> Code {
   let t = __self_type(d)
-  let g = __generics(d, bound: "JsonData")
+  let g = __generics(d, bound: "DeriveJsonData")
   let rt = require_runtime("json")
   let ctor = ident(d.name)
   if d.kind == "record" {
@@ -493,12 +493,12 @@ fn __derive_json(d: Decl, keys: Map[String, String]) -> Code {
     let args = __ctor_args(d.fields, prefix: "f_")
     return quote {
       $rt
-      impl $g JsonData for $t {
-        fn to_json_value(self) -> Json {
+      impl $g DeriveJsonData for $t {
+        fn to_json_value(self) -> DeriveJson {
           $lines
           $enc
         }
-        fn from_json_value(j: Json) -> Result[$t, String] {
+        fn from_json_value(j: DeriveJson) -> Result[$t, String] {
           $lets
           Ok($ctor($args))
         }
@@ -515,7 +515,7 @@ fn __derive_json(d: Decl, keys: Map[String, String]) -> Code {
     let vn = ident(v.name)
     let vs = str_lit(__key(keys, name: v.name))
     if v.fields.len() == 0 {
-      arms.push(quote { $vn => JsonStr(s: $vs) })
+      arms.push(quote { $vn => DeriveJson.JsonStr(s: $vs) })
       checks.push(quote { $vs => Ok($vn) })
     } else {
       let twice = __json_err(v.fields.map(fn(f) => __key(keys, name: f.name)))
@@ -524,7 +524,7 @@ fn __derive_json(d: Decl, keys: Map[String, String]) -> Code {
       }
       let pats = __ctor_args(v.fields, prefix: "s_")
       let inner = __enc_fields(v.fields, keys: keys, prefix: "s_")
-      arms.push(quote { $vn($pats) => JsonObj(fields: [($vs, $inner)]) })
+      arms.push(quote { $vn($pats) => DeriveJson.JsonObj(fields: [($vs, $inner)]) })
       let lets = __dec_fields(v.fields, keys: keys, src: ident("body"), prefix: "f_")
       let args = __ctor_args(v.fields, prefix: "f_")
       checks.push(quote {
@@ -540,11 +540,11 @@ fn __derive_json(d: Decl, keys: Map[String, String]) -> Code {
   let tn = str_lit("` of " + d.name)
   quote {
     $rt
-    impl $g JsonData for $t {
-      fn to_json_value(self) -> Json = match self {
+    impl $g DeriveJsonData for $t {
+      fn to_json_value(self) -> DeriveJson = match self {
         $a
       }
-      fn from_json_value(j: Json) -> Result[$t, String] {
+      fn from_json_value(j: DeriveJson) -> Result[$t, String] {
         let (name, body) = j.variant()?
         match name {
           $c
@@ -565,12 +565,12 @@ fn __derive_json_type(d: Decl) -> Code {
   let from = if d.kind == "distinct" { quote { Ok($t.from(x)) } } else { quote { $t.check(x) } }
   quote {
     $rt
-    impl JsonData for $t {
-      fn to_json_value(self) -> Json {
+    impl DeriveJsonData for $t {
+      fn to_json_value(self) -> DeriveJson {
         let x: $base = $to
         x.to_json_value()
       }
-      fn from_json_value(j: Json) -> Result[$t, String] {
+      fn from_json_value(j: DeriveJson) -> Result[$t, String] {
         let read: Result[$base, String] = j.read()
         read.and_then(fn(x) => $from)
       }

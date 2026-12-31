@@ -11,7 +11,7 @@
 use crate::project::{line_span, mz_files, parse_manifest, parse_version, Manifest};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// One public item.
@@ -119,7 +119,7 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
     let src = dir.join("src");
     let mut files = Vec::new();
     mz_files(&src, &src, &mut files);
-    let (mut items, mut diags, mut next_id) = (BTreeMap::new(), Vec::new(), 0);
+    let (mut all, mut diags, mut next_id) = (BTreeMap::new(), Vec::new(), 0);
     let mut parsed = Vec::new();
     for f in files {
         let full = src.join(&f);
@@ -135,6 +135,7 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
     }
     let sm = &*sm;
     for (module, m) in &parsed {
+        let mut items = BTreeMap::new();
         for it in &m.items {
             let key = |n: &str| format!("{module}.{n}");
             match &it.kind {
@@ -190,8 +191,34 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
                 ItemKind::Test(_) | ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
             }
         }
+        all.extend(with_full_names(m, items));
     }
-    Ok(Api { manifest, items })
+    Ok(Api { manifest, items: all })
+}
+
+/// `items` with the types, traits and constants that `m` imports as `std.url.Url`: whether `m`
+/// writes `Url` or gives it another name is not part of the API.
+fn with_full_names(m: &Module, items: BTreeMap<String, ApiItem>) -> BTreeMap<String, ApiItem> {
+    let names = m.imports.iter().flat_map(|i| i.names.iter().map(move |n| (i, n)));
+    // A function appears only in contracts and defaults, where its name may be a parameter's.
+    let names = names.filter(|(_, n)| n.name.starts_with(|c: char| c.is_ascii_uppercase()));
+    let full: HashMap<String, String> = names.map(|(i, n)| (n.local().to_string(), format!("{}.{}", i.path.join("."), n.name))).collect();
+    if full.is_empty() {
+        return items;
+    }
+    let t = |s: String| crate::names::replace_words(&s, &full);
+    let ts = |v: Vec<String>| v.into_iter().map(t).collect();
+    let one = |a: ApiItem| ApiItem {
+        head: t(a.head),
+        frame: a.frame.map(t),
+        params: a.params.into_iter().map(|(p, d)| (t(p), d)).collect(),
+        requires: ts(a.requires),
+        ensures: ts(a.ensures),
+        members: a.members.into_iter().map(|(k, v)| (k, t(v))).collect(),
+        invariants: ts(a.invariants),
+        ..a
+    };
+    items.into_iter().map(|(k, a)| (t(k), one(a))).collect()
 }
 
 /// Is every call of the function `o` a call of `n`? New parameters have a default value, the old

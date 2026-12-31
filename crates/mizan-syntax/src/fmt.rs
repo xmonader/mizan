@@ -379,7 +379,7 @@ impl Fmt<'_> {
                 s
             }
             M::Import(i) => {
-                let names: Vec<&str> = i.names.iter().map(|(n, _)| n.as_str()).collect();
+                let names: Vec<String> = i.names.iter().map(|n| n.alias.as_ref().map_or_else(|| n.name.clone(), |(a, _)| format!("{} as {a}", n.name))).collect();
                 format!("import {}.{{{}}}", i.path.join("."), names.join(", "))
             }
             M::Item(it) => self.item(it),

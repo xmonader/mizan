@@ -1,0 +1,26 @@
+module text
+
+pub const WIDTH: Int = 4
+
+pub trait Shape {
+  fn area(self) -> Int
+}
+
+pub record Box {
+  pub side: Int
+}
+
+impl Shape for Box {
+  fn area(self) -> Int = self.side * self.side
+}
+
+pub enum Side {
+  Left
+  Right
+}
+
+pub fn pad(s: String, width: Int = WIDTH) -> String = " ".repeat(width) + s
+
+pub macro fn twice(e: Expr) -> Expr {
+  quote { $e + $e }
+}

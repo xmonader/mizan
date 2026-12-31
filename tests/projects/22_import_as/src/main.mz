@@ -1,0 +1,32 @@
+module main
+
+import text.{Box as Crate, Right as Starboard, Shape as Form, Side as Hand, WIDTH as INDENT, pad as indent, twice as double}
+
+const WIDTH: Int = 1
+
+record Box {
+  label: String
+}
+
+impl Form for Box {
+  fn area(self) -> Int = WIDTH
+}
+
+fn pad(s: String) -> String = "<${s}>"
+
+fn total[T: Form](x: T) -> Int = x.area()
+
+fn name(h: Hand) -> String = match h {
+  Starboard => "right"
+  Hand.Left => "left"
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(
+    "${total(Crate(side: 3))} ${total(Box(label: "b"))} ${Crate(side: 1)} ${Box(label: "b")}",
+  )
+  sys.out.print_line(
+    "${indent("x", width: 2)}|${indent("y")}|${pad("z")} ${INDENT} ${WIDTH} ${double!(4)}",
+  )
+  sys.out.print_line("${name(Starboard)} ${name(Hand.Left)} ${Starboard}")
+}

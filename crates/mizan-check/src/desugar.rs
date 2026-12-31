@@ -196,35 +196,6 @@ fn default_values(m: &mut Module, next_id: &mut u32, diags: &mut Vec<Diagnostic>
     m.items.append(&mut out);
 }
 
-/// Put the default values that [`desugar`] moved into functions back where they were written.
-pub fn restore_default_values(m: &mut Module) {
-    let mut values: HashMap<String, Expr> = HashMap::new();
-    m.items.retain_mut(|it| match &mut it.kind {
-        ItemKind::Fn(f) if is_default(&f.name) => {
-            values.extend(f.body.take().map(|b| (f.name.clone(), b)));
-            false
-        }
-        _ => true,
-    });
-    let back = |d: &mut Option<Expr>| {
-        let value = d.as_ref().and_then(|e| if let ExprKind::Ident(n) = &e.kind { values.get(n) } else { None });
-        if value.is_some() {
-            *d = value.cloned();
-        }
-    };
-    for it in &mut m.items {
-        match &mut it.kind {
-            ItemKind::Fn(f) => f.params.iter_mut().for_each(|p| back(&mut p.default)),
-            ItemKind::Record(r) => r.fields.iter_mut().for_each(|f| back(&mut f.default)),
-            ItemKind::Trait(t) => t.methods.iter_mut().flat_map(|f| &mut f.params).for_each(|p| back(&mut p.default)),
-            // The methods of a trait impl take the default values from the trait's declaration.
-            ItemKind::Impl(im) if im.trait_name.is_some() => im.methods.iter_mut().flat_map(|f| &mut f.params).for_each(|p| p.default = None),
-            ItemKind::Impl(im) => im.methods.iter_mut().flat_map(|f| &mut f.params).for_each(|p| back(&mut p.default)),
-            _ => {}
-        }
-    }
-}
-
 /// A constant whose initializer is a literal: as cheap to write out as to keep.
 pub fn is_literal_const(f: &FnDecl) -> bool {
     fn lit(e: &Expr) -> bool {

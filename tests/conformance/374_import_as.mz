@@ -1,0 +1,50 @@
+// `import m.{X as Y}`: a module uses its own `Url`, `Json` and `NetTimeout` next to those of the library.
+// Values and messages keep the declared name. A variant can be imported by itself.
+// expect-output: Ok(Some("h")) Url(short: "h")
+// expect-output: slow read NetTimeout(op: "x") [NetTimeout, JsonStr]
+// expect-output: JsonArr(items: [JsonInt(n: 1), JsonInt(n: 2)]) JsonStr(s: "t") Ok(JsonArr(items: [JsonInt(n: 1)])) Json(n: 1)
+// expect-output: {"own":1,"any":"a"} Err("missing field `own`")
+module main
+
+import std.decimal.{Decimal as Money}
+import std.json.{Json as AnyJson, JsonData as Data, JsonStr as Text}
+import std.net.{NetError as Net2, NetTimeout as Slow}
+import std.url.{Url as WebUrl, UrlError}
+
+record Url {
+  short: String
+}
+
+record Json {
+  n: Int
+}
+
+@derive(Json)
+record Both {
+  own: Int
+  any: String
+}
+
+enum Mine {
+  NetTimeout
+  JsonStr
+}
+
+fn open(u: Url) -> Result[WebUrl, UrlError] = WebUrl.parse("https://${u.short}/x")
+
+fn kind(e: Net2) -> String = match e {
+  Slow(op: o) => "slow ${o}"
+  Net2.NetClosed => "closed"
+  _ => "other"
+}
+
+fn write[T: Data](x: T) -> AnyJson = x.to_json_value()
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let full = open(Url(short: "h"))
+  out.print_line("${full.map(fn(u) => u.host)} ${Url(short: "h")}")
+  out.print_line("${kind(Slow(op: "read"))} ${Slow(op: "x")} ${[NetTimeout, JsonStr]}")
+  out.print_line("${write([1, 2])} ${Text(s: "t")} ${AnyJson.parse("[1]")} ${Json(n: 1)}")
+  out.print_line("${Both(own: 1, any: "a").to_json()} ${Both.from_json("{}")}")
+}

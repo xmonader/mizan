@@ -603,7 +603,7 @@ impl<'a> Ck<'a> {
                     continue;
                 }
             };
-            for (n, sp) in &imp.names {
+            for ImportName { name: n, span: sp, .. } in &imp.names {
                 if !table.contains(&n.as_str()) && !self.std_items.get(&path).is_some_and(|v| v.contains(n)) {
                     self.err("M0103", *sp, format!("module `{path}` has no item `{n}`"));
                 }

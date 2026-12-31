@@ -552,9 +552,9 @@ fn core(path: &str, entry: &str) -> u8 {
 fn expand(path: &str) -> u8 {
     let mut sm = SourceMap::default();
     let p = std::path::Path::new(path);
-    let (mut mods, diags) = if p.is_dir() {
-        let (proj, d) = mizan_check::project::load(&mut sm, p);
-        (proj.modules, d)
+    let (mods, diags) = if p.is_dir() {
+        let (_, d) = mizan_check::project::load(&mut sm, p);
+        (if d.is_empty() { mizan_check::project::expanded(&mut SourceMap::default(), p).0.modules } else { Vec::new() }, d)
     } else {
         let src = match std::fs::read_to_string(path) {
             Ok(s) => s,
@@ -563,7 +563,8 @@ fn expand(path: &str) -> u8 {
                 return 1;
             }
         };
-        mizan_check::parse_program(&mut sm, path, &src)
+        let (_, d) = mizan_check::parse_program(&mut sm, path, &src);
+        (mizan_check::expanded(&mut SourceMap::default(), path, &src, &mut 0).0, d)
     };
     if !diags.is_empty() {
         for d in &diags {
@@ -572,16 +573,14 @@ fn expand(path: &str) -> u8 {
         eprintln!("{} error(s)", diags.len());
         return 1;
     }
-    mods.iter_mut().for_each(mizan_check::restore_default_values);
-    // Neither the prelude nor the library is part of the program.
-    let library = |n: &[String]| n[0] == "std" || n[0] == "prelude";
-    let shown: Vec<_> = mods.iter().skip(1).filter(|m| m.name.as_ref().is_none_or(|n| !library(n))).collect();
+    // The prelude is not part of the program.
+    let shown = &mods[1..];
     let many = shown.len() > 1;
     for m in shown {
         if many {
             println!("// ---- {}", m.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
         }
-        print!("{}", mizan_check::names::as_declared(&mizan_syntax::fmt::format_module(m), &mods));
+        print!("{}", mizan_syntax::fmt::format_module(m));
     }
     0
 }

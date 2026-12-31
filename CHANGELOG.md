@@ -5,6 +5,10 @@ the README.
 
 ## Unreleased
 
+- `import std.url.{Url as WebUrl}` gives an imported type, trait, function, constant, macro or variant
+  another name, so a module can use its own `Url` next to the one of the library. A variant can be
+  imported by itself. `mizan pkg diff-api` shows imported types with their module
+  ([docs/DESIGN.md](docs/DESIGN.md#modules)).
 - `@derive` works on generic records and enums, and in std modules. `@derive(Json)` accepts `Float64`,
   `Map[String, V]`, `Secret[T]` and refinement and distinct types, uses the default values of fields
   for missing keys, takes other names (`Json(user_id: "userId")`) and says where an error is. It

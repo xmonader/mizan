@@ -1,0 +1,5 @@
+`import m.{X as Y}` for a record, enum, variant, trait, constant, function and macro of another module.
+cmd: run
+expect-output: 9 1 Box(side: 1) Box(label: "b")
+expect-output:   x|    y|<z> 4 1 8
+expect-output: right left Right

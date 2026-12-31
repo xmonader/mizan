@@ -56,3 +56,14 @@ write compat/src/api.mz module api\n\npub fn f(by: Int = 1, x: Int) -> Int = x\n
 write old/src/api.mz module api\n\npub fn f(x: Int) -> Int = x\n\npub record R {\n  pub a: Int\n}\n
 $ pkg diff-api old compat
 out ~ breaking: fn `api.f`
+# The name that a module gives to what it imports is not part of the API.
+write old/src/api.mz module api\n\nimport std.url.{Url as A}\n\npub fn f(u: A) -> Int = 1\n
+write compat/src/api.mz module api\n\nimport std.url.{Url as B}\n\npub fn f(u: B) -> Int = 1\n
+$ pkg diff-api old compat
+out !~ breaking
+write compat/src/api.mz module api\n\nimport std.uuid.{Uuid as A}\n\npub fn f(u: A) -> Int = 1\n
+$ pkg diff-api old compat
+out ~ breaking: fn `api.f`: `(u: std.url.Url) -> Int` became `(u: std.uuid.Uuid) -> Int`
+write compat/src/api.mz module api\n\nimport std.url.{Url}\n\npub fn f(u: Url) -> Int = 1\n
+$ pkg diff-api old compat
+out !~ breaking

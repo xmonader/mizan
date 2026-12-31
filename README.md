@@ -319,7 +319,7 @@ impl Store {
 ```
 
 - Imports name items (`fn`, `record`, `enum`, `type`, `trait`, `actor`); importing an enum makes its variants
-  usable. Using another module's item without importing it is M0113; a private item or method is M0110. A record field
+  usable. `import shop.model.{Item as ShopItem}` gives an item another name in this module. Using another module's item without importing it is M0113; a private item or method is M0110. A record field
   without `pub` can be used only inside the package that declares the record (M0140, docs/packages.md).
 - Import cycles are rejected with the cycle, e.g. `import cycle: a -> b -> a` (M0111).
 - `mizan.toml` has a `[package]` table with `name`, `version` (`MAJOR.MINOR.PATCH`), `authors` and `license`, and

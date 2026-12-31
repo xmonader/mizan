@@ -24,7 +24,7 @@ pub mod types;
 use mizan_syntax::ast::{each_child, item_exprs_mut, visit, visit_mut, Arg, BinOp, Expr, ExprKind, FnDecl, Module, NodeId, StmtKind};
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
-pub use desugar::{is_const, is_default, is_literal_const, restore_default_values};
+pub use desugar::{is_const, is_default, is_literal_const};
 pub use types::{IntKind, Ty};
 
 /// Items every program sees. Written in Mizan itself.
@@ -680,18 +680,9 @@ pub fn std_modules(sm: &mut SourceMap, mods: &[Module], next_id: &mut u32) -> (V
 /// Parse the prelude (file 0) and one user file (file 1); imported std modules follow.
 pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>, Vec<Diagnostic>) {
     let mut next_id = 0;
-    let p = sm.add("<prelude>", PRELUDE);
-    let (pm, mut diags) = mizan_syntax::parse_file(p, PRELUDE, &mut next_id);
-    let f = sm.add(name, src);
-    clear_expansions();
-    let (mut um, mut d2) = mizan_syntax::parse_file(f, src, &mut next_id);
-    if d2.is_empty() && diags.is_empty() {
-        d2 = expand(f, src, &mut um, &mut next_id, &[]);
-    }
-    diags.extend(d2);
-    let (extra, d3) = std_modules(sm, std::slice::from_ref(&um), &mut next_id);
+    let (mut mods, mut diags) = expanded(sm, name, src, &mut next_id);
+    let (extra, d3) = std_modules(sm, &mods[1..], &mut next_id);
     diags.extend(d3);
-    let mut mods = vec![pm, um];
     mods.extend(extra);
     diags.extend(names::separate(&mut mods, 1..2));
     if diags.is_empty() {
@@ -699,6 +690,20 @@ pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>,
     }
     names::show_all(&mut diags);
     (mods, diags)
+}
+
+/// The prelude and the module of one file, with its macros expanded and everything else as written.
+pub fn expanded(sm: &mut SourceMap, name: &str, src: &str, next_id: &mut u32) -> (Vec<Module>, Vec<Diagnostic>) {
+    let p = sm.add("<prelude>", PRELUDE);
+    let (pm, mut diags) = mizan_syntax::parse_file(p, PRELUDE, next_id);
+    let f = sm.add(name, src);
+    clear_expansions();
+    let (mut um, mut d2) = mizan_syntax::parse_file(f, src, next_id);
+    if d2.is_empty() && diags.is_empty() {
+        d2 = expand(f, src, &mut um, next_id, &[]);
+    }
+    diags.extend(d2);
+    (vec![pm, um], diags)
 }
 
 /// Write the arguments left to default values into the calls of a checked program, after the

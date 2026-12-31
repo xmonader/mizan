@@ -285,7 +285,8 @@ record Page[T] {
 
 `Page.from_json(text)` reports the first problem and where it is: ``Err("`items[2]`: expected an
 integer")``, ``Err("missing field `userId`")``. Unknown keys are ignored. The macro adds
-`import std.json.{Json, JsonData}` to the module.
+`import std.json.{Json as DeriveJson, JsonData as DeriveJsonData}` to the module, so the module can have
+its own `Json`.
 
 Two built-in string methods support derives and are usable anywhere: `s.chars()` (a list of
 one-character strings) and `s.hash()`.

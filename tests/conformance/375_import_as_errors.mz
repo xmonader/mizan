@@ -1,0 +1,17 @@
+// The old name is not visible under `as`, and one name stands for one thing.
+// expect-error: M0113
+// expect-error: M0123
+// expect-error: M0123
+module main
+
+import std.json.{Json as Tree}
+import std.time.{Date as Day, DateTime as Day}
+import std.url.{Url as Link}
+
+record Link {
+  x: Int
+}
+
+fn f(j: Json) -> Int = 1
+
+fn main() -> Unit {}

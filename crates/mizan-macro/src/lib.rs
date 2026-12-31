@@ -22,8 +22,9 @@ pub const RECURSION_LIMIT: usize = 128;
 /// `std.syntax` and the built-in macros (`assert_eq!`, `assert_ne!`, `@derive`), in Mizan.
 pub const SYNTAX_LIB: &str = include_str!("syntax.mz");
 
-/// What a module that derives `Json` imports from `std.json`.
-const JSON_IMPORTS: [&str; 2] = ["Json", "JsonData"];
+/// What a module that derives `Json` imports from `std.json`, under names that leave `Json` to the
+/// program.
+const JSON_IMPORTS: [(&str, &str); 2] = [("Json", "DeriveJson"), ("JsonData", "DeriveJsonData")];
 
 /// Install the expander into the checker's pipeline (`parse_program`, project loading).
 pub fn install() {
@@ -1398,19 +1399,11 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, im
     ex.diags
 }
 
-/// Add what derived JSON code uses to the imports of `m`, unless `m` is `std.json`.
+/// Import what derived JSON code uses, once.
 fn import_json(m: &mut Module, span: Span) {
-    let path = ["std", "json"];
-    if m.name.as_ref().is_some_and(|n| n[..] == path) {
+    if m.imports.iter().any(|i| i.names.iter().any(|n| n.local() == JSON_IMPORTS[0].1)) {
         return;
     }
-    let has = |n: &str| m.imports.iter().any(|i| i.path[..] == path && i.names.iter().any(|(x, _)| x == n));
-    let names: Vec<(String, Span)> = JSON_IMPORTS.iter().filter(|n| !has(n)).map(|n| (n.to_string(), span)).collect();
-    if names.is_empty() {
-        return;
-    }
-    match m.imports.iter_mut().find(|i| i.path[..] == path) {
-        Some(i) => i.names.extend(names),
-        None => m.imports.push(Import { path: path.map(String::from).to_vec(), names, span }),
-    }
+    let names = JSON_IMPORTS.map(|(n, new)| ImportName { name: n.into(), span, alias: Some((new.into(), span)) });
+    m.imports.push(Import { path: vec!["std".into(), "json".into()], names: names.to_vec(), span });
 }

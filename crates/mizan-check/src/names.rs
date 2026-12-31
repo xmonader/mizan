@@ -51,6 +51,27 @@ impl Decls {
     }
 }
 
+/// The enum of `m` that has the variant `v`, and whether it is `pub`.
+pub(crate) fn enum_of<'m>(m: &'m Module, v: &str) -> Option<(&'m str, bool)> {
+    m.items.iter().find_map(|it| match &it.kind {
+        ItemKind::Enum(e) if e.variants.iter().any(|x| x.name == v) => Some((e.name.as_str(), it.is_pub)),
+        _ => None,
+    })
+}
+
+/// Another name for `name` of the module `path`: `url.Url` as `StdUrl`, `geo.Point` as `GeoPoint`.
+fn suggest(path: &[String], name: &str) -> String {
+    let near = path.iter().rev().find(|p| !p.eq_ignore_ascii_case(name)).map_or("other", String::as_str);
+    let near = near.replace('-', "_");
+    if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return format!("{near}_{name}");
+    }
+    if name.len() > 1 && !name.contains(|c: char| c.is_ascii_lowercase()) {
+        return format!("{}_{name}", near.to_uppercase());
+    }
+    near.split('_').filter_map(|w| Some(w.get(..1)?.to_uppercase() + w.get(1..)?)).collect::<String>() + name
+}
+
 /// The variants of the enum `name` of `m`.
 fn variants_of<'m>(m: &'m Module, name: &str) -> &'m [Variant] {
     let found = m.items.iter().find_map(|it| match &it.kind {
@@ -111,47 +132,59 @@ pub(crate) fn separate(mods: &mut [Module], users: Range<usize>) -> Vec<Diagnost
     for (i, m) in mods.iter().enumerate() {
         let own = &decls[i];
         let mut s = Scope { stray: stray.clone(), own_variants: own.variants.clone(), ..Scope::default() };
-        let mut enums: Vec<(usize, String)> = decls[0].items.iter().chain(&own.items).map(|n| (if own.items.contains(n) { i } else { 0 }, n.clone())).collect();
+        // Enums by module and name, with the name they have here.
+        let of = |i: usize, n: &String| (i, n.clone(), n.clone());
+        let mut enums: Vec<(usize, String, String)> = decls[0].items.iter().filter(|n| !own.items.contains(*n)).map(|n| of(0, n)).chain(own.items.iter().map(|n| of(i, n))).collect();
         // Where each imported name comes from; `None` for a built-in type.
-        let mut from: HashMap<&str, (Option<usize>, String)> = HashMap::new();
+        let mut from: HashMap<&str, (Option<usize>, &str, String)> = HashMap::new();
         for imp in &m.imports {
             let path = imp.path.join(".");
             let t = index.get(&path).copied();
-            for (n, sp) in &imp.names {
-                let home = t.filter(|&t| decls[t].items.contains(n));
-                if own.has(n) {
-                    diags.push(
-                        Diagnostic::new("M0123", *sp, format!("`{n}` is imported from `{path}` but this module also defines `{n}`"))
-                            .with_note("rename the one in this module, or do not import the other"),
-                    );
+            for x in &imp.names {
+                let (n, local) = (x.name.as_str(), x.local());
+                let sp = x.alias.as_ref().map_or(x.span, |a| a.1);
+                let home = t.filter(|&t| decls[t].has(n));
+                let other_name = || format!("give this one another name here: `import {path}.{{{n} as {}}}`", suggest(&imp.path, n));
+                if own.has(local) {
+                    diags.push(Diagnostic::new("M0123", sp, format!("`{local}` is imported from `{path}` but this module also defines `{local}`")).with_note(other_name()));
                     continue;
                 }
-                match from.get(n.as_str()) {
-                    Some((other, p)) if *other != home => {
-                        diags.push(
-                            Diagnostic::new("M0123", *sp, format!("`{n}` is imported from both `{p}` and `{path}`"))
-                                .with_note(format!("import only one of them, and move the code that needs the other `{n}` to a module of its own")),
-                        );
+                match from.get(local) {
+                    Some((other, o, p)) if *other != home || *o != n => {
+                        let what = if *p == path { format!("`{path}` twice") } else { format!("both `{p}` and `{path}`") };
+                        diags.push(Diagnostic::new("M0123", sp, format!("`{local}` is imported from {what}")).with_note(other_name()));
                         continue;
                     }
                     _ => {}
                 }
-                from.insert(n, (home, path.clone()));
-                if let Some(t) = home {
-                    s.items.insert(n.clone(), name_of(t, n));
-                    enums.push((t, n.clone()));
+                from.insert(local, (home, n, path.clone()));
+                if local != n {
+                    s.renamed.insert(n.to_string(), local.to_string());
+                }
+                match home {
+                    Some(t) if decls[t].items.contains(n) => {
+                        s.items.insert(local.to_string(), name_of(t, n));
+                        enums.push((t, n.to_string(), local.to_string()));
+                    }
+                    Some(t) => {
+                        s.variants.insert(local.to_string(), name_of(t, n));
+                        s.named_variants.insert(local.to_string());
+                    }
+                    None => {
+                        s.items.insert(local.to_string(), n.to_string());
+                    }
                 }
             }
         }
         let mut variant_from: HashMap<String, (usize, String)> = HashMap::new();
-        for (t, e) in enums {
+        for (t, name, e) in enums {
             let mut vs = HashMap::new();
-            for v in variants_of(&mods[t], &e) {
+            for v in variants_of(&mods[t], &name) {
                 let new = name_of(t, &v.name);
                 vs.insert(v.name.clone(), new.clone());
-                // The variants of this module go before imported ones, and those before the
-                // variants of the prelude.
-                if own.variants.contains(&v.name) && t != i {
+                // The variants of this module and those imported by themselves go before the ones
+                // that come with an enum, and those before the variants of the prelude.
+                if own.variants.contains(&v.name) && t != i || s.named_variants.contains(&v.name) {
                     continue;
                 }
                 match variant_from.get(&v.name) {
@@ -171,7 +204,7 @@ pub(crate) fn separate(mods: &mut [Module], users: Range<usize>) -> Vec<Diagnost
         scopes.push(s);
     }
     drop(by_name);
-    if new.is_empty() && scopes.iter().all(|s| s.unclear.is_empty()) {
+    if new.is_empty() && scopes.iter().all(|s| s.unclear.is_empty() && s.renamed.is_empty()) {
         return diags;
     }
     for (m, s) in mods.iter_mut().zip(&scopes) {
@@ -202,6 +235,11 @@ fn words(text: &str) -> Vec<(&str, bool)> {
         rest = &rest[end..];
     }
     out
+}
+
+/// `text` with the words that `map` has replaced, outside of string literals.
+pub(crate) fn replace_words(text: &str, map: &HashMap<String, String>) -> String {
+    words(text).into_iter().map(|(w, name)| map.get(w).filter(|_| name).map_or(w, String::as_str)).collect()
 }
 
 /// The std module that declares `name`.
@@ -243,14 +281,6 @@ pub fn shown(text: &str) -> String {
         }
     }
     out
-}
-
-/// `text`, the source of a module of `mods`, with every declaration under the name it has there.
-pub fn as_declared(text: &str, mods: &[Module]) -> String {
-    let mut new: Vec<String> = mods.iter().map(Decls::of).flat_map(|d| d.items.into_iter().chain(d.variants)).filter(|n| n.contains("::")).collect();
-    // `a::b::X` before `b::X`.
-    new.sort_by_key(|n| std::cmp::Reverse(n.len()));
-    new.iter().fold(text.to_string(), |t, n| t.replace(n.as_str(), plain(n)))
 }
 
 /// [`shown`] for the text of diagnostics.

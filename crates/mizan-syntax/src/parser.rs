@@ -231,7 +231,8 @@ impl Parser {
             if self.eat(&Tok::LBrace) {
                 self.skip_nl();
                 while !self.at(&Tok::RBrace) {
-                    names.push(self.ident()?);
+                    let name = self.ident()?;
+                    names.push(self.import_name(name)?);
                     self.skip_nl();
                     if !self.eat(&Tok::Comma) {
                         break;
@@ -248,9 +249,27 @@ impl Parser {
                 return self.error("import must name the items it brings in, e.g. `import std.text.{words}`");
             }
             let last = path.pop().unwrap();
-            names.push((last, self.prev_span()));
+            let name = (last, self.prev_span());
+            names.push(self.import_name(name)?);
         }
         Ok(Import { path, names, span: start.to(self.prev_span()) })
+    }
+
+    /// An imported name, with the `as other` that may follow it.
+    fn import_name(&mut self, (name, span): (String, Span)) -> P<ImportName> {
+        let mut alias = None;
+        if matches!(self.peek(), Tok::Ident(a) if a == "as") {
+            self.bump();
+            let (new, sp) = self.ident()?;
+            // Capital letters tell types and variants from functions and bindings.
+            let upper = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
+            if upper(&name) != upper(&new) {
+                let kind = if upper(&name) { "a capital" } else { "a small" };
+                self.diags.push(Diagnostic::new("M0010", sp, format!("`{new}` stands for `{name}`, so it must start with {kind} letter too")));
+            }
+            alias = Some((new, sp));
+        }
+        Ok(ImportName { name, span, alias })
     }
 
     /// `@total`, `@proved` or `@proved(laws)` (the flag).

@@ -721,6 +721,8 @@ impl Server {
         let fn_like = |k: Kind| matches!(k, Kind::Fn | Kind::Method | Kind::Handler | Kind::Record | Kind::Variant);
         // The one that this module sees goes before others of the name.
         let vis = a.module_of(f).and_then(|m| a.index.visible.get(m));
+        let alias = a.module_of(f).and_then(|m| a.index.aliases.get(m)).and_then(|x| x.iter().find(|(_, new)| *new == name));
+        let name = alias.map_or(name, |(n, _)| plain(n));
         let mut seen: Vec<_> = vis.into_iter().flatten().filter(|(n, _)| plain(n) == name).map(|(n, &i)| (!n.contains("::"), &a.index.syms[i])).collect();
         seen.sort_by_key(|x| x.0);
         let seen = seen.into_iter().map(|x| x.1);
@@ -920,9 +922,15 @@ impl Server {
             let mut names: Vec<(&String, &usize)> = vis.iter().collect();
             // A declaration of this module hides one of the prelude.
             names.sort_by_key(|&(n, _)| (!n.contains("::"), n));
+            let aliases = a.module_of(f).and_then(|m| a.index.aliases.get(m));
             for (n, &i) in names {
-                if seen.insert(plain(n).to_string()) {
-                    items.push(Self::sym_item(&a, i));
+                let shown = aliases.and_then(|x| x.get(n)).map_or(plain(n), String::as_str);
+                if seen.insert(shown.to_string()) {
+                    let mut item = Self::sym_item(&a, i);
+                    if let Json::Obj(ms) = &mut item {
+                        ms.iter_mut().filter(|(k, _)| k == "label").for_each(|(_, v)| *v = shown.into());
+                    }
+                    items.push(item);
                 }
             }
         }
@@ -1029,6 +1037,10 @@ impl Server {
         let Some((l, si)) = a.ref_at(f, off) else { return Err((REQUEST_FAILED, "no renameable symbol here".into())) };
         let s = &a.index.syms[si];
         let user = name_uri(&a.sm.file(s.def.file).name).is_some();
+        // `WebUrl` of `import std.url.{Url as WebUrl}` belongs to this module.
+        if a.text(f).get(l.start as usize..l.end as usize).is_some_and(|t| t != plain(&s.name) && a.is_alias(f, t)) {
+            return Ok((a, l, si));
+        }
         let kind_ok = matches!(s.kind, Kind::Local | Kind::Param | Kind::Fn | Kind::Record | Kind::Enum | Kind::Alias | Kind::Trait | Kind::Actor);
         if !user || !kind_ok || is_keyword(&s.name) || s.def.width() == 0 {
             return Err((REQUEST_FAILED, format!("`{}` cannot be renamed (only locals, parameters and your own functions and types can)", s.name)));
@@ -1037,20 +1049,21 @@ impl Server {
     }
 
     fn prepare_rename(&mut self, p: &Json) -> RpcResult {
-        let (a, l, si) = self.renameable(p)?;
-        Ok(Json::obj([("range", self.loc_range(&a, l)), ("placeholder", plain(&a.index.syms[si].name).into())]))
+        let (a, l, _) = self.renameable(p)?;
+        Ok(Json::obj([("range", self.loc_range(&a, l)), ("placeholder", a.text(l.file).get(l.start as usize..l.end as usize).unwrap_or("").into())]))
     }
 
     fn rename(&mut self, p: &Json) -> RpcResult {
         let new = p.get("newName").and_then(Json::as_str).ok_or_else(|| bad("missing newName"))?.to_string();
-        let (a, _, si) = self.renameable(p)?;
+        let (a, at, si) = self.renameable(p)?;
         if !is_ident(&new) || is_keyword(&new) {
             return Err((REQUEST_FAILED, format!("`{new}` is not a valid name")));
         }
-        let old = plain(&a.index.syms[si].name);
+        let old = a.text(at.file).get(at.start as usize..at.end as usize).unwrap_or("");
+        let alias = old != plain(&a.index.syms[si].name);
         let mut changes: Vec<(String, Json)> = Vec::new();
         for l in Self::refs_of(&a, si, true) {
-            if a.text(l.file).get(l.start as usize..l.end as usize) != Some(old) {
+            if a.text(l.file).get(l.start as usize..l.end as usize) != Some(old) || alias && l.file != at.file {
                 continue;
             }
             let Some(uri) = self.uri_of(&a.sm.file(l.file).name) else { continue };
