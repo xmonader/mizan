@@ -1,0 +1,16 @@
+// Benchmark of the interpreter: text built, split, compared and read by position.
+fn main(sys: System) {
+  var text = ""
+  for i in 0..<60000 {
+    text = text + "word${i % 1000} "
+  }
+  var longest = 0
+  for w in text.split(" ") {
+    if w.starts_with("word9") and w.len() > longest { longest = w.len() }
+  }
+  var spaces = 0
+  for i in 0..<200000 {
+    if text.slice(i, i + 1) == " " { spaces += 1 }
+  }
+  sys.out.print_line("${text.len()} ${longest} ${spaces}")
+}

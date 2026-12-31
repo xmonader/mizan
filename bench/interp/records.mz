@@ -1,0 +1,35 @@
+// Benchmark of the interpreter: records read, changed in place, built and passed to `inout self`.
+record Body {
+  x: Int
+  vx: Int
+}
+
+record State {
+  bodies: List[Body]
+  ticks: Int
+}
+
+impl State {
+  fn step(inout self) {
+    var i = 0
+    while i < self.bodies.len() {
+      let b = self.bodies[i]
+      self.bodies[i].x += b.vx
+      if b.x > 1000 { self.bodies[i] = Body(x: 0, vx: b.vx) }
+      i += 1
+    }
+    self.ticks += 1
+  }
+}
+
+fn main(sys: System) {
+  var s = State(bodies: (0..<100).to_list().map(fn(i) => Body(x: i, vx: i % 7)), ticks: 0)
+  for t in 0..<2000 {
+    s.step()
+  }
+  var total = 0
+  for b in s.bodies {
+    total += b.x
+  }
+  sys.out.print_line("${total} ${s.ticks}")
+}

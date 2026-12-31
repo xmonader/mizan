@@ -1,0 +1,20 @@
+// Benchmark of the interpreter: maps with integer and text keys.
+fn main(sys: System) {
+  var m: Map[Int, Int] = Map.empty()
+  for i in 0..<30000 {
+    m[i * 7919 % 100003] = i
+  }
+  var hits = 0
+  for i in 0..<200000 {
+    match m.get(i) {
+      Some(v) => { hits += v % 2 }
+      None => {}
+    }
+  }
+  var counts: Map[String, Int] = Map.empty()
+  for i in 0..<60000 {
+    let k = "key${i * 31 % 5000}"
+    counts[k] = counts.get_or(k, 0) + 1
+  }
+  sys.out.print_line("${m.len()} ${hits} ${counts.len()} ${counts["key31"]}")
+}

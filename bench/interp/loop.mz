@@ -1,0 +1,8 @@
+// Benchmark of the interpreter: a loop of integer arithmetic.
+fn main(sys: System) {
+  var t = 0
+  for i in 0..<2000000 {
+    t += i * i % 7
+  }
+  sys.out.print_line("${t}")
+}

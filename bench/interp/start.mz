@@ -1,0 +1,4 @@
+// Benchmark of the interpreter: how long a program takes that does nothing.
+fn main(sys: System) {
+  sys.out.print_line("hello")
+}

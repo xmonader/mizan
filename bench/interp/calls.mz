@@ -1,0 +1,6 @@
+// Benchmark of the interpreter: calls and small integers.
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+fn main(sys: System) {
+  sys.out.print_line("${fib(27)}")
+}

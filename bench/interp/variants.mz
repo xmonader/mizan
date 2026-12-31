@@ -1,0 +1,33 @@
+// Benchmark of the interpreter: a tree of variants built and walked with `match`.
+enum Tree {
+  Leaf
+  Node(left: Tree, key: Int, right: Tree)
+}
+
+fn insert(t: Tree, k: Int) -> Tree = match t {
+  Leaf => Node(left: Leaf, key: k, right: Leaf)
+  Node(left: left, key: key, right: right) => if k < key {
+    Node(left: insert(left, k: k), key: key, right: right)
+  } else if k > key {
+    Node(left: left, key: key, right: insert(right, k: k))
+  } else {
+    t
+  }
+}
+
+fn sum(t: Tree) -> Int = match t {
+  Leaf => 0
+  Node(left: left, key: key, right: right) => sum(left) + key + sum(right)
+}
+
+fn main(sys: System) {
+  var t = Leaf
+  for i in 0..<10000 {
+    t = insert(t, k: i * 7919 % 10007)
+  }
+  var total = 0
+  for i in 0..<10 {
+    total += sum(t)
+  }
+  sys.out.print_line("${total}")
+}

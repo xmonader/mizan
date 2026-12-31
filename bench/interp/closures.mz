@@ -1,0 +1,18 @@
+// Benchmark of the interpreter: function values, pipelines over lists and `Option` chains.
+fn compose(f: fn(Int) -> Int, g: fn(Int) -> Int) -> fn(Int) -> Int = fn(x) => g(f(x))
+
+fn half(n: Int) -> Option[Int] = if n % 2 == 0 { Some(n / 2) } else { None }
+
+fn main(sys: System) {
+  let xs = (0..<20000).to_list()
+  var total = 0
+  for r in 0..<5 {
+    let f = compose(fn(x) => x + r, g: fn(x) => x * 3)
+    total += xs.map(f).filter(fn(x) => x % 2 == 0).fold(0, fn(a, x) => (a + x) % 1000003)
+  }
+  var found = 0
+  for x in xs {
+    found += half(x).and_then(half).or(1)
+  }
+  sys.out.print_line("${total} ${found}")
+}

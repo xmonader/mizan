@@ -1,0 +1,37 @@
+// Benchmark of the interpreter: a sieve and an in-place sort on lists.
+fn sieve(n: Int) -> Int {
+  var xs: List[Bool] = []
+  for i in 0..<n {
+    xs.push(true)
+  }
+  var count = 0
+  for i in 2..<n {
+    if xs[i] {
+      count += 1
+      var k = i * i
+      while k < n {
+        xs[k] = false
+        k += i
+      }
+    }
+  }
+  count
+}
+
+fn sort(inout xs: List[Int]) {
+  for i in 1..<xs.len() {
+    var k = i
+    while k > 0 and xs[k - 1] > xs[k] {
+      let t = xs[k]
+      xs[k] = xs[k - 1]
+      xs[k - 1] = t
+      k -= 1
+    }
+  }
+}
+
+fn main(sys: System) {
+  var xs = (0..<600).to_list().map(fn(i) => i * 7919 % 601)
+  sort(inout xs)
+  sys.out.print_line("${sieve(200000)} ${xs[0]} ${xs[599]}")
+}
