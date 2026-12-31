@@ -379,7 +379,9 @@ fn descale(x: Int, n: Int) -> Int = (x + 1.shift_left(n - 1) + 1.shift_left(40))
 
 fn sample_of(x: Int) -> Int = (x + 128).clamp(0, 255)
 
-// libjpeg's accurate integer inverse DCT (jidctint.c) of the block at `from`, into `out`.
+// libjpeg's accurate integer inverse DCT (jidctint.c) of the block at `from`, into `out`: the
+// columns into `work`, then its rows. A column or row with nothing but its first value is flat,
+// which most are.
 fn inverse(
   coefficients: Bytes,
   from: Int,
@@ -389,91 +391,103 @@ fn inverse(
   at: Int,
   stride: Int,
 ) -> Unit {
-  // Columns, then rows.
-  for pass in 0..<2 {
-    for line in 0..<8 {
-      var x0 = 0
-      var x1 = 0
-      var x2 = 0
-      var x3 = 0
-      var x4 = 0
-      var x5 = 0
-      var x6 = 0
-      var x7 = 0
-      if pass == 0 {
-        x0 = read(coefficients, i: from + line) * quant[line]
-        x1 = read(coefficients, i: from + line + 8) * quant[line + 8]
-        x2 = read(coefficients, i: from + line + 16) * quant[line + 16]
-        x3 = read(coefficients, i: from + line + 24) * quant[line + 24]
-        x4 = read(coefficients, i: from + line + 32) * quant[line + 32]
-        x5 = read(coefficients, i: from + line + 40) * quant[line + 40]
-        x6 = read(coefficients, i: from + line + 48) * quant[line + 48]
-        x7 = read(coefficients, i: from + line + 56) * quant[line + 56]
-      } else {
-        let row = 8 * line
-        x0 = work[row]
-        x1 = work[row + 1]
-        x2 = work[row + 2]
-        x3 = work[row + 3]
-        x4 = work[row + 4]
-        x5 = work[row + 5]
-        x6 = work[row + 6]
-        x7 = work[row + 7]
-      }
-      // The even part.
-      let z1 = (x2 + x6) * 4433
-      let e2 = z1 - x6 * 15137
-      let e3 = z1 + x2 * 6270
-      let e0 = (x0 + x4) * 8192
-      let e1 = (x0 - x4) * 8192
-      let t10 = e0 + e3
-      let t13 = e0 - e3
-      let t11 = e1 + e2
-      let t12 = e1 - e2
-      // The odd part.
-      let a = x7 + x1
-      let b = x5 + x3
-      let c = x7 + x3
-      let d = x5 + x1
-      let z5 = (c + d) * 9633
-      let za = -a * 7373
-      let zb = -b * 20995
-      let zc = -c * 16069 + z5
-      let zd = -d * 3196 + z5
-      let o0 = x7 * 2446 + za + zc
-      let o1 = x5 * 16819 + zb + zd
-      let o2 = x3 * 25172 + zb + zc
-      let o3 = x1 * 12299 + za + zd
-      let shift = if pass == 0 { 11 } else { 18 }
-      let y0 = descale(t10 + o3, n: shift)
-      let y7 = descale(t10 - o3, n: shift)
-      let y1 = descale(t11 + o2, n: shift)
-      let y6 = descale(t11 - o2, n: shift)
-      let y2 = descale(t12 + o1, n: shift)
-      let y5 = descale(t12 - o1, n: shift)
-      let y3 = descale(t13 + o0, n: shift)
-      let y4 = descale(t13 - o0, n: shift)
-      if pass == 0 {
-        work[line] = y0
-        work[line + 8] = y1
-        work[line + 16] = y2
-        work[line + 24] = y3
-        work[line + 32] = y4
-        work[line + 40] = y5
-        work[line + 48] = y6
-        work[line + 56] = y7
-      } else {
-        let row = at + line * stride
-        out[row] = sample_of(y0)
-        out[row + 1] = sample_of(y1)
-        out[row + 2] = sample_of(y2)
-        out[row + 3] = sample_of(y3)
-        out[row + 4] = sample_of(y4)
-        out[row + 5] = sample_of(y5)
-        out[row + 6] = sample_of(y6)
-        out[row + 7] = sample_of(y7)
+  for line in 0..<8 {
+    let c = 2 * (from + line)
+    var flat = true
+    for k in 1..<8 {
+      if coefficients[c + 16 * k] != 0 or coefficients[c + 16 * k + 1] != 0 {
+        flat = false
+        break
       }
     }
+    let x0 = read(coefficients, i: from + line) * quant[line]
+    if flat {
+      let y = x0 * 4
+      for k in 0..<8 {
+        work[line + 8 * k] = y
+      }
+      continue
+    }
+    let x1 = read(coefficients, i: from + line + 8) * quant[line + 8]
+    let x2 = read(coefficients, i: from + line + 16) * quant[line + 16]
+    let x3 = read(coefficients, i: from + line + 24) * quant[line + 24]
+    let x4 = read(coefficients, i: from + line + 32) * quant[line + 32]
+    let x5 = read(coefficients, i: from + line + 40) * quant[line + 40]
+    let x6 = read(coefficients, i: from + line + 48) * quant[line + 48]
+    let x7 = read(coefficients, i: from + line + 56) * quant[line + 56]
+    // The even part.
+    let z1 = (x2 + x6) * 4433
+    let e2 = z1 - x6 * 15137
+    let e3 = z1 + x2 * 6270
+    let e0 = (x0 + x4) * 8192
+    let e1 = (x0 - x4) * 8192
+    let t10 = e0 + e3
+    let t13 = e0 - e3
+    let t11 = e1 + e2
+    let t12 = e1 - e2
+    // The odd part.
+    let z5 = (x7 + x3 + x5 + x1) * 9633
+    let za = -(x7 + x1) * 7373
+    let zb = -(x5 + x3) * 20995
+    let zc = -(x7 + x3) * 16069 + z5
+    let zd = -(x5 + x1) * 3196 + z5
+    let o0 = x7 * 2446 + za + zc
+    let o1 = x5 * 16819 + zb + zd
+    let o2 = x3 * 25172 + zb + zc
+    let o3 = x1 * 12299 + za + zd
+    work[line] = descale(t10 + o3, n: 11)
+    work[line + 8] = descale(t11 + o2, n: 11)
+    work[line + 16] = descale(t12 + o1, n: 11)
+    work[line + 24] = descale(t13 + o0, n: 11)
+    work[line + 32] = descale(t13 - o0, n: 11)
+    work[line + 40] = descale(t12 - o1, n: 11)
+    work[line + 48] = descale(t11 - o2, n: 11)
+    work[line + 56] = descale(t10 - o3, n: 11)
+  }
+  for line in 0..<8 {
+    let w = 8 * line
+    let row = at + line * stride
+    let x0 = work[w]
+    let x1 = work[w + 1]
+    let x2 = work[w + 2]
+    let x3 = work[w + 3]
+    let x4 = work[w + 4]
+    let x5 = work[w + 5]
+    let x6 = work[w + 6]
+    let x7 = work[w + 7]
+    if x1 == 0 and x2 == 0 and x3 == 0 and x4 == 0 and x5 == 0 and x6 == 0 and x7 == 0 {
+      let y = sample_of(descale(x0, n: 5))
+      for k in 0..<8 {
+        out[row + k] = y
+      }
+      continue
+    }
+    let z1 = (x2 + x6) * 4433
+    let e2 = z1 - x6 * 15137
+    let e3 = z1 + x2 * 6270
+    let e0 = (x0 + x4) * 8192
+    let e1 = (x0 - x4) * 8192
+    let t10 = e0 + e3
+    let t13 = e0 - e3
+    let t11 = e1 + e2
+    let t12 = e1 - e2
+    let z5 = (x7 + x3 + x5 + x1) * 9633
+    let za = -(x7 + x1) * 7373
+    let zb = -(x5 + x3) * 20995
+    let zc = -(x7 + x3) * 16069 + z5
+    let zd = -(x5 + x1) * 3196 + z5
+    let o0 = x7 * 2446 + za + zc
+    let o1 = x5 * 16819 + zb + zd
+    let o2 = x3 * 25172 + zb + zc
+    let o3 = x1 * 12299 + za + zd
+    out[row] = sample_of(descale(t10 + o3, n: 18))
+    out[row + 1] = sample_of(descale(t11 + o2, n: 18))
+    out[row + 2] = sample_of(descale(t12 + o1, n: 18))
+    out[row + 3] = sample_of(descale(t13 + o0, n: 18))
+    out[row + 4] = sample_of(descale(t13 - o0, n: 18))
+    out[row + 5] = sample_of(descale(t12 - o1, n: 18))
+    out[row + 6] = sample_of(descale(t11 - o2, n: 18))
+    out[row + 7] = sample_of(descale(t10 - o3, n: 18))
   }
 }
 
@@ -534,23 +548,22 @@ fn upsampled(plane: Plane, data: Bytes, y: Int, width: Int, fx: Int, fy: Int) ->
     }
     return out
   }
-  // Across by two: each sample, three parts of it and one of its neighbour.
-  var column: List[Int] = []
-  for i in 0..<n {
-    column.push(if fy == 2 { 3 * data[row + i] + data[other + i] } else { data[row + i] })
-  }
-  let weight = if fy == 2 { 4 } else { 1 }
+  // Across by two: two pixels to a sample, each three parts of it and one of its neighbour. The
+  // sample is itself the sum down of the near row (three parts) and the other one, or the row.
+  let near = if fy == 2 { 3 } else { 1 }
+  let far = if fy == 2 { 1 } else { 0 }
   let low = if fy == 2 { 8 } else { 1 }
   let high = if fy == 2 { 7 } else { 2 }
-  for x in 0..<width {
-    let i = x / 2
-    let neighbour = if x % 2 == 0 { (i - 1).max(0) } else { (i + 1).min(n - 1) }
-    if fy == 1 and (x == 0 or x == 2 * n - 1) {
-      out.push(column[i])
-    } else {
-      let round = if x % 2 == 0 { low } else { high }
-      out.push((3 * column[i] + column[neighbour] + round) / (4 * weight))
-    }
+  let shift = if fy == 2 { 4 } else { 2 }
+  out = Bytes.zeros(width)
+  var this = near * data[row] + far * data[other]
+  var last = this
+  for i in 0..<n {
+    let next = if i + 1 < n { near * data[row + i + 1] + far * data[other + i + 1] } else { this }
+    out[2 * i] = (3 * this + last + low).shift_right(shift)
+    if 2 * i + 1 < width { out[2 * i + 1] = (3 * this + next + high).shift_right(shift) }
+    last = this
+    this = next
   }
   out
 }
@@ -575,6 +588,11 @@ fn convert(planes: List[Plane], width: Int, height: Int, colors: Colors, adobe: 
     hmax = hmax.max(p.h)
     vmax = vmax.max(p.v)
   }
+  // A sum of a sample and a correction, plus 384, to the sample it stands for.
+  var limit = Bytes.zeros(1024)
+  for i in 0..<1024 {
+    limit[i] = (i - 384).clamp(0, 255)
+  }
   // libjpeg's tables: what Cr adds to red, Cb to blue, and both to green.
   var red: List[Int] = []
   var blue: List[Int] = []
@@ -595,58 +613,67 @@ fn convert(planes: List[Plane], width: Int, height: Int, colors: Colors, adobe: 
       let p = planes[c]
       rows.push(upsampled(p, data: data[c], y: y, width: width, fx: hmax / p.h, fy: vmax / p.v))
     }
-    for x in 0..<width {
-      var r = rows[0][x]
-      var g = r
-      var b = r
-      match colors {
-        Grey => ()
-        Rgb => {
-          g = rows[1][x]
-          b = rows[2][x]
-        }
-        YCbCr | Ycck => {
-          let luma = r
-          let cb = rows[1][x]
-          let cr = rows[2][x]
-          r = (luma + red[cr]).clamp(0, 255)
-          g = (luma + whole(green_cb[cb] + green_cr[cr])).clamp(0, 255)
-          b = (luma + blue[cb]).clamp(0, 255)
-        }
-        Cmyk => {
-          g = rows[1][x]
-          b = rows[2][x]
+    // The row of each component once, not once a pixel.
+    let first = rows[0]
+    match colors {
+      Grey => for x in 0..<width {
+        let v = first[x]
+        out[to] = v
+        out[to + 1] = v
+        out[to + 2] = v
+        out[to + 3] = 255
+        to += 4
+      }
+      YCbCr => {
+        let blues = rows[1]
+        let reds = rows[2]
+        for x in 0..<width {
+          let luma = first[x] + 384
+          let cb = blues[x]
+          let cr = reds[x]
+          out[to] = limit[luma + red[cr]]
+          // Shifted down with the number kept positive.
+          out[to + 1] = limit[luma + (green_cb[cb] + green_cr[cr] + 1073741824).shift_right(16) - 16384]
+          out[to + 2] = limit[luma + blue[cb]]
+          out[to + 3] = 255
+          to += 4
         }
       }
-      match colors {
-        Cmyk | Ycck => {
-          // Adobe writes the inks inverted: 255 is none.
-          var k = rows[3][x]
-          var c = r
-          var m = g
-          var yellow = b
-          if colors == Colors.Ycck {
-            c = 255 - r
-            m = 255 - g
-            yellow = 255 - b
+      Rgb | Cmyk | Ycck => {
+        let second = rows[1]
+        let third = rows[2]
+        for x in 0..<width {
+          var r = first[x]
+          var g = second[x]
+          var b = third[x]
+          if colors != Colors.Rgb {
+            // Adobe writes the inks inverted: 255 is none.
+            var k = rows[3][x]
+            if colors == Colors.Ycck {
+              let luma = r + 384
+              let cb = g
+              let cr = b
+              r = 255 - limit[luma + red[cr]]
+              g = 255 - limit[luma + (green_cb[cb] + green_cr[cr] + 1073741824).shift_right(16) - 16384]
+              b = 255 - limit[luma + blue[cb]]
+            }
+            if not adobe {
+              r = 255 - r
+              g = 255 - g
+              b = 255 - b
+              k = 255 - k
+            }
+            r = r * k / 255
+            g = g * k / 255
+            b = b * k / 255
           }
-          if not adobe {
-            c = 255 - c
-            m = 255 - m
-            yellow = 255 - yellow
-            k = 255 - k
-          }
-          r = c * k / 255
-          g = m * k / 255
-          b = yellow * k / 255
+          out[to] = r
+          out[to + 1] = g
+          out[to + 2] = b
+          out[to + 3] = 255
+          to += 4
         }
-        _ => ()
       }
-      out[to] = r
-      out[to + 1] = g
-      out[to + 2] = b
-      out[to + 3] = 255
-      to += 4
     }
   }
   out

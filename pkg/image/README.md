@@ -47,9 +47,10 @@ are cut to 8, and colour profiles and gamma are not applied. The colour of a ful
 of a GIF is not kept. Not read: arithmetic, lossless and 12-bit JPEG, animated PNG (its still
 picture is), WebP, TIFF. Not written: GIF, progressive JPEG, palette PNG, Exif.
 
-A 1600x1200 photograph, `--release`, one core of an ordinary machine: JPEG read in 0.5 s and written
-in 0.3 s, PNG read in 0.7 s and written in 2 s. libjpeg-turbo, with its processor instructions, is
-more than ten times as fast: for many large pictures use a program built on it.
+A 1600x1200 photograph, `--release`, one core of an ordinary machine: JPEG read in about 0.1 s and
+written in 0.2 s, PNG read in 0.1 s and written in 0.7 s. Pillow, with libjpeg-turbo and its
+processor instructions, reads that JPEG 7 times as fast and writes it 30 times as fast, and is twice
+as fast with PNG.
 
 [`example`](example) makes thumbnails. The tests are in [`tests`](tests):
 `mizan pkg lock pkg/image/tests && mizan run pkg/image/tests`; their pictures are made by

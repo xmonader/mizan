@@ -686,18 +686,24 @@ record Coder {
 }
 
 impl Coder {
-  fn block(self, inout w: Writer, plane: Plane, x: Int, y: Int, inout last: Int) -> Unit {
-    var d: List[Int] = []
+  // `d` holds the block while it is worked on; it is made once for all of them.
+  fn block(self, inout w: Writer, plane: Plane, x: Int, y: Int, inout last: Int, inout d: List[Int]) -> Unit {
+    let samples = plane.data
+    var at = 0
     for j in 0..<8 {
+      let row = (y + j) * plane.across + x
       for i in 0..<8 {
-        d.push(plane.data[(y + j) * plane.across + x + i] - 128)
+        d[at] = samples[row + i] - 128
+        at += 1
       }
     }
     transform(inout d)
     for i in 0..<64 {
       let divisor = self.quant[i] * 8
       let v = d[i]
-      d[i] = if v < 0 { -((-v + divisor / 2) / divisor) } else { (v + divisor / 2) / divisor }
+      // Rounded to the nearest. Most come to nothing, which needs no division.
+      let size = v.abs() + divisor / 2
+      d[i] = if size < divisor { 0 } else if v < 0 { -(size / divisor) } else { size / divisor }
     }
     w.number(self.dc, run: 0, v: d[0] - last)
     last = d[0]
@@ -731,31 +737,38 @@ fn marker(inout out: Bytes, kind: Int, body: Bytes) -> Unit {
 fn planes(image: Image, parts: Int, block: Int) -> List[Plane] {
   let across = (image.width + block - 1) / block * block
   let down = (image.height + block - 1) / block * block
-  var out: List[Plane] = []
-  for c in 0..<parts {
-    out.push(Plane(across: across, down: down, data: Bytes.zeros(across * down)))
-  }
+  let colour = if parts == 3 { across * down } else { 0 }
+  var luma = Bytes.zeros(across * down)
+  var blue = Bytes.zeros(colour)
+  var red = Bytes.zeros(colour)
+  let pixels = image.pixels
+  var to = 0
   for y in 0..<down {
     let row = y.min(image.height - 1) * image.width
     for x in 0..<across {
       let at = (row + x.min(image.width - 1)) * 4
-      var r = image.pixels[at]
-      var g = image.pixels[at + 1]
-      var b = image.pixels[at + 2]
-      let a = image.pixels[at + 3]
+      var r = pixels[at]
+      var g = pixels[at + 1]
+      var b = pixels[at + 2]
+      let a = pixels[at + 3]
       if a != 255 {
         r = (r * a + 255 * (255 - a) + 127) / 255
         g = (g * a + 255 * (255 - a) + 127) / 255
         b = (b * a + 255 * (255 - a) + 127) / 255
       }
-      let to = y * across + x
       // libjpeg's conversion in parts of 2^16.
-      out[0].data[to] = (19595 * r + 38470 * g + 7471 * b + 32768) / 65536
+      luma[to] = (19595 * r + 38470 * g + 7471 * b + 32768) / 65536
       if parts == 3 {
-        out[1].data[to] = (-11059 * r - 21709 * g + 32768 * b + 8421375) / 65536
-        out[2].data[to] = (32768 * r - 27439 * g - 5329 * b + 8421375) / 65536
+        blue[to] = (-11059 * r - 21709 * g + 32768 * b + 8421375) / 65536
+        red[to] = (32768 * r - 27439 * g - 5329 * b + 8421375) / 65536
       }
+      to += 1
     }
+  }
+  var out = [Plane(across: across, down: down, data: luma)]
+  if parts == 3 {
+    out.push(Plane(across: across, down: down, data: blue))
+    out.push(Plane(across: across, down: down, data: red))
   }
   out
 }
@@ -878,6 +891,10 @@ pub fn write_jpeg(image: Image, options: JpegOptions) -> Bytes
   var last0 = 0
   var last1 = 0
   var last2 = 0
+  var d: List[Int] = []
+  for i in 0..<64 {
+    d.push(0)
+  }
   for my in 0..<p[0].down / block {
     for mx in 0..<p[0].across / block {
       for j in 0..<block / 8 {
@@ -888,12 +905,13 @@ pub fn write_jpeg(image: Image, options: JpegOptions) -> Bytes
             x: mx * block + 8 * i,
             y: my * block + 8 * j,
             last: inout last0,
+            d: inout d,
           )
         }
       }
       if not grey {
-        chroma.block(inout w, plane: p[1], x: mx * 8, y: my * 8, last: inout last1)
-        chroma.block(inout w, plane: p[2], x: mx * 8, y: my * 8, last: inout last2)
+        chroma.block(inout w, plane: p[1], x: mx * 8, y: my * 8, last: inout last1, d: inout d)
+        chroma.block(inout w, plane: p[2], x: mx * 8, y: my * 8, last: inout last2, d: inout d)
       }
     }
   }

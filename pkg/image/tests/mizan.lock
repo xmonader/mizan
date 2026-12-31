@@ -5,5 +5,5 @@ version = 1
 name = "image"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:3e2e8be427629b0bfc2d672b6f124d9b57b04b8476beb1ee2f32bed1e7cafa1d"
+hash = "sha256:8b4440ac7f090b3b0d01be75e423afc139fe447835c2522251a76a41e7343819"
 dependencies = []

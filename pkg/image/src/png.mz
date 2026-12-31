@@ -95,17 +95,29 @@ fn unfilter(inout data: Bytes, at: Int, rows: Int, n: Int, bpp: Int) -> Result[U
         }
       }
     } else if kind == 3 {
-      for i in 0..<n {
-        let left = if i >= bpp { data[start + i - bpp] } else { 0 }
+      // The first pixel has nothing before it.
+      for i in 0..<bpp {
         let above = if y > 0 { data[up + i] } else { 0 }
-        data[start + i] = (data[start + i] + (left + above) / 2).bit_and(255)
+        data[start + i] = (data[start + i] + above / 2).bit_and(255)
+      }
+      for i in bpp..<n {
+        let above = if y > 0 { data[up + i] } else { 0 }
+        data[start + i] = (data[start + i] + (data[start + i - bpp] + above) / 2).bit_and(255)
       }
     } else if kind == 4 {
-      for i in 0..<n {
-        let left = if i >= bpp { data[start + i - bpp] } else { 0 }
+      for i in 0..<bpp {
         let above = if y > 0 { data[up + i] } else { 0 }
-        let corner = if y > 0 and i >= bpp { data[up + i - bpp] } else { 0 }
-        data[start + i] = (data[start + i] + paeth(left, b: above, c: corner)).bit_and(255)
+        data[start + i] = (data[start + i] + above).bit_and(255)
+      }
+      if y > 0 {
+        for i in bpp..<n {
+          let predicted = paeth(data[start + i - bpp], b: data[up + i], c: data[up + i - bpp])
+          data[start + i] = (data[start + i] + predicted).bit_and(255)
+        }
+      } else {
+        for i in bpp..<n {
+          data[start + i] = (data[start + i] + data[start + i - bpp]).bit_and(255)
+        }
       }
     } else if kind != 0 {
       return Err(bad("unknown filter ${kind}"))
@@ -232,13 +244,14 @@ fn pixels(h: Header, colors: Colors, packed: Bytes) -> Result[Bytes, ImageError]
         out.append_slice(data, start, start + n)
       } else if opaque_rgb {
         var to = ((y0 + y * dy) * h.width + x0) * 4
-        for i in start..<start + n {
-          out[to] = data[i]
-          to += 1
-          if (i - start) % 3 == 2 {
-            out[to] = 255
-            to += 1
-          }
+        var from = start
+        for x in 0..<w {
+          out[to] = data[from]
+          out[to + 1] = data[from + 1]
+          out[to + 2] = data[from + 2]
+          out[to + 3] = 255
+          from += 3
+          to += 4
         }
       } else {
         expand(
@@ -330,15 +343,18 @@ fn chunk(inout out: Bytes, kind: String, body: Bytes) -> Unit {
   out.push_u32_be(Crc32.hash(checked))
 }
 
-// How large the bytes of a filtered row are as signed numbers: what libpng compares to choose a
+// How large each byte of a filtered row is as a signed number: what libpng adds up to choose a
 // filter.
-fn weight(v: Int) -> Int {
-  let b = v.bit_and(255)
-  if b < 128 { b } else { 256 - b }
+fn weights() -> Bytes {
+  var out = Bytes.zeros(256)
+  for b in 0..<256 {
+    out[b] = if b < 128 { b } else { 256 - b }
+  }
+  out
 }
 
 // Add `row`, filtered by the filter whose bytes weigh the least, to `out`.
-fn filtered(row: Bytes, above: Bytes, bpp: Int, inout out: Bytes) -> Unit {
+fn filtered(row: Bytes, above: Bytes, bpp: Int, weight: Bytes, inout out: Bytes) -> Unit {
   var none = 0
   var sub = 0
   var up = 0
@@ -349,11 +365,11 @@ fn filtered(row: Bytes, above: Bytes, bpp: Int, inout out: Bytes) -> Unit {
     let a = if i >= bpp { row[i - bpp] } else { 0 }
     let b = above[i]
     let c = if i >= bpp { above[i - bpp] } else { 0 }
-    none += weight(x)
-    sub += weight(x - a)
-    up += weight(x - b)
-    average += weight(x - (a + b) / 2)
-    near += weight(x - paeth(a, b: b, c: c))
+    none += weight[x]
+    sub += weight[(x - a).bit_and(255)]
+    up += weight[(x - b).bit_and(255)]
+    average += weight[(x - (a + b) / 2).bit_and(255)]
+    near += weight[(x - paeth(a, b: b, c: c)).bit_and(255)]
   }
   var kind = 0
   var least = none
@@ -404,6 +420,7 @@ fn write_png(image: Image) -> Bytes {
   let size = channels(color)
   var raw = Bytes.empty()
   var above = Bytes.zeros(image.width * size)
+  let weight = weights()
   for y in 0..<image.height {
     var row = Bytes.empty()
     for x in 0..<image.width {
@@ -415,7 +432,7 @@ fn write_png(image: Image) -> Bytes {
       }
       if not opaque { row.push(image.pixels[i + 3]) }
     }
-    filtered(row, above: above, bpp: size, out: inout raw)
+    filtered(row, above: above, bpp: size, weight: weight, out: inout raw)
     above = row
   }
   var head = Bytes.empty()
