@@ -26,8 +26,11 @@ Without `--release` or `-O1` to `-O3` (and with `-O0`), `mizan build` makes a de
 backends:
 
 - The program is compiled without optimization, the C in up to 16 units at the same time.
-- The runtime is compiled apart, with `-O2`, and cached. The first build with an empty cache pays for it
-  (a few seconds, once per compiler, and once more for programs that use TLS).
+- The runtime is compiled apart, without optimization too. With `-O2` the first build would take several
+  seconds longer, and unoptimized programs gain little from it (at most about 2.5 times in the
+  benchmarks, mostly not measurably).
+- Every object is cached, so a build of an unchanged program only links. A change to one function
+  recompiles the program; the runtime stays cached.
 - A program runs slower than its `--release` build. Ship and measure `--release`.
 
 Both builds behave the same: the differential tests run every program as both. Tasks get 256 MiB of
@@ -35,7 +38,7 @@ address space for their stack instead of 64 MiB, because unoptimized frames are 
 
 The cache is the folder `MIZAN_CACHE` names, else `$XDG_CACHE_HOME/mizan`, else `~/.cache/mizan`
 (macOS: `~/Library/Caches/mizan`, Windows: `%LOCALAPPDATA%\mizan\cache`). `MIZAN_CACHE=off` turns it off.
-An entry is found by the hash of the source, the compiler (its path, size, time and version), the flags
+An entry is found by the hash of the text compiled, the compiler (its path, size, time and version), the flags
 and the variables that change what it reads (`CPATH`, `SDKROOT` and the like), and is used only while
 the system headers it was made from are unchanged and its own hash still matches. A folder that another
 user owns or can write to is not used. The folder is kept below 256 MiB (`MIZAN_CACHE_MAX_MB`); it can be

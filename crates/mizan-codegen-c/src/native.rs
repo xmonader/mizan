@@ -1,5 +1,5 @@
-//! Development builds (docs/native.md): the runtime is compiled once and cached, the program is
-//! compiled without optimization in several units at the same time, and everything is linked.
+//! Development builds (docs/native.md): the runtime and the program, cut into several units, are
+//! compiled without optimization at the same time and linked. The objects are cached.
 //!
 //! The names of the files the compiler sees are fixed and it runs inside the build folder, so
 //! the same input gives the same bytes, with or without the cache.
@@ -185,25 +185,46 @@ fn dependencies(rule: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Compile the runtime unit to `rt.o` in `dir`, or take it from the cache.
-fn runtime_object(cc: &Compiler, dir: &BuildDir, unit: &str, flags: &[String]) -> Result<(), String> {
-    let env: Vec<String> = COMPILER_ENV.iter().map(|v| format!("{v}={}", std::env::var(v).unwrap_or_default())).collect();
-    let key = cache::key(&[env!("CARGO_PKG_VERSION"), &cc.identity, &flags.join(" "), &env.join("\n"), unit]);
-    let cache = Cache::open();
-    if let Some(object) = cache.as_ref().and_then(|c| c.get(&key)) {
-        return dir.write("rt.o", &object);
-    }
-    dir.write("rt.c", unit.as_bytes())?;
-    let mut args = flags.to_vec();
-    args.extend(["-MD", "-MF", "rt.d", "-c", "rt.c", "-o", "rt.o"].map(String::from));
-    cc.run(dir.path(), &args)?;
-    if let Some(cache) = cache {
-        let object = std::fs::read(dir.path().join("rt.o"));
-        if let (Ok(object), Ok(rule)) = (object, std::fs::read_to_string(dir.path().join("rt.d"))) {
-            cache.put(&key, &object, &dependencies(&rule));
+/// Compiles the files of one build, taking from the cache the objects made before.
+struct Objects<'a> {
+    cc: &'a Compiler,
+    dir: &'a BuildDir,
+    cache: Option<Cache>,
+    env: String,
+}
+
+impl Objects<'_> {
+    /// Compile `source` to `object` in the build folder. `made_of` is all the text the compiler
+    /// reads there; `local` are arguments that name the folder and do not change the object.
+    fn compile(&self, source: &str, object: &str, made_of: &[&str], flags: &[String], local: &[String]) -> Result<(), String> {
+        let (flag_text, compiler) = (flags.join(" "), &self.cc.identity);
+        // The name of the source is part of the object, in its debug information.
+        let mut parts = vec![env!("CARGO_PKG_VERSION"), compiler, &flag_text, &self.env, source];
+        parts.extend(made_of);
+        let key = cache::key(&parts);
+        if let Some(found) = self.cache.as_ref().and_then(|c| c.get(&key)) {
+            return self.dir.write(object, &found);
         }
+        let rule = format!("{object}.d");
+        let mut args: Vec<String> = flags.iter().chain(local).cloned().collect();
+        args.extend(["-c", source, "-o", object].map(String::from));
+        // LLVM IR includes nothing.
+        if !source.ends_with(".ll") {
+            args.extend(["-MD", "-MF", &rule].map(String::from));
+        }
+        self.cc.run(self.dir.path(), &args)?;
+        if let Some(cache) = &self.cache {
+            let Ok(made) = std::fs::read(self.dir.path().join(object)) else { return Ok(()) };
+            let headers = if source.ends_with(".ll") {
+                Vec::new()
+            } else {
+                let Ok(rule) = std::fs::read_to_string(self.dir.path().join(&rule)) else { return Ok(()) };
+                dependencies(&rule)
+            };
+            cache.put(&key, &made, &headers);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Run `work(0)` .. `work(n - 1)` on the cores there are; the first failure in order is returned.
@@ -243,34 +264,39 @@ pub fn build_dev(c: &str, ll: Option<&str>, out: &Path, cc: &str, libs: &[String
     let dir = BuildDir::new()?;
     let rt = runtime(preamble);
     let (header, units) = program(tail);
-    dir.write("mizan.h", format!("#ifndef MZ_HEADER\n#define MZ_HEADER\n{}{header}#endif\n", rt.header).as_bytes())?;
-    for (i, u) in units.iter().enumerate() {
-        dir.write(&format!("u{i}.c"), format!("#include \"mizan.h\"\n{u}").as_bytes())?;
+    let header = format!("#ifndef MZ_HEADER\n#define MZ_HEADER\n{}{header}#endif\n", rt.header);
+    dir.write("mizan.h", header.as_bytes())?;
+    dir.write("rt.c", rt.unit.as_bytes())?;
+    let units: Vec<(String, String)> = units.iter().enumerate().map(|(i, u)| (format!("u{i}.c"), format!("#include \"mizan.h\"\n{u}"))).collect();
+    for (name, text) in &units {
+        dir.write(name, text.as_bytes())?;
     }
-    let flags = |opt: &str| -> Vec<String> { COMMON.iter().copied().chain([opt]).map(String::from).collect() };
     if let Some(ll) = ll {
         dir.write("prog.ll", ll.as_bytes())?;
     }
-    let n_c = units.len();
+    let env = COMPILER_ENV.iter().map(|v| format!("{v}={}", std::env::var(v).unwrap_or_default())).collect::<Vec<_>>().join("\n");
+    let objects = Objects { cc: &cc, dir: &dir, cache: Cache::open(), env };
+    let flags = |args: &[&str]| -> Vec<String> { args.iter().copied().map(String::from).collect() };
+    // Line numbers and every type, for a debugger and its printer of Mizan values. The runtime
+    // has none, so stepping does not go into it.
+    let c_flags = flags(&[COMMON[0], COMMON[1], "-O0", "-g", "-fno-eliminate-unused-debug-types"]);
+    let ll_flags = flags(&["-O0", "-g", "-w"]);
     // As the compiler sees it: the temporary folder may be behind a link (macOS).
     let real_dir = dir.path().canonicalize().unwrap_or_else(|_| dir.path().to_path_buf());
+    let prefix = [format!("-fdebug-prefix-map={}=.", real_dir.display())];
+    let n_c = units.len();
     in_parallel(1 + n_c + usize::from(ll.is_some()), |i| {
         if i == 0 {
-            // Optimized although the program is not: it is compiled once and then cached.
-            return runtime_object(&cc, &dir, &rt.unit, &flags("-O2"));
+            // Not optimized either: optimizing it takes several seconds the first time, and
+            // gains a program that is not optimized little.
+            return objects.compile("rt.c", "rt.o", &[&rt.unit], &flags(&[COMMON[0], COMMON[1], "-O0"]), &[]);
         }
-        let mut args = flags("-O0");
-        // Line numbers and every type, for a debugger and its printer of Mizan values. The
-        // runtime has none, so stepping does not go into it.
-        args.extend(["-g", "-fno-eliminate-unused-debug-types"].map(String::from));
-        args.push(format!("-fdebug-prefix-map={}=.", real_dir.display()));
         if i <= n_c {
-            args.extend(["-c".to_string(), format!("u{}.c", i - 1), "-o".to_string(), format!("u{}.o", i - 1)]);
+            let (name, text) = &units[i - 1];
+            objects.compile(name, &format!("u{}.o", i - 1), &[&header, text], &c_flags, &prefix)
         } else {
-            args = ["-O0", "-g", "-w", "-c", "prog.ll", "-o", "prog.o"].map(String::from).to_vec();
-            args.push(format!("-fdebug-prefix-map={}=.", real_dir.display()));
+            objects.compile("prog.ll", "prog.o", &[ll.unwrap_or_default()], &ll_flags, &prefix)
         }
-        cc.run(dir.path(), &args)
     })?;
     let mut link: Vec<String> = Vec::new();
     let out = std::env::current_dir().map_err(|e| format!("cannot find the current folder: {e}"))?.join(out);

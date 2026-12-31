@@ -1,4 +1,4 @@
-//! Development builds (`mizan build` without `--release`): the cache of compiled runtimes never
+//! Development builds (`mizan build` without `--release`): the cache of compiled objects never
 //! changes what is built, survives builds that run at the same time and damage to its files, and
 //! another C compiler than the default one can be named. Skipped without a C compiler.
 use std::path::{Path, PathBuf};
@@ -53,11 +53,25 @@ fn the_cache_does_not_change_the_output() {
             });
         }
     });
-    assert_eq!(entries(&cache).len(), 1);
-    assert!(build(&dir, path, &[], "out") == without, "from the cache");
-    std::fs::write(&entries(&cache)[0], "not an object").unwrap();
+    // The runtime, and the units of each place the program was built in.
+    let filled = entries(&cache).len();
+    assert!(filled > 1, "{filled}");
+    assert!(build(&dir, path, &[], "out") == without, "first build here with a filled cache");
+    let mine = entries(&cache).len();
+    assert!(build(&dir, path, &[], "out") == without, "all from the cache");
+    assert_eq!(entries(&cache).len(), mine, "an unchanged program was compiled again");
+    for e in entries(&cache) {
+        std::fs::write(e, "not an object").unwrap();
+    }
     assert!(build(&dir, path, &[], "out") == without, "after damage");
-    assert!(std::fs::metadata(&entries(&cache)[0]).unwrap().len() > 1000, "the entry was not rewritten");
+    let whole = entries(&cache).iter().filter(|e| std::fs::metadata(e).unwrap().len() > 1000).count();
+    assert!(whole > 1, "the entries were not rewritten");
+    // A changed program is not given the objects of the old one.
+    let changed = std::fs::read_to_string(dir.join("p.mz")).unwrap().replace("x * 2", "x + x");
+    std::fs::write(dir.join("p.mz"), changed).unwrap();
+    let new = build(&dir, "off", &[], "out");
+    assert!(new != without);
+    assert!(build(&dir, path, &[], "out") == new, "after a change");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
