@@ -10,7 +10,7 @@ pub enum SigningKey {
     Ec { curve: CurveId, d: Vec<u8>, public: Vec<u8> },
 }
 
-fn rsa_key(der_bytes: &[u8]) -> der::Res<SigningKey> {
+pub(crate) fn rsa_key(der_bytes: &[u8]) -> der::Res<SigningKey> {
     let mut r = Reader::new(der_bytes).sequence()?;
     if der::small_uint(r.expect(der::INTEGER)?)? != 0 {
         return Err(der::DerError);
@@ -71,7 +71,7 @@ fn ec_key(der_bytes: &[u8], curve: Option<CurveId>) -> Result<SigningKey, String
     Ok(SigningKey::Ec { curve, d: dp, public })
 }
 
-fn pkcs8(der_bytes: &[u8]) -> Result<SigningKey, String> {
+pub(crate) fn pkcs8(der_bytes: &[u8]) -> Result<SigningKey, String> {
     let bad = |_| "the PKCS#8 private key is malformed".to_string();
     let mut r = Reader::new(der_bytes).sequence().map_err(bad)?;
     r.expect(der::INTEGER).map_err(bad)?;

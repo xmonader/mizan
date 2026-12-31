@@ -10,6 +10,7 @@ pub mod der;
 pub mod keys;
 pub mod kx;
 pub mod pem;
+pub mod primitives;
 pub mod server;
 pub mod sigverify;
 pub mod tls;

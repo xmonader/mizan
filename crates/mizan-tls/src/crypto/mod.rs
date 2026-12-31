@@ -12,5 +12,6 @@ pub mod ed25519;
 pub mod field;
 pub mod random;
 pub mod rsa;
+pub mod rsagen;
 pub mod sha2;
 pub mod x25519;

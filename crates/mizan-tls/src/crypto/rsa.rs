@@ -131,6 +131,35 @@ pub fn verify_pss(key: &PublicKey, h: HashAlg, m_hash: &[u8], sig: &[u8]) -> boo
     ct::eq(&pss_hash(h, m_hash, salt), hh)
 }
 
+/// RSASSA-PKCS1-v1_5 signature of a message hash, checked like `sign_pss`.
+pub fn sign_pkcs1(key: &PrivateKey, h: HashAlg, hash: &[u8]) -> Option<Vec<u8>> {
+    let nb = trim(&key.n);
+    if !(MIN_BITS..=MAX_BITS).contains(&bit_len(nb)) {
+        return None;
+    }
+    let k = nb.len();
+    let di = digest_info(h);
+    let mut em = vec![0x00, 0x01];
+    em.resize(k - di.len() - hash.len() - 1, 0xff);
+    em.push(0x00);
+    em.extend_from_slice(di);
+    em.extend_from_slice(hash);
+    let s = private_op(key, &em)?;
+    let public = PublicKey { n: key.n.clone(), e: key.e.clone() };
+    verify_pkcs1(&public, h, hash, &s).then_some(s)
+}
+
+/// `em^d mod n` as many bytes as `n` has.
+fn private_op(key: &PrivateKey, em: &[u8]) -> Option<Vec<u8>> {
+    let nb = trim(&key.n);
+    let k = nb.len();
+    let l = k.div_ceil(8);
+    let n = bignum::limbs(nb, l)?;
+    let m = bignum::limbs(em, l)?;
+    let d = bignum::limbs(trim(&key.d), l)?;
+    bignum::bytes(&Modulus::new(n)?.pow_secret(&m, &d), k)
+}
+
 /// RSASSA-PSS signature (salt as long as the hash), checked with the public key before it is
 /// returned so that a computation fault cannot leak the key.
 pub fn sign_pss(key: &PrivateKey, h: HashAlg, m_hash: &[u8]) -> Option<Vec<u8>> {
@@ -139,7 +168,6 @@ pub fn sign_pss(key: &PrivateKey, h: HashAlg, m_hash: &[u8]) -> Option<Vec<u8>> 
     if !(MIN_BITS..=MAX_BITS).contains(&bits) {
         return None;
     }
-    let k = nb.len();
     let em_bits = bits - 1;
     let em_len = em_bits.div_ceil(8);
     let (h_len, s_len) = (h.len(), h.len());
@@ -159,12 +187,7 @@ pub fn sign_pss(key: &PrivateKey, h: HashAlg, m_hash: &[u8]) -> Option<Vec<u8>> 
     let mut em = db;
     em.extend_from_slice(&hh);
     em.push(0xbc);
-    let l = k.div_ceil(8);
-    let n = bignum::limbs(nb, l)?;
-    let m = bignum::limbs(&em, l)?;
-    let d = bignum::limbs(trim(&key.d), l)?;
-    let modulus = Modulus::new(n)?;
-    let s = bignum::bytes(&modulus.pow_secret(&m, &d), k)?;
+    let s = private_op(key, &em)?;
     let public = PublicKey { n: key.n.clone(), e: key.e.clone() };
     verify_pss(&public, h, m_hash, &s).then_some(s)
 }

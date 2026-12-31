@@ -1,6 +1,6 @@
-//! Ed25519 signature verification (RFC 8032, 5.1), without the cofactor, as OpenSSL does it.
-//! Verification only: everything here is public, so nothing is constant-time and there is no
-//! signing.
+//! Ed25519 (RFC 8032, 5.1). Verification is without the cofactor, as OpenSSL does it; it works
+//! on public values and is not constant-time. Signing and key derivation take constant time in the
+//! private key.
 use super::sha2::{HashAlg, Hasher};
 use super::x25519::Fe;
 
@@ -125,19 +125,100 @@ fn mod_l(h: &[u8]) -> [u8; 32] {
         for w in r.iter_mut() {
             (*w, carry) = ((*w << 1) | carry, *w >> 63);
         }
-        if !below_l(&r) {
-            let mut borrow = false;
-            for (w, l) in r.iter_mut().zip(L) {
-                let (a, b1) = w.overflowing_sub(l);
-                let (a, b2) = a.overflowing_sub(u64::from(borrow));
-                (*w, borrow) = (a, b1 || b2);
-            }
+        // Subtract L, and keep the difference unless that borrowed; without a branch, since
+        // signing reduces secret numbers.
+        let mut less = [0u64; 4];
+        let mut borrow = 0u64;
+        for i in 0..4 {
+            let (a, b1) = r[i].overflowing_sub(L[i]);
+            let (a, b2) = a.overflowing_sub(borrow);
+            (less[i], borrow) = (a, u64::from(b1) | u64::from(b2));
+        }
+        let keep = 0u64.wrapping_sub(std::hint::black_box(borrow));
+        for (w, l) in r.iter_mut().zip(less) {
+            *w = (*w & keep) | (l & !keep);
         }
     }
     let mut out = [0u8; 32];
     for (c, w) in out.as_chunks_mut::<8>().0.iter_mut().zip(r) {
         c.copy_from_slice(&w.to_le_bytes());
     }
+    out
+}
+
+/// The base point has y = 4/5 and an even x.
+fn base() -> Point {
+    let mut b = [0x66u8; 32];
+    b[0] = 0x58;
+    decode(&b).expect("the base point")
+}
+
+/// `k * p` in a time that does not depend on `k`: the addition formulas are complete, so it is
+/// made for every bit and the result chosen by a mask.
+fn times_secret(k: &[u8; 32], p: &Point, d2: Fe) -> Point {
+    let mut q = IDENTITY;
+    for i in (0..256).rev() {
+        q = add(&q, &q, d2);
+        let sum = add(&q, p, d2);
+        let m = 0u64.wrapping_sub(std::hint::black_box(u64::from((k[i / 8] >> (i % 8)) & 1)));
+        let pick = |a: Fe, b: Fe| Fe(std::array::from_fn(|j| (a.0[j] & !m) | (b.0[j] & m)));
+        q = Point { x: pick(q.x, sum.x), y: pick(q.y, sum.y), z: pick(q.z, sum.z), t: pick(q.t, sum.t) };
+    }
+    q
+}
+
+fn sha512(parts: &[&[u8]]) -> Vec<u8> {
+    let mut h = Hasher::new(HashAlg::Sha512);
+    for p in parts {
+        h.update(p);
+    }
+    h.finish()
+}
+
+/// The private scalar and the nonce prefix of the seed (RFC 8032, 5.1.5).
+fn expand(seed: &[u8; 32]) -> ([u8; 32], Vec<u8>) {
+    let h = sha512(&[seed]);
+    let mut a: [u8; 32] = h[..32].try_into().expect("32 bytes");
+    a[0] &= 248;
+    a[31] &= 127;
+    a[31] |= 64;
+    (a, h[32..].to_vec())
+}
+
+/// The public key of the private key `seed`.
+pub fn public(seed: &[u8; 32]) -> [u8; 32] {
+    encode(&times_secret(&expand(seed).0, &base(), d().add(d())))
+}
+
+/// RFC 8032, 5.1.6.
+pub fn sign(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+    let (a, prefix) = expand(seed);
+    let d2 = d().add(d());
+    let r = mod_l(&sha512(&[&prefix, msg]));
+    let point = encode(&times_secret(&r, &base(), d2));
+    let k = mod_l(&sha512(&[&point, &public(seed), msg]));
+    // r + k * a as a 512-bit number, then modulo L.
+    let (k, a, r) = (limbs(&k), limbs(&a), limbs(&r));
+    let mut wide = [0u64; 8];
+    for i in 0..4 {
+        let mut carry = 0u128;
+        for j in 0..4 {
+            let v = u128::from(k[i]) * u128::from(a[j]) + u128::from(wide[i + j]) + carry;
+            wide[i + j] = v as u64;
+            carry = v >> 64;
+        }
+        wide[i + 4] = carry as u64;
+    }
+    let mut carry = 0u128;
+    for (i, w) in wide.iter_mut().enumerate() {
+        let v = u128::from(*w) + u128::from(r.get(i).copied().unwrap_or(0)) + carry;
+        *w = v as u64;
+        carry = v >> 64;
+    }
+    let bytes: Vec<u8> = wide.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut out = [0u8; 64];
+    out[..32].copy_from_slice(&point);
+    out[32..].copy_from_slice(&mod_l(&bytes));
     out
 }
 
@@ -169,10 +250,7 @@ pub fn verify(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     h.update(msg);
     let k = mod_l(&h.finish());
     let d2 = d().add(d());
-    // The base point has y = 4/5 and an even x.
-    let mut base = [0x66u8; 32];
-    base[0] = 0x58;
-    let Some(base) = decode(&base) else { return false };
+    let base = base();
     (a.x, a.t) = (ZERO.sub(a.x), ZERO.sub(a.t));
     let got = add(&times(&s, &base, d2), &times(&k, &a, d2), d2);
     encode(&got)[..] == *r
