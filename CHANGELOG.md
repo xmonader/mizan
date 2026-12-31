@@ -29,9 +29,6 @@ the README.
 - In a native program a call that blocks its thread (a file on a slow disk, a FIFO, a full standard
   output, a name lookup, `Process.run`) stops only its own task; before, timers and other tasks could
   wait for it. The same for a foreign function marked `@blocking`, and for `sleep` in an actor handler.
-- `pkg/brotli`: Brotli decompression with a limit, and compression. `pkg/web`: `compress` sends Brotli to
-  clients that take it, else gzip; it replaces `gzip`.
-- `mizan build` leaves no temporary files behind when it is interrupted.
 - `pkg/proto`: Protocol Buffers: the wire format, a parser of `.proto` files, a generator of Mizan
   records and codecs, the JSON mapping and the well-known types.
 - `pkg/fuzzy`: `fuzzy_search` is about twenty times as fast on large lists, with the same results.
