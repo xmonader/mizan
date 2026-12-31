@@ -5,6 +5,12 @@ the README.
 
 ## Unreleased
 
+- FFI: `out` parameters are returned as results, `CBytes`/`CText` with `n: CInt = len(data)`,
+  `Option[CStr]`, `Ptr.copy_bytes` and `copy_cstr`, `CFloat`, `CUInt`, `CChar`, up to twelve integer
+  arguments, constants checked against a C header, and a library without a development link is
+  linked by its versioned file. One C symbol declared with two signatures is an error (M0129).
+  `mizan audit` lists the C parameters and the constants ([docs/ffi.md](docs/ffi.md), with a tutorial).
+- `pkg/sqlite`: SQLite through the system's library, with the interfaces of `pkg/sql`.
 - Messages name what to write for the syntax and names of other languages (`&&`, `x => ...`, `c ? a : b`,
   `P { x: 1 }`, `int`, `println`, `.length()`, `null`, ...), and say when a name is a reserved word.
 - `fn(inout n) => n += 1`: the body of a function value may be one assignment or `assert`, like an arm.
