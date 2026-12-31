@@ -101,6 +101,12 @@ fn check_file(path: &Path) -> Result<(), String> {
         if code != 1 || got != errors {
             return Err(format!("expected errors {errors:?}, got {got:?} (exit {code})\n{so}{se}"));
         }
+        if !stderr.is_empty() {
+            let (_, _, text) = mizan(&["check", file], dir);
+            if let Some(w) = stderr.iter().find(|w| !text.contains(w.as_str())) {
+                return Err(format!("the errors do not contain {w:?}\n{text}"));
+            }
+        }
         return Ok(());
     }
     let mut cmd: Vec<&str> = vec![if test_mode { "test" } else { "run" }, file];
