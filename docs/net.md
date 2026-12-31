@@ -466,6 +466,58 @@ The same settings and limits apply to both kinds of handler.
   Routes are tried in order. No match is 404; a path that matches for other methods is 405 with
   `Allow`; `HEAD` falls back to the `GET` route.
 
+### Server-sent events
+
+`text/event-stream` as the [HTML standard](https://html.spec.whatwg.org/multipage/server-sent-events.html)
+defines it.
+
+**Writing**, in a streaming handler:
+
+```mizan fragment
+let after = exchange.last_event_id()          // what a reconnecting client has seen
+if exchange.start_events().is_err() { return }
+let _ = exchange.send_events(events)          // a Receiver[SseEvent], with heartbeats
+```
+
+- `SseEvent { data, event: Option[String], id: Option[String], retry: Option[Duration] }`.
+  `send_event` writes one, `send_comment` a comment, `send_events(source, heartbeat:)` everything
+  from a channel until it closes, then ends the response.
+- **No injection.** Every line of `data` (ended by CRLF, CR or LF) gets its own `data:` field. A
+  line break in `event` or `id`, or a NUL in `id`, is `Err(HttpBadRequest)` and nothing is sent.
+- A client that went away is noticed when a write fails: within about two heartbeats.
+  `send_events` then returns `Err`.
+- A stream holds its connection's place (`max_connections`), and a stopping server cancels it
+  after the limit of `with_stop`.
+
+**Reading** with reconnection:
+
+```mizan
+import std.http.{HttpClient, HttpCall, HttpError}
+import std.net.{Net}
+import std.time.{Clock}
+
+fn follow(net: Net, clock: Clock, out: Out) -> Result[Unit, HttpError] {
+  var source = HttpClient.new().event_source(net, call: HttpCall.get("http://127.0.0.1:8080/events"), clock: clock)
+  while true {
+    match source.next()? {
+      Some(event) => out.print_line("${event.name()} ${event.data}")
+      None => break
+    }
+  }
+  Ok(())
+}
+```
+
+- When the connection ends or breaks, `next` waits (3 s, or what the server said with `retry:`;
+  longer after failed attempts) and reconnects with `Last-Event-ID`.
+- `Ok(None)` after a 204, the standard's way to say "stop", or after `close`. An answer that is not
+  200 `text/event-stream` is an `Err` and is not retried. It gives up after 10 failed attempts in a
+  row (`with_max_failures`).
+- A connection silent for the client's `timeout` (30 s) is taken for broken, so heartbeats must
+  come more often.
+- An event or a line over 1 MiB (`with_max_event`) is `Err(HttpTooLarge)`.
+- `SseParser` reads a stream from any source: `push(bytes)` gives the events completed so far.
+
 ### Strict parsing
 
 Both sides refuse whatever two parsers could read differently, and the server closes the

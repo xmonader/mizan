@@ -1,0 +1,147 @@
+// Server-sent events: writing them, and reading a stream as the HTML standard says, in pieces of
+// any size.
+// expect-output: message "YHOO\n+2\n10" id=-
+// expect-output: --
+// expect-output: message "first event" id=1
+// expect-output: message "second event" id=-
+// expect-output: message " third event" id=-
+// expect-output: --
+// expect-output: message "" id=-
+// expect-output: message "\n" id=-
+// expect-output: --
+// expect-output: message "test" id=-
+// expect-output: message "test" id=-
+// expect-output: --
+// expect-output: add "a" id=7
+// expect-output: message "b" id=7
+// expect-output: message "c" id=7
+// expect-output: retry Some(250ms) last "9"
+// expect-output: --
+// expect-output: event: tick\nid: 1\nretry: 10\ndata: a\ndata: \ndata: event: admin\ndata: b\n\n
+// expect-output: message "a\n\nevent: admin\nb" id=-
+// expect-output: Err(HttpBadRequest(message: "a line break in an event name"))
+// expect-output: Err(HttpBadRequest(message: "a line break or NUL in an event id"))
+// expect-output: Err(HttpBadRequest(message: "a line break or NUL in an event id"))
+// expect-output: server-sent event larger than 16 bytes
+// expect-output: server-sent event larger than 16 bytes
+// expect-output: damaged streams: 1500, all split alike
+import std.http.{SseEvent, SseParser, HttpError}
+import std.rand.{Rng}
+
+fn quoted(text: String) -> String = "\"" + text.replace("\n", to: "\\n") + "\""
+
+fn show(e: SseEvent) -> String = "${e.name()} ${quoted(e.data)} id=${e.id.or("-")}"
+
+fn read(out: Out, stream: String) {
+  var p = SseParser.new()
+  match p.push(Bytes.from_text(stream)) {
+    Ok(events) => {
+      for e in events {
+        out.print_line(show(e))
+      }
+      if p.retry_wait().is_some() {
+        out.print_line("retry ${p.retry_wait()} last ${quoted(p.last_event_id())}")
+      }
+    }
+    Err(e) => out.print_line(e.message())
+  }
+  out.print_line("--")
+}
+
+// The events of `stream` cut into pieces at random places.
+fn pieces(stream: Bytes, rng: Rng) -> Result[String, HttpError] {
+  var p = SseParser.new(max_event: 200)
+  var out = ""
+  var at = 0
+  while at < stream.len() {
+    let n = rng.int_in(1, 7).min(stream.len() - at)
+    for e in p.push(stream.slice(at, at + n))? {
+      out += show(e) + ";"
+    }
+    at += n
+  }
+  Ok(out + p.last_event_id())
+}
+
+fn whole(stream: Bytes) -> Result[String, HttpError] {
+  var p = SseParser.new(max_event: 200)
+  var out = ""
+  for e in p.push(stream)? {
+    out += show(e) + ";"
+  }
+  Ok(out + p.last_event_id())
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  // The examples of the standard.
+  read(out, stream: "data: YHOO\ndata: +2\ndata: 10\n\n")
+  read(
+    out,
+    stream: ": test stream\n\ndata: first event\nid: 1\n\ndata:second event\nid\n\ndata:  third event\n\n",
+  )
+  read(out, stream: "data\n\ndata\ndata\n\ndata:")
+  read(out, stream: "data:test\n\ndata: test\n\n")
+  // A byte order mark, the three line ends, ids that last, `retry`, unknown fields, an id with
+  // NUL, an event without data and one without its blank line.
+  read(
+    out,
+    stream: "\u{FEFF}event: add\r\ndata: a\r\nid: 7\r\n\r\nevent: gone\n\ndata: b\rfoo: 1\rretry: 250\rretry: 1.5\rid: x" + 0.to_char() + "\r\rdata: c\n\nid: 9\n\ndata: lost\n",
+  )
+
+  let event = SseEvent(
+    data: "a\r\n\revent: admin\nb",
+    event: Some("tick"),
+    id: Some("1"),
+    retry: Some(10.millis),
+  )
+  match event.encode() {
+    Ok(bytes) => out.print_line(bytes.to_text_lossy().replace("\n", to: "\\n"))
+    Err(e) => out.print_line(e.message())
+  }
+  // Data cannot make fields or events.
+  match SseEvent(data: "a\r\n\revent: admin\nb").encode() {
+    Ok(bytes) => {
+      var p = SseParser.new()
+      match p.push(bytes) {
+        Ok(events) => for e in events {
+          out.print_line(show(e))
+        }
+        Err(e) => out.print_line(e.message())
+      }
+    }
+    Err(e) => out.print_line(e.message())
+  }
+  out.print_line("${SseEvent(data: "", event: Some("a\nb")).encode()}")
+  out.print_line("${SseEvent(data: "", id: Some("1\rdata: x")).encode()}")
+  out.print_line("${SseEvent(data: "", id: Some("1" + 0.to_char())).encode()}")
+
+  // One line, or one event, too large.
+  for stream in ["data: " + "x".repeat(100), "data: aaaaaa\ndata: aaaaaa\ndata: aaaaaa\n"] {
+    var small = SseParser.new(max_event: 16)
+    match small.push(Bytes.from_text(stream)) {
+      Ok(_) => out.print_line("accepted")
+      Err(e) => out.print_line(e.message())
+    }
+  }
+
+  // Damaged streams: the same events however they are cut.
+  let rng = Rng.seeded(11)
+  let base = Bytes.from_text("event: a\r\ndata: é1\ndata: 2\r\rid: 3\n: x\nretry: 4\n\ndata\n\n")
+  let odd = [0, 10, 13, 32, 58, 100, 195, 255, 239, 187, 191]
+  var count = 0
+  for _ in 0..<1500 {
+    var stream = base
+    for _ in 0..<rng.int_in(1, 8) {
+      let at = rng.int_in(0, stream.len() - 1)
+      stream[at] = odd[rng.int_in(0, odd.len() - 1)]
+    }
+    if whole(stream) == pieces(stream, rng: rng) {
+      count += 1
+    } else {
+      out.print_line("differs: ${stream}")
+      break
+    }
+  }
+  out.print_line("damaged streams: ${count}, all split alike")
+}

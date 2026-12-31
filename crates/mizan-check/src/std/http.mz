@@ -1202,6 +1202,59 @@ impl HttpExchange {
     let r = self.reader.conn.write(Bytes.from_text("0\r\n\r\n"))
     self.sent(r)
   }
+
+  // Begin a `text/event-stream` response (server-sent events): `headers` with the content type,
+  // `cache-control: no-cache` and what keeps a proxy from holding events back. The connection ends
+  // with the response.
+  fn start_events(inout self, headers: HttpHeaders = HttpHeaders.empty()) -> Result[Unit, HttpError] {
+    let all = headers.with_field("content-type", value: "text/event-stream").with_field(
+      "cache-control",
+      value: "no-cache",
+    ).with_field(
+      "x-accel-buffering",
+      value: "no",
+    )
+    self.last = true
+    self.start(200, headers: all)
+  }
+
+  // Send one event on a stream begun with `start_events`. An `Err` means that the client is gone,
+  // or that the event's name or id holds a line break.
+  fn send_event(inout self, event: SseEvent) -> Result[Unit, HttpError] {
+    let data = event.encode()?
+    self.write(data)
+  }
+
+  // Send a comment, which clients ignore: a heartbeat that keeps the connection open and finds
+  // out whether it still is.
+  fn send_comment(inout self, text: String) -> Result[Unit, HttpError] {
+    var out = ""
+    for line in sse_lines(text) {
+      out += ": " + line + "\n"
+    }
+    self.write(Bytes.from_text(out + "\n"))
+  }
+
+  // Send what arrives on `events` until its senders are gone, with a comment whenever nothing
+  // came for `heartbeat`; then end the response. Call `start_events` first. A client that went
+  // away is noticed by a write, so within about two heartbeats, and gives `Err`.
+  //
+  // Who sends on the channel should use `try_send`: after the client left, nobody receives, and a
+  // `send` on the full channel would wait for ever. A HEAD request ends at once.
+  fn send_events(inout self, events: Receiver[SseEvent], heartbeat: Duration = 15.seconds) -> Result[Unit, HttpError] {
+    var more = self.request.method != "HEAD"
+    while more {
+      select {
+        event from events => self.send_event(event)?
+        closed => { more = false }
+        after heartbeat => self.send_comment("")?
+      }
+    }
+    self.finish()
+  }
+
+  // The id of the last event a reconnecting client received (`Last-Event-ID`), to go on from.
+  fn last_event_id(self) -> Option[String] = self.request.header("last-event-id")
 }
 
 // The connection of an upgraded exchange (`HttpExchange.upgrade`): plain TCP or TLS. Timeouts
@@ -2090,6 +2143,24 @@ impl HttpClient {
     ht_open(self, net: net, call: call, decompress: false, jar: inout no_jar)
   }
 
+  // A source of the server-sent events that `call` asks for. Nothing is sent until `next`.
+  // `clock` times the pauses before reconnecting.
+  fn event_source(self, net: Net, call: HttpCall, clock: Clock) -> HttpEventSource = HttpEventSource(
+    client: self,
+    net: net,
+    call: call,
+    clock: clock,
+    wait: 3.seconds,
+    max_failures: Some(10),
+    failures: 0,
+    opened: false,
+    closed: false,
+    stream: None,
+    parser: SseParser.new(),
+    ready: [],
+    at: 0,
+  )
+
   // Send the head of `call` (its `body` stays unused) for a body written piece by piece. With
   // `length` the request has that `content-length`, which the pieces must add up to; else the
   // body is chunked, which some servers do not take.
@@ -2483,6 +2554,367 @@ fn ht_target(call: HttpCall) -> Result[HtUrl, HttpError] {
     pairs.push(Percent.encode(p.0) + "=" + Percent.encode(p.1))
   }
   Ok(u with { query: "?" + pairs.join("&") })
+}
+
+// ---- server-sent events (WHATWG HTML, "Server-sent events") ----
+
+// One event of a `text/event-stream`. In a received one, `event` is `None` for a plain message
+// and `id` is the last id the stream has given; `retry` asks a client to wait that long before it
+// reconnects, and is for sending only.
+pub record SseEvent {
+  data: String
+  event: Option[String] = None
+  id: Option[String] = None
+  retry: Option[Duration] = None
+}
+
+// The lines of `text`, ended by CRLF, CR or LF.
+fn sse_lines(text: String) -> List[String] = text.replace("\r\n", to: "\n").replace("\r", to: "\n").split(
+  "\n",
+)
+
+fn sse_one_line(text: String) -> Bool = not text.contains("\n") and not text.contains("\r")
+
+impl SseEvent {
+  // The event's type: `message` unless it has another.
+  fn name(self) -> String = self.event.or("message")
+
+  // The event as it goes on the wire. Each line of the data gets its own `data:` field, so data
+  // cannot add fields or events; a line break in the name or the id, or a NUL in the id, is
+  // `Err(HttpBadRequest)`.
+  fn encode(self) -> Result[Bytes, HttpError] {
+    var out = ""
+    match self.event {
+      Some(name) => {
+        if not sse_one_line(name) {
+          return Err(HttpBadRequest(message: "a line break in an event name"))
+        }
+        out += "event: " + name + "\n"
+      }
+      None => ()
+    }
+    match self.id {
+      Some(id) => {
+        if not sse_one_line(id) or id.contains(0.to_char()) {
+          return Err(HttpBadRequest(message: "a line break or NUL in an event id"))
+        }
+        out += "id: " + id + "\n"
+      }
+      None => ()
+    }
+    match self.retry {
+      Some(wait) => { out += "retry: ${wait.to_millis().max(0)}\n" }
+      None => ()
+    }
+    for line in sse_lines(self.data) {
+      out += "data: " + line + "\n"
+    }
+    Ok(Bytes.from_text(out + "\n"))
+  }
+}
+
+// Reads a `text/event-stream` piece by piece, as the HTML standard says.
+pub record SseParser {
+  max_event: Int
+  // The line not yet ended.
+  line: Bytes
+  // The fields of the event not yet ended, and the bytes they took.
+  data: String
+  event: String
+  id: String
+  size: Int
+  // The id as of the last complete event.
+  last_id: String
+  retry: Option[Duration]
+  // A CR ended the last line, so an LF next belongs to it.
+  after_cr: Bool
+  first_line: Bool
+}
+
+impl SseParser {
+  // A parser that refuses an event, or a line, of more than `max_event` bytes.
+  fn new(max_event: Int = 1048576) -> SseParser = SseParser(
+    max_event: max_event,
+    line: Bytes.empty(),
+    data: "",
+    event: "",
+    id: "",
+    size: 0,
+    last_id: "",
+    retry: None,
+    after_cr: false,
+    first_line: true,
+  )
+
+  // The id to send as `Last-Event-ID` when reconnecting; `""` when there is none.
+  fn last_event_id(self) -> String = self.last_id
+
+  // How long the stream has asked a client to wait before it reconnects.
+  fn retry_wait(self) -> Option[Duration] = self.retry
+
+  // The events that `bytes`, the next piece of the stream, completes. What is left unfinished at
+  // the end of the stream is discarded.
+  fn push(inout self, bytes: Bytes) -> Result[List[SseEvent], HttpError] {
+    var events: List[SseEvent] = []
+    var start = 0
+    for i in 0..<bytes.len() {
+      let b = bytes[i]
+      if b == 10 and self.after_cr and i == start {
+        self.after_cr = false
+        start = i + 1
+        continue
+      }
+      self.after_cr = false
+      if b != 10 and b != 13 { continue }
+      self.keep(bytes.slice(start, i))?
+      start = i + 1
+      self.after_cr = b == 13
+      match self.end_line()? {
+        Some(e) => events.push(e)
+        None => ()
+      }
+    }
+    self.keep(bytes.slice(start, bytes.len()))?
+    Ok(events)
+  }
+
+  // Internal: a step of reading.
+  fn keep(inout self, part: Bytes) -> Result[Unit, HttpError] {
+    self.line.append(part)
+    if self.line.len() + self.size > self.max_event {
+      return Err(HttpTooLarge(what: "server-sent event", limit: self.max_event))
+    }
+    Ok(())
+  }
+
+  // Internal: a step of reading.
+  fn end_line(inout self) -> Result[Option[SseEvent], HttpError] {
+    var line = self.line
+    self.line = Bytes.empty()
+    if self.first_line {
+      self.first_line = false
+      // A byte order mark.
+      if line.len() >= 3 and line[0] == 239 and line[1] == 187 and line[2] == 191 {
+        line = line.skip(3)
+      }
+    }
+    if line.is_empty() {
+      self.last_id = self.id
+      var out: Option[SseEvent] = None
+      if not self.data.is_empty() {
+        out = Some(
+          SseEvent(
+            data: self.data.slice(0, self.data.len() - 1),
+            event: if self.event.is_empty() { None } else { Some(self.event) },
+            id: if self.last_id.is_empty() { None } else { Some(self.last_id) },
+          ),
+        )
+      }
+      self.data = ""
+      self.event = ""
+      self.size = 0
+      return Ok(out)
+    }
+    let colon = match line.index_of(Bytes.from_text(":")) {
+      Some(i) => i
+      None => line.len()
+    }
+    // A comment.
+    if colon == 0 { return Ok(None) }
+    let field = line.take(colon).to_text_lossy()
+    var value = line.skip(colon + 1)
+    if value.len() > 0 and value[0] == 32 { value = value.skip(1) }
+    let text = value.to_text_lossy()
+    match field {
+      "data" => {
+        self.data += text
+        self.data += "\n"
+        self.size += value.len() + 1
+      }
+      "event" => { self.event = text }
+      "id" => if not text.contains(0.to_char()) { self.id = text }
+      "retry" => {
+        let digits = not text.is_empty() and text.len() <= 9 and text.codes().all(
+          fn(c) => c >= 48 and c <= 57,
+        )
+        if digits {
+          match Int.parse(text) {
+            Ok(ms) => { self.retry = Some(ms.millis) }
+            Err(_) => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Ok(None)
+  }
+}
+
+// A client of an event stream that reconnects by itself: `HttpClient.event_source`.
+pub record HttpEventSource {
+  client: HttpClient
+  net: Net
+  call: HttpCall
+  clock: Clock
+  wait: Duration
+  // Attempts in a row that may fail; `None`: no limit.
+  max_failures: Option[Int]
+  failures: Int
+  opened: Bool
+  closed: Bool
+  stream: Option[HttpDownload]
+  parser: SseParser
+  ready: List[SseEvent]
+  at: Int
+}
+
+impl HttpEventSource {
+  // The source that waits `wait` before it reconnects (3 seconds at first), until the server
+  // says otherwise with `retry:`.
+  fn with_retry(self, wait: Duration) -> HttpEventSource = self with { wait: wait }
+
+  // The source that gives up after `max` failed attempts in a row (10 at first; `None`: never).
+  fn with_max_failures(self, max: Option[Int]) -> HttpEventSource = self with { max_failures: max }
+
+  // The source that refuses events larger than `bytes` (1 MiB at first).
+  fn with_max_event(self, bytes: Int) -> HttpEventSource = self with {
+    parser: self.parser with { max_event: bytes },
+  }
+
+  // The source that asks to go on after the event `id`, as after a restart of the program.
+  fn with_last_event_id(self, id: String) -> HttpEventSource = self with {
+    parser: self.parser with { id: id, last_id: id },
+  }
+
+  // The id of the last event received, to store for a restart; `""` when there is none.
+  fn last_event_id(self) -> String = self.parser.last_id
+
+  // The next event, waiting for it. When the connection ends or fails, it waits and reconnects
+  // with `Last-Event-ID`. `Ok(None)`: the server said to stop (204), or `close` was called.
+  // `Err`: the answer is not an event stream (that is not retried), an event is too large, or
+  // too many attempts in a row failed. A connection silent for the client's `timeout` counts as
+  // broken: a server should send heartbeats more often.
+  fn next(inout self) -> Result[Option[SseEvent], HttpError] {
+    while true {
+      if self.closed { return Ok(None) }
+      if self.at < self.ready.len() {
+        let event = self.ready[self.at]
+        self.at += 1
+        return Ok(Some(event))
+      }
+      match self.stream {
+        Some(d) => {
+          var download = d
+          self.stream = None
+          match download.read() {
+            Ok(Some(piece)) => {
+              self.stream = Some(download)
+              match self.parser.push(piece) {
+                Ok(events) => {
+                  self.ready = events
+                  self.at = 0
+                }
+                Err(e) => {
+                  self.close()
+                  return Err(e)
+                }
+              }
+              match self.parser.retry {
+                Some(wait) => { self.wait = wait }
+                None => ()
+              }
+            }
+            // The end, or a broken connection: what was unfinished is dropped.
+            _ => {
+              download.reader.conn.close()
+              self.parser = SseParser.new(self.parser.max_event) with {
+                id: self.parser.last_id,
+                last_id: self.parser.last_id,
+              }
+            }
+          }
+        }
+        None => self.connect()?
+      }
+    }
+    Ok(None)
+  }
+
+  // Internal: a step of `next`.
+  fn connect(inout self) -> Result[Unit, HttpError] {
+    if self.opened or self.failures > 0 {
+      var wait = self.wait.to_millis()
+      // Longer after each failure, up to a minute or to the wait asked for.
+      let most = wait.max(60000)
+      for _ in 1..<self.failures.min(20) {
+        wait = (wait * 2).min(most)
+      }
+      self.clock.sleep(wait.millis)
+      self.clock.yield_now()
+    }
+    var call = self.call.with_header("accept", value: "text/event-stream").with_header(
+      "cache-control",
+      value: "no-cache",
+    )
+    let id = self.parser.last_id
+    if not id.is_empty() and ht_field_value(id) {
+      call = call.with_header("last-event-id", value: id)
+    }
+    // A stream has no end by design: no bound on the whole of it.
+    let client = self.client with { deadline: 525600.minutes, max_body_bytes: 1000000000000000 }
+    match client.open(self.net, call: call) {
+      Ok(d) => {
+        if d.status == 204 {
+          self.close()
+          return Ok(())
+        }
+        let kind = d.headers.get("content-type").or("").split(";")[0].trim().to_lower()
+        if d.status != 200 or kind != "text/event-stream" {
+          self.close()
+          return Err(
+            HttpBadResponse(
+              message: "not an event stream: status ${d.status}, content type `${kind}`",
+            ),
+          )
+        }
+        self.opened = true
+        self.failures = 0
+        self.stream = Some(d)
+        Ok(())
+      }
+      Err(e) => {
+        self.failures += 1
+        let give_up = match self.max_failures {
+          Some(n) => self.failures >= n
+          None => false
+        }
+        // Only what may pass is retried.
+        let passing = match e {
+          HttpNet(..) => true
+          HttpTls(..) => true
+          HttpBadResponse(..) => true
+          _ => false
+        }
+        if give_up or not passing {
+          self.close()
+          return Err(e)
+        }
+        Ok(())
+      }
+    }
+  }
+
+  // Close the connection. `next` then gives `Ok(None)`.
+  fn close(inout self) {
+    match self.stream {
+      Some(d) => d.reader.conn.close()
+      None => ()
+    }
+    self.stream = None
+    self.closed = true
+    self.ready = []
+    self.at = 0
+  }
 }
 
 // ---- cookies (client side, RFC 6265) ----

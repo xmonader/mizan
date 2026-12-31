@@ -1,0 +1,56 @@
+// Server-sent events: a server that streams a tick five times a second, and a client in the same
+// program that reads three of them. `curl -N` shows the stream too, while it runs.
+module main
+
+import web.app.{App}
+import std.http.{HttpServer, HttpClient, HttpCall, Request, Response, SseEvent}
+import std.time.{Clock}
+
+fn run(sys: System, l: TcpListener) {
+  scope(deadline: 30.seconds) { s =>
+    let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+    let (first_tx, ticks) = channel[SseEvent](capacity: 16)
+    // The producer never waits: with no room, a tick is dropped.
+    let clock = sys.clock
+    let producer = s.spawn(fn() {
+      for i in 1..=10 {
+        let _ = first_tx.try_send(SseEvent(data: "tick ${i}", id: Some("${i}")))
+        clock.sleep(20.millis)
+      }
+    })
+    // One channel, so one reader: a server with many clients gives each its own.
+    let app = App(handler: fn(req) => Response.text(404, body: "see /events")).with_events(
+      "/events",
+      open: fn(req) => ticks,
+    )
+    let server = s.spawn(
+      fn() => HttpServer.new().with_stop(stop_rx, limit: 1.seconds).serve_stream(l, handler: app).is_ok(),
+    )
+    var source = HttpClient.new().event_source(
+      sys.net,
+      call: HttpCall.get("http://127.0.0.1:${l.port()}/events"),
+      clock: sys.clock,
+    )
+    for _ in 0..<3 {
+      match source.next() {
+        Ok(Some(event)) => sys.out.print_line(event.data)
+        Ok(None) => break
+        Err(e) => {
+          sys.out.print_line(e.message())
+          break
+        }
+      }
+    }
+    source.close()
+    stop_tx.send(true)
+    producer.join()
+    let _ = server.join()
+  }
+}
+
+fn main(sys: System) {
+  match sys.net.listen("127.0.0.1:0") {
+    Ok(l) => run(sys, l: l)
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

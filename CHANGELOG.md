@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- Server-sent events: `std.http` writes them (`start_events`, `send_events` with heartbeats) and
+  reads them with reconnection (`HttpClient.event_source`); `pkg/web` has `App.with_events`.
 - `pkg/schedule`: retry policies, five-field cron with time zones and a stated rule for daylight
   saving, and a runner of periodic jobs.
 - `pkg/cache`: a bounded cache with LRU and frequency-based admission, expiry, costs and

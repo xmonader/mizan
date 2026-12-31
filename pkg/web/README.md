@@ -52,6 +52,21 @@ A `Handler` is `fn(Request) -> Response` and a `Middleware` is `fn(Handler) -> H
 stop) apply; see [net.md](../../docs/net.md). `std` has no signal handling, so what sends on the
 stop channel is up to the program.
 
+## Server-sent events
+
+```mizan fragment
+let app = App(handler: routes).with_events("/events", open: fn(req) => hub.subscribe(), layers: [require_login])
+```
+
+`with_events(path, open:, layers:, heartbeat:)` answers `GET path` with a `text/event-stream`: what
+`open(req)` sends on its channel, until the senders are gone or the client leaves, with a comment
+every `heartbeat` (15 s) so that a client that left is noticed. `layers` run first on the request;
+any status but 200 is sent instead of the stream, and headers they add to a 200 go with it. A
+client's `Last-Event-ID` is in `req.header("last-event-id")`. Producers should `try_send`: after a
+client left nobody receives, and `send` on a full channel would wait for ever. Each stream holds one
+of the server's `max_connections`. See [server-sent events](../../docs/net.md#server-sent-events)
+and `examples/ticker`.
+
 ## Middleware (`web.middleware`)
 
 | | |

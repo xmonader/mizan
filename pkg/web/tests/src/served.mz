@@ -4,7 +4,7 @@ module served
 import check.{Checks}
 import web.app.{App, wrap, client_ip}
 import web.static.{StaticFiles}
-import std.http.{HttpServer, HttpError, HttpRouter, Response}
+import std.http.{HttpServer, HttpError, HttpRouter, HttpClient, HttpCall, Request, Response, SseEvent}
 import std.net.{Net, NetError, TcpListener}
 import std.path.{Path}
 
@@ -14,6 +14,48 @@ fn served_files() -> Fs {
   let _ = fs.write_text(Path.from("site/a.txt"), "inside")
   let _ = fs.write_text(Path.from("secret.txt"), "TOPSECRET")
   fs
+}
+
+// Two events, going on from the client's last one.
+fn count_from(req: Request) -> Receiver[SseEvent] {
+  let last = Int.parse(req.header("last-event-id").or("0")).or(0)
+  let (tx, rx) = channel[SseEvent](capacity: 2)
+  for i in last + 1..=last + 2 {
+    tx.send(SseEvent(data: "n\n${i}", id: Some("${i}")))
+  }
+  tx.close()
+  rx
+}
+
+fn need_key(next: fn(Request) -> Response) -> fn(Request) -> Response = fn(req) {
+  if req.header("x-key") != Some("k") { return Response.text(401, body: "who are you?") }
+  next(req).with_header("x-checked", value: "yes")
+}
+
+fn events(inout t: Checks, net: Net, port: Int) {
+  let url = "http://127.0.0.1:${port}/events"
+  match HttpClient.new().send(net, call: HttpCall.get(url)) {
+    Ok(r) => t.eq(r.status, want: 401, what: "events refused by the middleware")
+    Err(e) => t.that(false, what: e.message())
+  }
+  match HttpClient.new().send(
+    net,
+    call: HttpCall.get(url).with_header("x-key", value: "k").with_header(
+      "last-event-id",
+      value: "4",
+    ),
+  ) {
+    Ok(r) => {
+      t.eq(r.header("content-type"), want: Some("text/event-stream"), what: "events type")
+      t.eq(r.header("x-checked"), want: Some("yes"), what: "events keep the middleware's headers")
+      t.eq(
+        r.body_text().or(""),
+        want: "id: 5\ndata: n\ndata: 5\n\nid: 6\ndata: n\ndata: 6\n\n",
+        what: "events",
+      )
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
 }
 
 fn serve(l: TcpListener, stop: Receiver[Bool]) -> Result[Unit, HttpError] {
@@ -28,7 +70,11 @@ fn serve(l: TcpListener, stop: Receiver[Bool]) -> Result[Unit, HttpError] {
     "/len",
     handler: fn(req) => Response.text(200, body: "${req.body.len()}"),
   )
-  let app = App(handler: fn(req) => router.handle(req))
+  let app = App(handler: fn(req) => router.handle(req)).with_events(
+    "/events",
+    open: count_from,
+    layers: [need_key],
+  )
   HttpServer.new().with_max_body(1000).with_body_timeout(500.millis).with_header_timeout(500.millis).with_stop(
     stop,
     limit: 2.seconds,
@@ -143,6 +189,7 @@ pub fn run_served(out: Out, net: Net) -> Unit {
       Ok(_) => ()
       Err(e) => t.that(false, what: e.message())
     }
+    events(inout t, net: net, port: l.port())
     stop_tx.send(true)
     let _ = server.join()
     t

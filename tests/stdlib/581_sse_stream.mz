@@ -1,0 +1,165 @@
+// An event stream from `HttpServer` to `HttpClient.event_source`, over `Net.fake()`: the client
+// reconnects with `Last-Event-ID`, heartbeats are not events, and a client that goes away is
+// noticed by the server.
+// expect-output: 1 tick 1
+// expect-output: 2 tick 2
+// expect-output: 3 tick 3
+// expect-output: 4 tick 4
+// expect-output: resumed after: -, 2
+// expect-output: 5 quiet
+// expect-output: stopped: None
+// expect-output: the server noticed: true
+// expect-output: Err(HttpBadResponse(message: "not an event stream: status 404, content type `text/plain`"))
+// expect-output: then: Ok(None)
+// expect-output: gave up: refused
+import std.http.{SseEvent, HttpServer, HttpClient, HttpCall, HttpStreamHandler, HttpExchange, Response, HttpError}
+import std.net.{Net}
+import std.time.{Clock}
+
+actor Seen {
+  var ids: List[String] = []
+  var served: Int = 0
+
+  // Records the id a request came with and says which request this is.
+  on arrived(id: String) -> Int {
+    ids.push(id)
+    served += 1
+    served
+  }
+  on all() -> List[String] {
+    ids
+  }
+}
+
+record Ticks {
+  seen: Seen
+  gone: Sender[Bool]
+}
+
+impl HttpStreamHandler for Ticks {
+  fn handle(self, inout exchange: HttpExchange) {
+    if exchange.request.path == "/nothing" {
+      let _ = exchange.respond(Response.text(404, body: "no"))
+      return
+    }
+    if exchange.request.path == "/forever" {
+      let (_tx, rx) = channel[SseEvent](capacity: 1)
+      if exchange.start_events().is_err() { return }
+      // Only heartbeats: the client's leaving must end this.
+      if exchange.send_events(rx, heartbeat: 5.millis).is_err() { self.gone.send(true) }
+      return
+    }
+    let last = exchange.last_event_id().or("-")
+    let n = self.seen.ask(arrived(last)).or(9)
+    if n == 4 {
+      let _ = exchange.respond(Response.empty(204))
+      return
+    }
+    if exchange.start_events().is_err() { return }
+    let from = match Int.parse(last) {
+      Ok(k) => k
+      Err(_) => 0
+    }
+    let (tx, rx) = channel[SseEvent](capacity: 4)
+    if n < 3 {
+      for i in from + 1..=from + 2 {
+        tx.send(SseEvent(data: "tick ${i}", id: Some("${i}")))
+      }
+    } else {
+      tx.send(SseEvent(data: "quiet"))
+    }
+    tx.close()
+    let _ = exchange.send_events(rx)
+  }
+}
+
+fn text(r: Result[Option[SseEvent], HttpError]) -> String = match r {
+  Ok(Some(e)) => "${e.id.or("-")} ${e.data}"
+  Ok(None) => "None"
+  Err(e) => e.message()
+}
+
+fn run(sys: System) -> Result[Unit, HttpError] {
+  let net = Net.fake()
+  let listener = match net.listen("127.0.0.1:80") {
+    Ok(l) => l
+    Err(e) => return Err(HttpNet(error: e))
+  }
+  let out = sys.out
+  let clock = Clock.fake(0)
+  scope(deadline: 20.seconds) { s =>
+    let seen = s.start(Seen())
+    let (gone_tx, gone_rx) = channel[Bool](capacity: 1)
+    let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+    let server = HttpServer.new().with_stop(stop_rx, limit: 2.seconds)
+    let serving = s.spawn(
+      fn() => server.serve_stream(listener, handler: Ticks(seen: seen, gone: gone_tx)).is_ok(),
+    )
+
+    var source = HttpClient.new().event_source(
+      net,
+      call: HttpCall.get("http://127.0.0.1/ticks"),
+      clock: clock,
+    ).with_retry(
+      1.seconds,
+    )
+    for _ in 0..<4 {
+      out.print_line(text(source.next()))
+    }
+    let first = seen.ask(all()).or([])
+    out.print_line("resumed after: ${first.join(", ")}")
+    // The third connection has no id of its own: the last one holds.
+    match source.next() {
+      Ok(Some(e)) => out.print_line(
+        "${e.id.map(fn(i) => "${Int.parse(i).or(0) + 1}").or("-")} ${e.data}",
+      )
+      _ => out.print_line("?")
+    }
+    out.print_line("stopped: ${text(source.next())}")
+
+    match HttpClient.new().open(net, call: HttpCall.get("http://127.0.0.1/forever")) {
+      Ok(d) => {
+        var download = d
+        let _heartbeat = download.read()
+      }
+      Err(e) => out.print_line(e.message())
+    }
+    // The connection of `download` is closed here.
+    var noticed = false
+    select {
+      _ from gone_rx => { noticed = true }
+      after 5.seconds => ()
+    }
+    out.print_line("the server noticed: ${noticed}")
+
+    var wrong = HttpClient.new().event_source(
+      net,
+      call: HttpCall.get("http://127.0.0.1/nothing"),
+      clock: clock,
+    )
+    out.print_line("${wrong.next()}")
+    out.print_line("then: ${wrong.next()}")
+
+    var nobody = HttpClient.new().event_source(
+      net,
+      call: HttpCall.get("http://127.0.0.1:81/x"),
+      clock: clock,
+    ).with_max_failures(
+      Some(3),
+    )
+    match nobody.next() {
+      Err(HttpNet(error: _)) => out.print_line("gave up: refused")
+      other => out.print_line("${other}")
+    }
+    stop_tx.send(true)
+    let _ = serving.join()
+  }
+  Ok(())
+}
+
+fn main(sys: System) {
+  match run(sys) {
+    Ok(_) => ()
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

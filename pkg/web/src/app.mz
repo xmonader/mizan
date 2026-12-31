@@ -1,7 +1,7 @@
 // web.app: handlers, middleware and the adapter that serves them.
 module app
 
-import std.http.{Request, Response, HttpStreamHandler, HttpExchange}
+import std.http.{Request, Response, HttpStreamHandler, HttpExchange, SseEvent}
 
 pub type Handler = fn(Request) -> Response
 
@@ -17,9 +17,57 @@ pub fn wrap(handler: Handler, layers: List[Middleware]) -> Handler {
   out
 }
 
-// What `HttpServer.serve_stream` takes: like `serve`, and `client_ip` works.
+// A path that answers with server-sent events.
+pub record EventRoute {
+  path: String
+  // The middleware around an empty 200 answer: any other status is sent instead of the events.
+  guard: Handler
+  // Called once for each client; what arrives on the channel is sent to it.
+  open: fn(Request) -> Receiver[SseEvent]
+  heartbeat: Duration
+}
+
+// What `HttpServer.serve_stream` takes: like `serve`, and `client_ip` and `with_events` work.
 pub record App {
   pub handler: Handler
+  pub events: List[EventRoute] = []
+}
+
+impl App {
+  // The same app, whose `GET path` streams what `open` gives for the request, until its senders
+  // are gone or the client leaves. `layers` are asked first, with the request: a login check
+  // answers 401 as anywhere else, and the headers it adds to a 200 are sent with the stream.
+  // Producers should `try_send`: after a client left, nobody receives.
+  pub fn with_events(
+    self,
+    path: String,
+    open: fn(Request) -> Receiver[SseEvent],
+    layers: List[Middleware] = [],
+    heartbeat: Duration = 15.seconds,
+  ) -> App {
+    let route = EventRoute(
+      path: path,
+      guard: wrap(fn(req) => Response.empty(200), layers: layers),
+      open: open,
+      heartbeat: heartbeat,
+    )
+    var events = self.events
+    events.push(route)
+    self with { events: events }
+  }
+}
+
+// The answer of the middleware and, when it allows it, the events.
+fn stream(route: EventRoute, req: Request, inout exchange: HttpExchange) {
+  let guard = route.guard
+  let gate = guard(req)
+  if gate.status != 200 {
+    let _sent = exchange.respond(gate)
+    return
+  }
+  if exchange.start_events(headers: gate.headers.without("content-length")).is_err() { return }
+  let open = route.open
+  let _ended = exchange.send_events(open(req), heartbeat: route.heartbeat)
 }
 
 impl HttpStreamHandler for App {
@@ -30,6 +78,14 @@ impl HttpStreamHandler for App {
         req.body = body
         // `params` never comes from the client, so this cannot be forged.
         req.params["@peer"] = exchange.peer_addr()
+        if req.method == "GET" or req.method == "HEAD" {
+          for route in self.events {
+            if route.path == req.path {
+              stream(route, req: req, exchange: inout exchange)
+              return
+            }
+          }
+        }
         let handler = self.handler
         let _sent = exchange.respond(handler(req))
       }
