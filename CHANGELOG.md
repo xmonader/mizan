@@ -5,6 +5,10 @@ the README.
 
 ## Unreleased
 
+- Native programs on Windows (C backend) have tasks, networking and TLS, files, processes, standard
+  input and the other capabilities of the system; only Unix sockets are refused.
+- **Behaviour change:** on Windows, `Command` and `process.run` refuse batch files (`.bat`, `.cmd`),
+  which only `cmd.exe` runs; `mizan run`'s `process.run` started them before.
 - `pkg/image`: reads PNG, JPEG and GIF, writes PNG and baseline JPEG, resizes, and applies the
   orientation of Exif.
 - `pkg/tui`: full-screen terminal programs, with a screen buffer that writes only differences,
