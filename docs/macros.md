@@ -253,6 +253,8 @@ fn icon() -> Bytes = embed_bytes!("assets/icon.png")
 - The path is a string literal written in the file that uses it; a macro cannot make it.
 - A file has at most 16 MiB. `embed_text!` wants UTF-8 and turns CRLF into LF;
   `embed_bytes!` takes the bytes as they are.
+- The bytes are part of the built program and are not copied when it is evaluated again; a program
+  that changes its value changes a copy of its own.
 - Embedded files are part of the package: they are in its content hash, in `mizan pkg vendor`
   and in the published archive, and `mizan run --watch` sees them change.
 

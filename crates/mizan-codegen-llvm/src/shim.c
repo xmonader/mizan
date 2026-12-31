@@ -21,6 +21,7 @@ MZL void mzl_disown(int64_t k) { mz_disown(k); }
 MZL void mzl_enter(MzFrame *f, const char *name, const char *s) { mz_enter(f, name, s); }
 MZL void mzl_leave(void) { mz_leave(); }
 MZL void mzl_kstr(V *o, const char *s, int64_t n) { *o = mz_str_imm(s, n); }
+MZL void mzl_kbytes(V *o, const char *s, int64_t n) { *o = mz_bytes_imm(s, n); }
 MZL void *mzl_sb_new(void) { MzSB *b = mz_alloc(sizeof *b); sb_init(b); return b; }
 MZL void mzl_sb_put(void *b, const char *s, int64_t n) { sb_put((MzSB *)b, s, (size_t)n); }
 MZL void mzl_sb_show(void *b, V *v) { sb_show((MzSB *)b, *v, 1); }

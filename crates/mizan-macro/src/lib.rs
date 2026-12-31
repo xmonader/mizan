@@ -1011,16 +1011,9 @@ impl<'a> Ex<'a> {
         if text {
             return literal;
         }
+        // Either way the backends make the bytes once, from the literal.
         let bytes = self.node(ExprKind::Ident("Bytes".into()), span);
-        if utf8 {
-            return self.method(bytes, "from_text", vec![literal], span);
-        }
-        // Bytes.from_list(literal.codes()).or(Bytes.empty())
-        let codes = self.method(literal, "codes", vec![], span);
-        let made = self.method(bytes, "from_list", vec![codes], span);
-        let bytes = self.node(ExprKind::Ident("Bytes".into()), span);
-        let empty = self.method(bytes, "empty", vec![], span);
-        self.method(made, "or", vec![empty], span)
+        self.method(bytes, if utf8 { "from_text" } else { "from_latin1" }, vec![literal], span)
     }
 
     fn node(&mut self, kind: ExprKind, span: Span) -> Expr {

@@ -719,6 +719,28 @@ static V mz_s_bytes_from_text(V a0, V a1, const char *site) {
     (void)a1; (void)site;
     return mz_bytes_from(STR(a0)->s, STR(a0)->len);
 }
+static V mz_s_bytes_from_latin1(V a0, V a1, const char *site) {
+    (void)a1;
+    const unsigned char *s = (const unsigned char *)STR(a0)->s;
+    int64_t n = STR(a0)->len, m = 0;
+    MzBytes *o = mz_bytes_new(n, n);
+    for (int64_t i = 0; i < n; i++) {
+        if (s[i] < 0x80) o->p[m++] = s[i];
+        else if (s[i] <= 0xc3) { o->p[m++] = (unsigned char)((s[i] & 3) << 6 | (s[i + 1] & 63)); i++; }
+        else mz_panic(site, "Bytes.from_latin1: a character past U+00FF");
+    }
+    o->len = m;
+    return mz_obj(T_BYTES, o);
+}
+/* The bytes of a literal: they stay where the program has them, are never freed, and are copied
+ * by whoever changes them. */
+static V mz_bytes_imm(const char *p, int64_t n) {
+    MzBytes *o = mz_bytes_new(0, 0);
+    o->h.rc = -1;
+    o->len = o->cap = n;
+    o->p = (unsigned char *)p;
+    return mz_obj(T_BYTES, o);
+}
 static V mz_s_bytes_from_list(V a0, V a1, const char *site) {
     (void)a1; (void)site;
     int64_t n = VEC(a0)->len;

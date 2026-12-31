@@ -217,6 +217,8 @@ pub struct Interp<'a> {
     select_turn: HashMap<NodeId, usize>,
     /// Fake and seeded capabilities, shared by the tasks of the program (one runs at a time).
     std: Rc<RefCell<stdlib::StdState>>,
+    /// The bytes of each literal that was asked for, by where the literal is in the code.
+    literals: std::collections::HashMap<usize, Rc<Vec<u8>>>,
     /// The call stack with its times, for `mizan profile`.
     lane: Option<Box<Lane>>,
     /// The names of methods' types and modules, by declaration, for the profile.
@@ -542,6 +544,7 @@ impl<'a> Interp<'a> {
             me: 0,
             select_turn: HashMap::new(),
             std: Default::default(),
+            literals: Default::default(),
             lane: None,
             owners: Default::default(),
         }
@@ -1580,6 +1583,7 @@ impl<'a> Interp<'a> {
             }
             Op::CallDyn(c) => self.call_dyn(c, span),
             Op::CallValue(c) => self.call_function(&c.0, &c.1, span),
+            Op::Bytes(b) => Ok(Value::Bytes(self.literals.entry(b.as_ptr() as usize).or_insert_with(|| Rc::new(b.to_vec())).clone())),
             Op::StaticBuiltin(x) => {
                 let vals = self.values(&x.1)?;
                 self.std_static(x.0, vals, span)
@@ -2825,6 +2829,7 @@ impl<'a> Interp<'a> {
             orphans: self.orphans.clone(),
             me: id,
             std: self.std.clone(),
+            literals: Default::default(),
             io_until: self.io_until,
             lane: self.lane.as_ref().map(|l| Box::new(l.fork())),
             owners: self.owners.clone(),

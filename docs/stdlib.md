@@ -169,6 +169,7 @@ code that the wasm target builds from.
 | `Bytes.empty()`, `Bytes.zeros(n)` | no bytes, `n` zero bytes; `zeros` panics when `n` is negative or cannot be allocated |
 | `Bytes.from_list(xs) -> Result[Bytes, String]` | from a `List[Int]`; `Err` names the first value outside `0..=255` and its index |
 | `Bytes.from_text(s)` | the UTF-8 bytes of a `String` |
+| `Bytes.from_latin1(s)` | a byte for each character, its number; panics past U+00FF |
 | `len()`, `is_empty()` | size |
 | `b[i] -> Int`, `get(i) -> Option[Int]` | one byte; `b[i]` panics when `i` is out of range |
 | `slice(lo, hi)` | a copy of bytes `lo..<hi`; panics `slice lo..<hi is out of range for length n` |

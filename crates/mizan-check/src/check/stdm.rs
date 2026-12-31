@@ -437,6 +437,7 @@ impl<'a> Ck<'a> {
             ("Bytes", "empty") => (vec![], Ty::named("Bytes"), "bytes_empty"),
             ("Bytes", "from_list") => (vec![Ty::list(Ty::Int)], Ty::result(Ty::named("Bytes"), Ty::Str), "bytes_from_list"),
             ("Bytes", "from_text") => (vec![Ty::Str], Ty::named("Bytes"), "bytes_from_text"),
+            ("Bytes", "from_latin1") => (vec![Ty::Str], Ty::named("Bytes"), "bytes_from_latin1"),
             ("Bytes", "zeros") => (vec![Ty::Int], Ty::named("Bytes"), "bytes_zeros"),
             ("Set", "empty") => {
                 let u = self.fresh();

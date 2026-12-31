@@ -212,6 +212,8 @@ pub enum Op<'a> {
     BuiltinMut(Box<BuiltinMut<'a>>),
     /// A static function of a built-in type, by name.
     StaticBuiltin(Box<(&'a str, Box<[Node<'a>]>)>),
+    /// `Bytes.from_text` or `from_latin1` of a literal: made once and shared.
+    Bytes(Box<[u8]>),
     Static(Box<(StaticFn<'a>, Box<[Node<'a>]>)>),
     Record(Box<Make<'a>>),
     Variant(Box<Make<'a>>),

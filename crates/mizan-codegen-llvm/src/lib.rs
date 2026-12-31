@@ -12,7 +12,7 @@
 //! are rejected with an `M1300`-range diagnostic, never compiled to wrong code.
 use mizan_check::names::plain;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
-use mizan_codegen_c::{conv_code, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
+use mizan_codegen_c::{conv_code, literal_bytes, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
 use std::collections::{BTreeSet, HashMap};
@@ -421,6 +421,7 @@ struct Gen<'a> {
     globals: String,
     kstrs: HashMap<String, usize>,
     kstrs_v: Vec<String>,
+    kbytes: HashMap<Vec<u8>, usize>,
     /// Variants without fields used: `@E{n}` holds the one object of each.
     variant0: BTreeSet<usize>,
     init: String,
@@ -562,6 +563,7 @@ declare void @mzl_disown(i64)
 declare void @mzl_enter(ptr, ptr, ptr)
 declare void @mzl_leave()
 declare void @mzl_kstr(ptr, ptr, i64)
+declare void @mzl_kbytes(ptr, ptr, i64)
 declare ptr @mzl_sb_new()
 declare void @mzl_sb_put(ptr, ptr, i64)
 declare void @mzl_sb_show(ptr, ptr)
@@ -702,6 +704,7 @@ impl<'a> Gen<'a> {
             globals: String::new(),
             kstrs: HashMap::new(),
             kstrs_v: Vec::new(),
+            kbytes: HashMap::new(),
             variant0: BTreeSet::new(),
             init: String::new(),
             bodies: String::new(),
@@ -922,6 +925,28 @@ impl<'a> Gen<'a> {
             }
         };
         Val::P(format!("@K{i}"), K::Bor)
+    }
+
+    /// The bytes of a literal, part of the program and made once, as `kstr` does for text.
+    fn kbytes(&mut self, bytes: Vec<u8>) -> Val {
+        let next = self.kbytes.len();
+        if let Some(i) = self.kbytes.get(&bytes) {
+            return Val::P(format!("@B{i}"), K::Bor);
+        }
+        let data = format!("@b{}", self.next());
+        let mut lit = String::new();
+        for &b in &bytes {
+            if (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\' {
+                lit.push(b as char);
+            } else {
+                let _ = write!(lit, "\\{b:02X}");
+            }
+        }
+        let _ = writeln!(self.globals, "{data} = private unnamed_addr constant [{} x i8] c\"{lit}\\00\"", bytes.len() + 1);
+        let _ = writeln!(self.globals, "@B{next} = internal global %V zeroinitializer");
+        let _ = writeln!(self.init, "  call void @mzl_kbytes(ptr @B{next}, ptr {data}, i64 {})", bytes.len());
+        self.kbytes.insert(bytes, next);
+        Val::P(format!("@B{next}"), K::Bor)
     }
 
     fn unsup(&mut self, code: &'static str, span: Span, what: &str) -> Val {
@@ -4372,6 +4397,9 @@ impl<'a> Gen<'a> {
             Res::StaticBuiltin(m) => {
                 if !STATIC_BUILTINS.contains(&m.as_str()) {
                     return self.unsup("M1304", e.span, &format!("the built-in function `{m}`"));
+                }
+                if let Some(bytes) = literal_bytes(m, args) {
+                    return self.kbytes(bytes);
                 }
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);

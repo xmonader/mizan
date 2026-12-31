@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `Bytes.from_latin1`. The bytes of a literal (`from_text`, `from_latin1`, `embed_bytes!`) are static
+  data, made once and shared.
 - `pkg/jsonrpc`: JSON-RPC 2.0 server and client with batches, limits, two framings and HTTP.
 - `pkg/mcp`: Model Context Protocol 2026-07-28 server and client, also speaking 2025-11-25, over standard input and streamable HTTP.
 - Server-sent events: `std.http` writes them (`start_events`, `send_events` with heartbeats) and

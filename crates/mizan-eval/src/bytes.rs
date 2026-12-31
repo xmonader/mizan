@@ -81,6 +81,10 @@ impl<'a> Interp<'a> {
         Ok(match m {
             "bytes_empty" => mk(Vec::new()),
             "bytes_from_text" => mk(str_of(a0).as_bytes().to_vec()),
+            "bytes_from_latin1" => match latin1(&str_of(a0)) {
+                Ok(b) => mk(b),
+                Err(msg) => return self.panic(span, msg),
+            },
             "bytes_from_list" => {
                 let xs = list_of(a0);
                 let mut b = Vec::with_capacity(xs.len());
@@ -208,4 +212,9 @@ fn append_back(b: &mut Vec<u8>, distance: i64, length: i64) -> Result<(), String
         left -= step;
     }
     Ok(())
+}
+
+/// The bytes numbered as the characters of `text` are (`Bytes.from_latin1`).
+pub(crate) fn latin1(text: &str) -> Result<Vec<u8>, String> {
+    text.chars().map(|c| u8::try_from(c).map_err(|_| "Bytes.from_latin1: a character past U+00FF".to_string())).collect()
 }

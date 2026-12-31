@@ -978,7 +978,10 @@ impl<'p, 'a> Lower<'p, 'a> {
                 let f = self.node(field, e.span);
                 self.call_value(f, args)
             }
-            Some(Res::StaticBuiltin(m)) => Op::StaticBuiltin(Box::new((m, values(self)))),
+            Some(Res::StaticBuiltin(m)) => match literal_bytes(m, args) {
+                Some(bytes) => Op::Bytes(bytes.into()),
+                None => Op::StaticBuiltin(Box::new((m, values(self)))),
+            },
             Some(Res::Builtin(m)) => {
                 let r = self.expr(recv);
                 let pure = self.base_type(recv).map_or(Pure::No, |t| Pure::of(&t, m, self.p.order_keys));
@@ -1143,5 +1146,25 @@ impl<'p, 'a> Lower<'p, 'a> {
         let code = self.expr(body);
         self.names = outer;
         Op::Lambda(Box::new(Lambda { program: Ref::new(self.p), params, captures: captures.into(), moved: moved.into_iter().flatten().collect(), body: code, source: body }))
+    }
+}
+
+/// The bytes that the static built-in `m` makes of a literal, when it can do so without failing.
+fn literal_bytes(m: &str, args: &[Arg]) -> Option<Vec<u8>> {
+    let text = match args {
+        [a] => match &a.value.kind {
+            ExprKind::Str(segs) => match &segs[..] {
+                [] => "",
+                [StrSeg::Lit(l)] => l,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match m {
+        "bytes_from_text" => Some(text.as_bytes().to_vec()),
+        "bytes_from_latin1" => super::bytes::latin1(text).ok(),
+        _ => None,
     }
 }

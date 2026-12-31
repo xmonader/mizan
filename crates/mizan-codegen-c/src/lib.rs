@@ -187,11 +187,31 @@ pub fn wasm_net_builtin(m: &str) -> bool {
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
 pub const STATIC_BUILTINS: &[&str] = &["parse_float", "float_from_bits", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "clock_fake", "rng_seeded", "env_fake", "process_fake", "fs_fake", "signals_fake", "net_fake",
-    "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
+    "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_from_latin1", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
     "list_reverse", "list_append", "map_update", "set_insert", "set_remove",
     "bytes_push", "bytes_append", "bytes_append_slice", "bytes_append_back", "bytes_set_u32_le",
     "crypto_sha1", "crypto_sha256", "crypto_sha512"];
+
+/// The bytes that the static built-in `m` makes of a literal, when it can do so without failing.
+pub fn literal_bytes(m: &str, args: &[Arg]) -> Option<Vec<u8>> {
+    let text = match args {
+        [a] => match &a.value.kind {
+            ExprKind::Str(segs) => match &segs[..] {
+                [] => "",
+                [StrSeg::Lit(l)] => l,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match m {
+        "bytes_from_text" => Some(text.as_bytes().to_vec()),
+        "bytes_from_latin1" => text.chars().map(|c| u8::try_from(c).ok()).collect(),
+        _ => None,
+    }
+}
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
@@ -920,6 +940,8 @@ struct Gen<'a> {
     paths: HashMap<u16, String>,
     kstrs: HashMap<String, usize>,
     kstrs_v: Vec<String>,
+    kbytes: HashMap<Vec<u8>, usize>,
+    kbytes_v: Vec<Vec<u8>>,
     actors: HashMap<&'a str, &'a ActorDecl>,
     actor_ids: HashMap<String, usize>,
     descs: HashMap<String, String>,
@@ -968,8 +990,12 @@ fn ident(s: &str) -> String {
 
 /// A C string literal holding exactly the bytes of `s`.
 fn cstr(s: &str) -> String {
+    cbytes(s.as_bytes())
+}
+
+fn cbytes(bytes: &[u8]) -> String {
     let mut o = String::from("\"");
-    for b in s.bytes() {
+    for &b in bytes {
         match b {
             b'"' => o.push_str("\\\""),
             b'\\' => o.push_str("\\\\"),
@@ -1153,6 +1179,8 @@ impl<'a> Gen<'a> {
             paths: HashMap::new(),
             kstrs: HashMap::new(),
             kstrs_v: Vec::new(),
+            kbytes: HashMap::new(),
+            kbytes_v: Vec::new(),
             actors: HashMap::new(),
             actor_ids: HashMap::new(),
             descs: HashMap::new(),
@@ -1828,6 +1856,9 @@ impl<'a> Gen<'a> {
         for (i, s) in self.kstrs_v.clone().iter().enumerate() {
             let _ = writeln!(self.bodies, "    mz_k[{i}] = mz_str_imm({}, {});", cstr(s), s.len());
         }
+        for (i, b) in self.kbytes_v.iter().enumerate() {
+            let _ = writeln!(self.bodies, "    mz_kb[{i}] = mz_bytes_imm({}, {});", cbytes(b), b.len());
+        }
         let _ = writeln!(self.bodies, "}}\nstatic void mz_program(void) {{\n    mz_init();\n    mz_main_result({});\n}}", self.call_expr(&c, &arg, &site));
     }
 
@@ -1846,6 +1877,7 @@ impl<'a> Gen<'a> {
         o.push_str(&self.descs_c);
         o.push_str(&dtab(&self.singles));
         let _ = writeln!(o, "static V mz_k[{}];", self.kstrs_v.len().max(1));
+        let _ = writeln!(o, "static V mz_kb[{}];", self.kbytes_v.len().max(1));
         o.push_str(&self.globals);
         o.push_str(&self.bodies);
         o
@@ -2116,6 +2148,9 @@ impl<'a> Gen<'a> {
         let _ = write!(self.bodies, "static void mz_init(void) {{\n{}", self.init);
         for (i, s) in self.kstrs_v.clone().iter().enumerate() {
             let _ = writeln!(self.bodies, "    mz_k[{i}] = mz_str_imm({}, {});", cstr(s), s.len());
+        }
+        for (i, b) in self.kbytes_v.iter().enumerate() {
+            let _ = writeln!(self.bodies, "    mz_kb[{i}] = mz_bytes_imm({}, {});", cbytes(b), b.len());
         }
         let _ = writeln!(self.bodies, "}}\nstatic void mz_lib_init(void) {{\n    static int done = 0;\n    if (!done) {{ done = 1; mz_init(); }}\n}}\nstatic void mz_program(void) {{ mz_lib_init(); }}");
         self.bodies.push_str(&wrappers);
@@ -4061,6 +4096,15 @@ impl<'a> Gen<'a> {
             Res::StaticBuiltin(m) => {
                 if !STATIC_BUILTINS.contains(&m.as_str()) || (cfg!(windows) && os_capability(m.as_str()).is_some()) {
                     return self.unsup("M1004", e.span, &format!("the built-in function `{m}`"));
+                }
+                // The bytes of a literal are part of the program, made once.
+                if let Some(bytes) = literal_bytes(m, args) {
+                    let next = self.kbytes_v.len();
+                    let i = *self.kbytes.entry(bytes.clone()).or_insert(next);
+                    if i == next {
+                        self.kbytes_v.push(bytes);
+                    }
+                    return CV { c: format!("mz_kb[{i}]"), k: K::Bor };
                 }
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);

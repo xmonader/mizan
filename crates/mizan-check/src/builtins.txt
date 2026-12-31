@@ -347,6 +347,7 @@ static empty() -> Bytes | No bytes.
 static zeros(n: Int) -> Bytes | `n` zero bytes; panics when negative.
 static from_list(values: List[Int]) -> Result[Bytes, String] | From numbers; `Err` names the first outside 0 to 255.
 static from_text(text: String) -> Bytes | The UTF-8 bytes of a text.
+static from_latin1(text: String) -> Bytes | A byte for each character, its number; panics on a character past U+00FF.
 
 == Range
 // The integers from a start up to an end, written `lo..<hi`.

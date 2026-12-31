@@ -3,6 +3,10 @@
 // expect-output: 256 32640 0 255
 // expect-output: true
 // expect-output: twice: 64
+// expect-output: 1 257 0 256
+// expect-output: 2 257 0 256
+// expect-output: 3 257 0 256
+// expect-output: 5 233 255 3
 const PAGE: String = embed_text!("568_embed/page.txt")
 
 const RAW: Bytes = embed_bytes!("568_embed/bytes.bin")
@@ -18,4 +22,16 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${RAW.len()} ${sum} ${RAW[0]} ${RAW[255]}")
   sys.out.print_line("${embed_bytes!("568_embed/page.txt") == Bytes.from_text(PAGE)}")
   sys.out.print_line("twice: ${doubled!(embed_text!("568_embed/page.txt")).len()}")
+  // The bytes are made once and shared; who changes them changes a copy.
+  for i in 0..<3 {
+    var mine = embed_bytes!("568_embed/bytes.bin")
+    mine[0] += 1 + i
+    mine.push(i)
+    sys.out.print_line(
+      "${mine[0]} ${mine.len()} ${embed_bytes!("568_embed/bytes.bin")[0]} ${RAW.len()}",
+    )
+  }
+  var caf = Bytes.from_latin1("caf\u{e9}\u{ff}")
+  caf.append(Bytes.from_latin1(""))
+  sys.out.print_line("${caf.len()} ${caf[3]} ${caf[4]} ${Bytes.from_latin1("${caf[3]}").len()}")
 }
