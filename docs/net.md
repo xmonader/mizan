@@ -322,6 +322,11 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
   `port()` in tests): `serve(listener, handler:)`, `serve_tls(tls_listener, handler:)`,
   `serve_stream(listener, handler:)`, `serve_stream_tls(tls_listener, handler:)`. The server
   sets the listener's timeout.
+- A program with its own accept loop, such as one that speaks a second protocol on the port, hands
+  each connection to `serve_connection(accepted, handler:, closing:, read:)` or
+  `serve_stream_connection`: `HttpClear(c)` or `HttpOverTls(t)`, a question asked while it waits for
+  a request whether to close, and what was already read. `pkg/http2` serves one port for HTTP/2
+  and HTTP/1.1 this way.
 
 | Setting (`with_...`) | Default | Bounds |
 | --- | --- | --- |

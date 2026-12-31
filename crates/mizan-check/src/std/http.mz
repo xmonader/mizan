@@ -1441,6 +1441,43 @@ impl HttpServer {
     l: HtSecure(l: l),
     handler: handler,
   )
+
+  // Serve the requests of one connection that the caller accepted, in this task, with the limits
+  // of this server; it is closed at the end. This is for a program with an accept loop of its
+  // own, such as one that speaks a second protocol on the same port: how many connections are
+  // served at once, and how many requests, is the caller's to bound, and `with_stop` is not read.
+  //
+  // `closing` is asked, many times, while the connection waits for a request: `true`, which it
+  // then has to go on saying, closes it, and a request in progress is the last one. A caller that
+  // stops waits for its tasks as long as it wants to and then cancels them. `read` is what the
+  // caller already took off the connection.
+  fn serve_connection(
+    self,
+    accepted: HttpAccepted,
+    handler: fn(Request) -> Response,
+    closing: fn() -> Bool,
+    read: Bytes,
+  ) -> Unit {
+    ht_given(self, accepted: accepted, handler: HtWhole(f: handler), closing: closing, read: read)
+  }
+
+  // Like `serve_connection`, with a handler that streams.
+  fn serve_stream_connection[H: HttpStreamHandler](
+    self,
+    accepted: HttpAccepted,
+    handler: H,
+    closing: fn() -> Bool,
+    read: Bytes,
+  ) -> Unit {
+    ht_given(self, accepted: accepted, handler: handler, closing: closing, read: read)
+  }
+}
+
+// A connection that is already accepted, for `serve_connection`: as it is, or after its TLS
+// handshake.
+pub enum HttpAccepted {
+  HttpClear(c: TcpStream)
+  HttpOverTls(t: TlsStream)
 }
 
 enum HtListener {
@@ -1629,6 +1666,28 @@ fn ht_one[H: HttpStreamHandler](
   }
 }
 
+// Serve a connection that the caller accepted.
+fn ht_given[H: HttpStreamHandler](
+  server: HttpServer,
+  accepted: HttpAccepted,
+  handler: H,
+  closing: fn() -> Bool,
+  read: Bytes,
+) {
+  let c = match accepted {
+    HttpClear(c: c) => HtPlain(c: c)
+    HttpOverTls(t: t) => HtTls(t: t)
+  }
+  let budget = HtBudget(claim: fn() => true, left: fn() => not closing())
+  let queue = HtQueue(
+    join: fn() => 1,
+    chosen: fn(_) => closing(),
+    leave: fn(_) => (),
+    patience: server.io_timeout,
+  )
+  ht_connection(server, c: c, handler: handler, budget: budget, queue: queue, read: read)
+}
+
 // Serve the requests of one connection.
 fn ht_connection[H: HttpStreamHandler](
   server: HttpServer,
@@ -1636,10 +1695,12 @@ fn ht_connection[H: HttpStreamHandler](
   handler: H,
   budget: HtBudget,
   queue: HtQueue,
+  read: Bytes,
 ) {
   let claim = budget.claim
   let left = budget.left
   var r = ht_reader(c)
+  r.buf = read
   var served = 0
   c.set_timeout(server.io_timeout)
   while true {
@@ -1690,7 +1751,14 @@ fn ht_serve[H: HttpStreamHandler](
   queue: HtQueue,
 ) {
   match l.open(tcp, server: server) {
-    Some(c) => ht_connection(server, c: c, handler: handler, budget: budget, queue: queue)
+    Some(c) => ht_connection(
+      server,
+      c: c,
+      handler: handler,
+      budget: budget,
+      queue: queue,
+      read: Bytes.empty(),
+    )
     None => ()
   }
 }

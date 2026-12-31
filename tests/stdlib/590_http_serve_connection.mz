@@ -1,0 +1,63 @@
+// `HttpServer.serve_connection`: a program with its own accept loop hands one connection to
+// `std.http`, with what it already read, and says when to close it.
+// expect-output: took "GET " first
+// expect-output: 200 hello /a
+// expect-output: 200 hello /b
+// expect-output: closed by the server: true
+import std.http.{Request, Response, HttpServer, HttpAccepted}
+import std.net.{Net, TcpListener, NetError}
+
+actor Flag {
+  var up: Bool = false
+
+  on raise_flag() {
+    up = true
+  }
+
+  on raised() -> Bool {
+    up
+  }
+}
+
+fn answer(req: Request) -> Response = Response.text(200, body: "hello ${req.path}")
+
+fn accept_one(l: TcpListener, closing: fn() -> Bool, out: Out) -> Result[Unit, NetError] {
+  let c = l.accept()?
+  let first = c.read(4)?
+  out.print_line("took \"${first.to_text().or("?")}\" first")
+  HttpServer.new().serve_connection(HttpClear(c: c), handler: answer, closing: closing, read: first)
+  Ok(())
+}
+
+fn ask(net: Net, port: Int, stop: fn() -> Unit, out: Out) -> Result[Unit, NetError] {
+  let c = net.connect("127.0.0.1:${port}")?
+  c.set_timeout(5.seconds)
+  for path in ["/a", "/b"] {
+    c.write(Bytes.from_text("GET ${path} HTTP/1.1\r\nhost: x\r\n\r\n"))?
+    var got = ""
+    while not got.ends_with("hello ${path}") {
+      let more = c.read(4096)?
+      if more.is_empty() { break }
+      got += more.to_text().or("?")
+    }
+    out.print_line("${got.split(" ")[1]} hello ${path}")
+  }
+  stop()
+  out.print_line("closed by the server: ${c.read(1)?.is_empty()}")
+  Ok(())
+}
+
+fn main(sys: System) -> Result[Unit, NetError] {
+  let net = Net.fake()
+  let l = net.listen("127.0.0.1:0")?
+  let out = sys.out
+  scope(deadline: 20.seconds) { s =>
+    let flag = s.start(Flag())
+    // Asked many times while the connection waits for a request; once `true` it stays so.
+    let closing = fn() => flag.ask(raised()).or(true)
+    let server = s.spawn(fn() => accept_one(l, closing: closing, out: out))
+    let asked = ask(net, port: l.port(), stop: fn() => flag.send(raise_flag()), out: out)
+    server.join()?
+    asked
+  }
+}
