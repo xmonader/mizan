@@ -425,17 +425,17 @@ static void *mz_conn_thread(void *p) {
         if (g == EAI_SYSTEM) eno = errno;
         else if (g) err = mz_fmt("failed to lookup address information: %s", gai_strerror(g));
         else {
-            MzSB b; sb_init(&b);
+            /* plain memory: this thread has no part in the program's heap */
+            size_t len = 0, count = 0;
+            for (struct addrinfo *ai = list; ai; ai = ai->ai_next) count++;
+            c->found = mz_galloc(count * 64 + 1);
             for (struct addrinfo *ai = list; ai; ai = ai->ai_next) {
                 char text[64];
                 const void *bits = ai->ai_family == AF_INET ? (const void *)&((struct sockaddr_in *)ai->ai_addr)->sin_addr
                                  : ai->ai_family == AF_INET6 ? (const void *)&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr : NULL;
-                if (bits && inet_ntop(ai->ai_family, bits, text, sizeof text)) { sb_puts(&b, text); sb_ch(&b, '\n'); }
+                if (bits && inet_ntop(ai->ai_family, bits, text, sizeof text)) len += (size_t)snprintf(c->found + len, 64, "%s\n", text);
             }
-            sb_ch(&b, 0);
-            V all = sb_done(&b);
-            c->found = mz_dupstr(STR(all)->s);
-            mz_drop(all);
+            c->found[len] = 0;
             freeaddrinfo(list);
         }
     } else if (c->unix_sock) {
