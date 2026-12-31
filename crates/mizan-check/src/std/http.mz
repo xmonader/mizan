@@ -2426,6 +2426,12 @@ impl HttpDownload {
     }
   }
 
+  // Close the connection; what is left of the body is not read.
+  fn close(inout self) {
+    self.reader.conn.close()
+    self.failed = Some(HttpBadRequest(message: "the download was closed"))
+  }
+
   // The response with the rest of the body, as it came.
   fn response(inout self) -> Result[Response, HttpError] {
     var body = Bytes.empty()

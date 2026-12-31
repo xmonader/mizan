@@ -1,0 +1,61 @@
+// A download can be given up before its end: `close` ends the connection, and `read` is then an
+// error.
+// expect-output: status 200
+// expect-output: first ten
+// expect-output: bad request: the download was closed
+// expect-output: the server noticed
+module main
+
+import std.http.{HttpServer, HttpClient, HttpCall, HttpExchange, HttpStreamHandler, HttpHeaders}
+import std.net.{Net}
+
+record Endless {
+  told: Sender[Bool]
+}
+
+impl HttpStreamHandler for Endless {
+  fn handle(self, inout exchange: HttpExchange) {
+    if exchange.start(200, headers: HttpHeaders.empty()).is_err() { return }
+    while exchange.write(Bytes.from_text("0123456789")).is_ok() {}
+    self.told.send(true)
+  }
+}
+
+fn main(sys: System) {
+  let net = Net.fake()
+  let out = sys.out
+  match net.listen("127.0.0.1:80") {
+    Ok(listener) => {
+      scope(deadline: 30.seconds) { tasks =>
+        let (told, noticed) = channel[Bool](capacity: 1)
+        let (stop, stopped) = channel[Bool](capacity: 1)
+        let server = HttpServer.new().with_stop(stopped, limit: 1.seconds)
+        let serving = tasks.spawn(
+          fn() => server.serve_stream(listener, handler: Endless(told: told)).is_ok(),
+        )
+        match HttpClient.new().open(net, call: HttpCall.get("http://127.0.0.1/")) {
+          Ok(opened) => {
+            var download = opened
+            out.print_line("status ${download.status}")
+            match download.read() {
+              Ok(Some(piece)) => out.print_line(
+                if piece.len() >= 10 { "first ten" } else { "short" },
+              )
+              _ => out.print_line("nothing")
+            }
+            download.close()
+            match download.read() {
+              Ok(_) => out.print_line("still open")
+              Err(e) => out.print_line(e.message())
+            }
+          }
+          Err(e) => out.print_line(e.message())
+        }
+        if noticed.recv().or(false) { out.print_line("the server noticed") }
+        stop.send(true)
+        let _ = serving.join()
+      }
+    }
+    Err(e) => out.print_line(e.message())
+  }
+}
