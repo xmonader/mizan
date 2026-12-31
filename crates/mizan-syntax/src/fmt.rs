@@ -338,10 +338,11 @@ impl Fmt<'_> {
         s + &self.pad() + close
     }
 
-    /// The first `c` of the source from `pos` on that is not in a comment.
+    /// The first `c` of the source from `pos` on that is not in a comment. (An expanded module is
+    /// printed without source.)
     fn find(&self, pos: usize, c: char) -> usize {
         let code = |i: &usize| !self.cs.iter().any(|k| *i >= k.start && *i < k.start + k.text.len());
-        self.src[pos..].match_indices(c).map(|(i, _)| pos + i).find(code).unwrap_or(self.src.len())
+        self.src.get(pos..).unwrap_or("").match_indices(c).map(|(i, _)| pos + i).find(code).unwrap_or(self.src.len())
     }
 
     fn trailing(&mut self, end: usize) -> String {
