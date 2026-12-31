@@ -1,0 +1,32 @@
+// What to build first, and how long the longest way from the sources to the program is.
+module main
+
+import graph.graph.{Graph}
+
+fn main(sys: System) {
+  var deps: Graph[String] = Graph.directed()
+  // From what is needed to what needs it.
+  for e in [
+    ("lexer", "parser"),
+    ("parser", "checker"),
+    ("checker", "codegen"),
+    ("parser", "formatter"),
+    ("codegen", "cli"),
+    ("formatter", "cli"),
+  ] {
+    deps.add_edge(e.0, to: e.1)
+  }
+  match deps.topological_order() {
+    Ok(order) => sys.out.print_line("build: ${order.join(", ")}")
+    Err(cycle) => sys.out.print_line("they need each other: ${cycle.nodes.join(", ")}")
+  }
+  match deps.shortest_path("lexer", to: "cli") {
+    Some(p) => sys.out.print_line("${p.nodes.join(" > ")}: ${p.cost} steps")
+    None => sys.out.print_line("cli does not need the lexer")
+  }
+  deps.add_edge("cli", to: "lexer")
+  match deps.topological_order() {
+    Ok(_) => ()
+    Err(cycle) => sys.out.print_line("they need each other: ${cycle.nodes.join(", ")}")
+  }
+}

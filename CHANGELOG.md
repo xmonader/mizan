@@ -25,6 +25,7 @@ the README.
 - `pkg/cbor`: CBOR (RFC 8949): every form of the wire, preferred and deterministic encoding, limits, JSON conversion.
 - `pkg/msgpack`: MessagePack with the timestamp extension, limits and JSON conversion.
 - `pkg/config`: settings from defaults, `.env` files and the environment.
+- `pkg/graph`: traversals, shortest paths, topological order and components.
 - Server-sent events: `std.http` writes them (`start_events`, `send_events` with heartbeats) and
   reads them with reconnection (`HttpClient.event_source`); `pkg/web` has `App.with_events`.
 - `Bytes` has `append_slice`, `append_back` and `match_length`; reading `u32_le` and its like is one

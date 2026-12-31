@@ -1,0 +1,416 @@
+// Graphs over any ordered key: traversals, shortest paths, topological order and components.
+//
+// Every algorithm is a loop, so a long chain does not grow the stack, and every answer comes in
+// the same order on every run: that in which the nodes were added.
+module graph
+
+import std.heap.{Heap}
+
+// A node is numbered by when it was added; `out` and `into` hold the weight of each edge.
+pub record Graph[K: Ord] {
+  directed: Bool
+  keys: List[K]
+  numbers: Map[K, Int]
+  out: List[Map[Int, Int]]
+  into: List[Map[Int, Int]]
+}
+
+pub record GraphPath[K] {
+  // The nodes from the start to the end.
+  pub nodes: List[K]
+  // The sum of the weights.
+  pub cost: Int
+}
+
+// A topological order does not exist: these nodes form a cycle, each with an edge to the next
+// and the last to the first.
+pub record GraphCycle[K] {
+  pub nodes: List[K]
+}
+
+fn gr_filled[T](n: Int, value: T) -> List[T] {
+  var out: List[T] = []
+  for _ in 0..<n {
+    out.push(value)
+  }
+  out
+}
+
+impl[K: Ord] Graph[K] {
+  // Edges go one way.
+  pub fn directed() -> Graph[K] = Graph(
+    directed: true,
+    keys: [],
+    numbers: Map.from([]),
+    out: [],
+    into: [],
+  )
+
+  // Edges go both ways.
+  pub fn undirected() -> Graph[K] = Graph(
+    directed: false,
+    keys: [],
+    numbers: Map.from([]),
+    out: [],
+    into: [],
+  )
+
+  // Adds the node if it is not there.
+  pub fn add_node(inout self, key: K) -> Unit {
+    let _ = self.number(key)
+  }
+
+  fn number(inout self, key: K) -> Int {
+    match self.numbers.get(key) {
+      Some(n) => n
+      None => {
+        let n = self.keys.len()
+        self.numbers.insert(key, n)
+        self.keys.push(key)
+        self.out.push(Map.from([]))
+        self.into.push(Map.from([]))
+        n
+      }
+    }
+  }
+
+  // An edge, with its nodes if they are new. There is at most one edge from one node to
+  // another: adding it again sets its weight. Weights are not negative.
+  pub fn add_edge(inout self, from: K, to: K, weight: Int = 1) -> Unit
+    requires weight >= 0
+  {
+    let a = self.number(from)
+    let b = self.number(to)
+    var out = self.out[a]
+    out.insert(b, weight)
+    self.out[a] = out
+    var into = self.into[b]
+    into.insert(a, weight)
+    self.into[b] = into
+    if not self.directed and a != b {
+      var back = self.out[b]
+      back.insert(a, weight)
+      self.out[b] = back
+      var came = self.into[a]
+      came.insert(b, weight)
+      self.into[a] = came
+    }
+  }
+
+  // Takes the edge away; `false` if there was none.
+  pub fn remove_edge(inout self, from: K, to: K) -> Bool {
+    let (a, b) = match (self.numbers.get(from), self.numbers.get(to)) {
+      (Some(a), Some(b)) => (a, b)
+      _ => return false
+    }
+    if not self.out[a].contains_key(b) { return false }
+    var out = self.out[a]
+    out.remove(b)
+    self.out[a] = out
+    var into = self.into[b]
+    into.remove(a)
+    self.into[b] = into
+    if not self.directed and a != b {
+      var back = self.out[b]
+      back.remove(a)
+      self.out[b] = back
+      var came = self.into[a]
+      came.remove(b)
+      self.into[a] = came
+    }
+    true
+  }
+
+  pub fn is_directed(self) -> Bool = self.directed
+
+  // How many nodes.
+  pub fn len(self) -> Int = self.keys.len()
+
+  pub fn nodes(self) -> List[K] = self.keys
+
+  pub fn has_node(self, key: K) -> Bool = self.numbers.contains_key(key)
+
+  // The weight of the edge from `from` to `to`, if there is one.
+  pub fn weight(self, from: K, to: K) -> Option[Int] {
+    match (self.numbers.get(from), self.numbers.get(to)) {
+      (Some(a), Some(b)) => self.out[a].get(b)
+      _ => None
+    }
+  }
+
+  // The nodes an edge from `key` leads to.
+  pub fn neighbors(self, key: K) -> List[K] = self.named(self.out, key: key)
+
+  // The nodes with an edge to `key`.
+  pub fn predecessors(self, key: K) -> List[K] = self.named(self.into, key: key)
+
+  fn named(self, edges: List[Map[Int, Int]], key: K) -> List[K] {
+    match self.numbers.get(key) {
+      Some(n) => edges[n].keys().map(fn(m) => self.keys[m])
+      None => []
+    }
+  }
+
+  // The nodes that can be reached from `start`, itself first, the nearer in edges before the
+  // farther. Empty for a node that is not there.
+  pub fn breadth_first(self, start: K) -> List[K] {
+    let first = match self.numbers.get(start) {
+      Some(n) => n
+      None => return []
+    }
+    var seen = gr_filled(self.keys.len(), value: false)
+    seen[first] = true
+    var queue = [first]
+    var at = 0
+    while at < queue.len() {
+      for next in self.out[queue[at]].keys() {
+        if not seen[next] {
+          seen[next] = true
+          queue.push(next)
+        }
+      }
+      at += 1
+    }
+    queue.map(fn(n) => self.keys[n])
+  }
+
+  // The same nodes, each branch followed to its end before the next (preorder).
+  pub fn depth_first(self, start: K) -> List[K] {
+    let first = match self.numbers.get(start) {
+      Some(n) => n
+      None => return []
+    }
+    var seen = gr_filled(self.keys.len(), value: false)
+    var out: List[K] = []
+    var stack = [first]
+    while not stack.is_empty() {
+      let n = stack[stack.len() - 1]
+      let _ = stack.pop()
+      if seen[n] { continue }
+      seen[n] = true
+      out.push(self.keys[n])
+      let next = self.out[n].keys()
+      // Pushed last first, so that the first comes off first.
+      for i in 0..<next.len() {
+        let m = next[next.len() - 1 - i]
+        if not seen[m] { stack.push(m) }
+      }
+    }
+    out
+  }
+
+  // Dijkstra from `first`, ending early at `goal`. The cost of each node reached (-1 for the
+  // others) and the node before it on a cheapest path. Costs past `Int.MAX` stay at it.
+  fn search(self, first: Int, goal: Int) -> (List[Int], List[Int]) {
+    var cost = gr_filled(self.keys.len(), value: -1)
+    var before = gr_filled(self.keys.len(), value: -1)
+    var done = gr_filled(self.keys.len(), value: false)
+    cost[first] = 0
+    var open: Heap[(Int, Int)] = Heap.empty()
+    open.push((0, first))
+    while true {
+      let (so_far, n) = match open.pop() {
+        Some(p) => p
+        None => break
+      }
+      if done[n] { continue }
+      done[n] = true
+      if n == goal { break }
+      for edge in self.out[n].entries() {
+        let m = edge.0
+        let total = so_far +| edge.1
+        if not done[m] and (cost[m] < 0 or total < cost[m]) {
+          cost[m] = total
+          before[m] = n
+          open.push((total, m))
+        }
+      }
+    }
+    (cost, before)
+  }
+
+  // A path of the least total weight, `None` when `to` cannot be reached.
+  pub fn shortest_path(self, from: K, to: K) -> Option[GraphPath[K]] {
+    let (a, b) = match (self.numbers.get(from), self.numbers.get(to)) {
+      (Some(a), Some(b)) => (a, b)
+      _ => return None
+    }
+    let (cost, before) = self.search(a, goal: b)
+    if cost[b] < 0 { return None }
+    var back = [b]
+    var n = b
+    while n != a {
+      n = before[n]
+      back.push(n)
+    }
+    var nodes: List[K] = []
+    for i in 0..<back.len() {
+      nodes.push(self.keys[back[back.len() - 1 - i]])
+    }
+    Some(GraphPath(nodes: nodes, cost: cost[b]))
+  }
+
+  // The least total weight from `from` to every node that can be reached.
+  pub fn distances(self, from: K) -> Map[K, Int] {
+    var out: Map[K, Int] = Map.from([])
+    let first = match self.numbers.get(from) {
+      Some(n) => n
+      None => return out
+    }
+    let (cost, _) = self.search(first, goal: -1)
+    for n in 0..<cost.len() {
+      if cost[n] >= 0 { out.insert(self.keys[n], cost[n]) }
+    }
+    out
+  }
+
+  // Every node before those it has an edge to; of the nodes that are free to come next, the one
+  // added first. `Err` with a cycle when there is one; an undirected edge is one.
+  pub fn topological_order(self) -> Result[List[K], GraphCycle[K]] {
+    var waiting: List[Int] = []
+    var free: Heap[Int] = Heap.empty()
+    for n in 0..<self.keys.len() {
+      waiting.push(self.into[n].len())
+      if self.into[n].len() == 0 { free.push(n) }
+    }
+    var out: List[K] = []
+    while true {
+      let n = match free.pop() {
+        Some(n) => n
+        None => break
+      }
+      out.push(self.keys[n])
+      for m in self.out[n].keys() {
+        waiting[m] -= 1
+        if waiting[m] == 0 { free.push(m) }
+      }
+    }
+    if out.len() == self.keys.len() { return Ok(out) }
+    Err(GraphCycle(nodes: self.a_cycle(waiting)))
+  }
+
+  // Every node that still waits has an edge from one that does: walking back comes round.
+  fn a_cycle(self, waiting: List[Int]) -> List[K] {
+    var n = 0
+    while waiting[n] == 0 {
+      n += 1
+    }
+    var step = gr_filled(self.keys.len(), value: -1)
+    var walked: List[Int] = []
+    while step[n] < 0 {
+      step[n] = walked.len()
+      walked.push(n)
+      for m in self.into[n].keys() {
+        if waiting[m] > 0 {
+          n = m
+          break
+        }
+      }
+    }
+    // What was walked from `n` on, turned round to follow the edges.
+    var out: List[K] = []
+    for i in 0..<walked.len() - step[n] {
+      out.push(self.keys[walked[walked.len() - 1 - i]])
+    }
+    out
+  }
+
+  // The groups of nodes that edges join, their direction aside (weakly connected components).
+  pub fn components(self) -> List[List[K]] {
+    var group = gr_filled(self.keys.len(), value: -1)
+    var count = 0
+    for first in 0..<self.keys.len() {
+      if group[first] >= 0 { continue }
+      group[first] = count
+      var queue = [first]
+      var at = 0
+      while at < queue.len() {
+        let n = queue[at]
+        at += 1
+        for edges in [self.out[n], self.into[n]] {
+          for m in edges.keys() {
+            if group[m] < 0 {
+              group[m] = count
+              queue.push(m)
+            }
+          }
+        }
+      }
+      count += 1
+    }
+    self.grouped(group, count: count)
+  }
+
+  // The groups of nodes that can all reach each other (Tarjan). A group comes before every
+  // group that has an edge to it.
+  pub fn strong_components(self) -> List[List[K]] {
+    let size = self.keys.len()
+    var index = gr_filled(size, value: -1)
+    var low = gr_filled(size, value: 0)
+    var group = gr_filled(size, value: -1)
+    var held: List[Int] = []
+    var seen = 0
+    var count = 0
+    for root in 0..<size {
+      if index[root] >= 0 { continue }
+      // The nodes of the walk with their edges, and how many of those were taken.
+      var walk = [root]
+      var edges = [self.out[root].keys()]
+      var taken = [0]
+      index[root] = seen
+      low[root] = seen
+      seen += 1
+      held.push(root)
+      while not walk.is_empty() {
+        let top = walk.len() - 1
+        let n = walk[top]
+        if taken[top] < edges[top].len() {
+          let m = edges[top][taken[top]]
+          taken[top] += 1
+          if index[m] < 0 {
+            index[m] = seen
+            low[m] = seen
+            seen += 1
+            held.push(m)
+            walk.push(m)
+            edges.push(self.out[m].keys())
+            taken.push(0)
+          } else if group[m] < 0 {
+            low[n] = low[n].min(index[m])
+          }
+          continue
+        }
+        let _ = walk.pop()
+        let _ = edges.pop()
+        let _ = taken.pop()
+        if top > 0 {
+          let parent = walk[top - 1]
+          low[parent] = low[parent].min(low[n])
+        }
+        if low[n] == index[n] {
+          while true {
+            let m = held[held.len() - 1]
+            let _ = held.pop()
+            group[m] = count
+            if m == n { break }
+          }
+          count += 1
+        }
+      }
+    }
+    self.grouped(group, count: count)
+  }
+
+  fn grouped(self, group: List[Int], count: Int) -> List[List[K]] {
+    var out: List[List[K]] = []
+    for _ in 0..<count {
+      out.push([])
+    }
+    for n in 0..<group.len() {
+      var g = out[group[n]]
+      g.push(self.keys[n])
+      out[group[n]] = g
+    }
+    out
+  }
+}

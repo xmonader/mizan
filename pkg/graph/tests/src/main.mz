@@ -1,0 +1,251 @@
+// The tests of pkg/graph: examples, and random graphs against slow and obvious answers.
+//
+//   mizan pkg lock pkg/graph/tests && mizan run pkg/graph/tests
+module main
+
+import check.{Checks}
+import graph.graph.{Graph, GraphPath, GraphCycle}
+import std.rand.{Rng}
+
+const FAR: Int = 1000000000
+
+fn made(edges: List[(String, String, Int)], directed: Bool = true) -> Graph[String] {
+  var g: Graph[String] = if directed { Graph.directed() } else { Graph.undirected() }
+  for e in edges {
+    g.add_edge(e.0, to: e.1, weight: e.2)
+  }
+  g
+}
+
+fn path(g: Graph[String], from: String, to: String) -> String = match g.shortest_path(from, to: to) {
+  Some(p) => "${p.nodes.join(">")} ${p.cost}"
+  None => "no path"
+}
+
+fn groups(gs: List[List[String]]) -> String = gs.map(fn(g) => g.join("")).join(" ")
+
+fn order(g: Graph[String]) -> String = match g.topological_order() {
+  Ok(o) => o.join("")
+  Err(c) => "cycle ${c.nodes.join("")}"
+}
+
+fn examples(inout t: Checks) {
+  var g = made([("a", "b", 4), ("a", "c", 1), ("c", "b", 2), ("b", "d", 1), ("e", "d", 1)])
+  t.eq(g.len(), want: 5, what: "nodes")
+  t.eq(g.neighbors("a").join(""), want: "bc", what: "neighbors")
+  t.eq(g.predecessors("d").join(""), want: "be", what: "predecessors")
+  t.eq(g.neighbors("z").len(), want: 0, what: "no such node")
+  t.eq(g.weight("a", to: "b"), want: Some(4), what: "weight")
+  t.that(g.weight("b", to: "a").is_none(), what: "one way")
+  t.eq(g.breadth_first("a").join(""), want: "abcd", what: "breadth first")
+  t.eq(g.depth_first("a").join(""), want: "abdc", what: "depth first")
+  t.eq(g.breadth_first("z").len(), want: 0, what: "from nowhere")
+  t.eq(path(g, from: "a", to: "d"), want: "a>c>b>d 4", what: "cheapest")
+  t.eq(path(g, from: "a", to: "a"), want: "a 0", what: "to itself")
+  t.eq(path(g, from: "d", to: "a"), want: "no path", what: "against the edges")
+  t.eq(path(g, from: "a", to: "z"), want: "no path", what: "to nowhere")
+  t.eq(order(g), want: "acbed", what: "topological")
+  t.eq(groups(g.components()), want: "abcde", what: "weakly one")
+  t.eq(groups(g.strong_components()), want: "d b c a e", what: "strongly five")
+  g.add_edge("d", to: "a")
+  g.add_edge("f", to: "f")
+  t.eq(order(g), want: "cycle bda", what: "a cycle")
+  t.eq(groups(g.components()), want: "abcde f", what: "two groups")
+  t.eq(groups(g.strong_components()), want: "abcd e f", what: "one loop")
+  g.add_edge("a", to: "b", weight: 0)
+  t.eq(path(g, from: "a", to: "d"), want: "a>b>d 1", what: "a new weight")
+  t.that(g.remove_edge("a", to: "b"), what: "removed")
+  t.that(not g.remove_edge("a", to: "b"), what: "only once")
+  t.that(not g.remove_edge("q", to: "b"), what: "not there")
+  t.eq(path(g, from: "a", to: "d"), want: "a>c>b>d 4", what: "without it")
+
+  var u = made([("a", "b", 1), ("b", "c", 1)], directed: false)
+  u.add_node("z")
+  t.eq(u.neighbors("b").join(""), want: "ac", what: "both ways")
+  t.eq(path(u, from: "c", to: "a"), want: "c>b>a 2", what: "back")
+  t.eq(groups(u.strong_components()), want: "abc z", what: "undirected groups")
+  t.eq(order(u), want: "cycle ba", what: "an undirected edge is a cycle")
+  t.that(u.remove_edge("b", to: "a"), what: "removed from either end")
+  t.that(u.weight("a", to: "b").is_none(), what: "gone both ways")
+
+  let huge = made([("a", "b", Int.MAX), ("b", "c", Int.MAX)])
+  t.eq(path(huge, from: "a", to: "c"), want: "a>b>c ${Int.MAX}", what: "no overflow")
+
+  var empty: Graph[Int] = Graph.directed()
+  t.eq(empty.components().len() + empty.strong_components().len(), want: 0, what: "empty")
+  t.that(empty.topological_order() == Ok([]), what: "empty order")
+  empty.add_node(1)
+  empty.add_node(1)
+  t.eq(empty.len(), want: 1, what: "once")
+}
+
+fn long_chain(inout t: Checks) {
+  var g: Graph[Int] = Graph.directed()
+  let n = 50000
+  for i in 0..<n {
+    g.add_edge(i, to: i + 1)
+  }
+  t.eq(g.depth_first(0).len(), want: n + 1, what: "deep")
+  t.eq(g.breadth_first(0).len(), want: n + 1, what: "long")
+  t.eq(g.strong_components().len(), want: n + 1, what: "no loop")
+  t.that(g.topological_order().is_ok(), what: "ordered")
+  g.add_edge(n, to: 0)
+  t.eq(g.strong_components().len(), want: 1, what: "one great loop")
+  t.eq(g.topological_order().map_err(fn(c) => c.nodes.len()), want: Err(n + 1), what: "its cycle")
+  t.eq(g.shortest_path(0, to: n).map(fn(p) => p.cost), want: Some(n), what: "its path")
+}
+
+// Floyd and Warshall: the least cost between every two nodes.
+fn all_costs(n: Int, g: Graph[Int]) -> List[List[Int]] {
+  var d: List[List[Int]] = []
+  for a in 0..<n {
+    var row: List[Int] = []
+    for b in 0..<n {
+      row.push(if a == b { 0 } else { g.weight(a, to: b).or(FAR) })
+    }
+    d.push(row)
+  }
+  for k in 0..<n {
+    for a in 0..<n {
+      for b in 0..<n {
+        if d[a][k] + d[k][b] < d[a][b] {
+          var row = d[a]
+          row[b] = d[a][k] + d[k][b]
+          d[a] = row
+        }
+      }
+    }
+  }
+  d
+}
+
+// The preorder by the obvious recursion.
+fn preorder(g: Graph[Int], n: Int, inout seen: List[Int]) {
+  seen.push(n)
+  for m in g.neighbors(n) {
+    if not seen.contains(m) { preorder(g, n: m, seen: inout seen) }
+  }
+}
+
+fn random_graphs(inout t: Checks) {
+  let rng = Rng.seeded(17)
+  var good = 0
+  var cycles = 0
+  var orders = 0
+  let rounds = 600
+  for round in 0..<rounds {
+    let n = rng.int_in(1, 9)
+    let directed = round % 3 != 0
+    var g: Graph[Int] = if directed { Graph.directed() } else { Graph.undirected() }
+    for i in 0..<n {
+      g.add_node(i)
+    }
+    // Every third graph has edges to later nodes only, and so an order.
+    for _ in 0..<rng.int_in(0, 2 * n) {
+      var a = rng.int_in(0, n - 1)
+      var b = rng.int_in(0, n - 1)
+      if round % 3 == 1 {
+        if a == b { continue }
+        let low = a.min(b)
+        b = a.max(b)
+        a = low
+      }
+      g.add_edge(a, to: b, weight: rng.int_in(0, 9))
+    }
+    let d = all_costs(n, g: g)
+    var ok = true
+    let strong = g.strong_components()
+    let weak = g.components()
+    for a in 0..<n {
+      var want: Map[Int, Int] = Map.from([])
+      for b in 0..<n {
+        if d[a][b] < FAR { want.insert(b, d[a][b]) }
+        // A path is one, and costs what the cheapest does.
+        match g.shortest_path(a, to: b) {
+          Some(p) => {
+            var sum = 0
+            for i in 1..<p.nodes.len() {
+              sum += g.weight(p.nodes[i - 1], to: p.nodes[i]).or(FAR)
+            }
+            if p.cost != d[a][b] or sum != p.cost or p.nodes[0] != a or p.nodes[p.nodes.len() - 1] != b {
+              ok = false
+            }
+          }
+          None => if d[a][b] < FAR { ok = false }
+        }
+        // Strong: each reaches the other. Components hold each node once.
+        let together = strong.any(fn(c) => c.contains(a) and c.contains(b))
+        if together != (d[a][b] < FAR and d[b][a] < FAR) { ok = false }
+      }
+      if g.distances(a) != want { ok = false }
+      let wide = g.breadth_first(a)
+      if wide.len() != want.len() or not wide.all(fn(x) => want.contains_key(x)) { ok = false }
+      var walked: List[Int] = []
+      preorder(g, n: a, seen: inout walked)
+      if g.depth_first(a) != walked { ok = false }
+      // Weak: the same as strong of the graph with every edge both ways.
+      var both: Graph[Int] = Graph.undirected()
+      for i in 0..<n {
+        both.add_node(i)
+      }
+      for i in 0..<n {
+        for j in g.neighbors(i) {
+          both.add_edge(i, to: j)
+        }
+      }
+      let joined = both.breadth_first(a)
+      if not weak.any(fn(c) => c.len() == joined.len() and c.all(fn(x) => joined.contains(x))) {
+        ok = false
+      }
+    }
+    if strong.fold(0, fn(s, c) => s + c.len()) != n or weak.fold(0, fn(s, c) => s + c.len()) != n {
+      ok = false
+    }
+    // A group comes before the groups with edges to it.
+    var place = Map.from([])
+    for i in 0..<strong.len() {
+      for x in strong[i] {
+        place.insert(x, i)
+      }
+    }
+    for a in 0..<n {
+      for b in g.neighbors(a) {
+        if place.get(b).or(0) > place.get(a).or(0) { ok = false }
+      }
+    }
+    match g.topological_order() {
+      Ok(o) => {
+        orders += 1
+        var at = Map.from([])
+        for i in 0..<o.len() {
+          at.insert(o[i], i)
+        }
+        if at.len() != n { ok = false }
+        for a in 0..<n {
+          for b in g.neighbors(a) {
+            if at.get(a).or(0) >= at.get(b).or(0) { ok = false }
+          }
+        }
+      }
+      Err(c) => {
+        cycles += 1
+        let ns = c.nodes
+        for i in 0..<ns.len() {
+          if g.weight(ns[i], to: ns[(i + 1) % ns.len()]).is_none() { ok = false }
+        }
+        if ns.is_empty() or ns.len() > n { ok = false }
+      }
+    }
+    if ok { good += 1 } else { t.that(false, what: "round ${round}") }
+  }
+  t.eq(good, want: rounds, what: "random graphs")
+  t.that(cycles > 100 and orders > 100, what: "both kinds: ${cycles} ${orders}")
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  examples(inout t)
+  long_chain(inout t)
+  random_graphs(inout t)
+  t.done("graph")
+}
