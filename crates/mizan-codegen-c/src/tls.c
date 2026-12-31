@@ -112,8 +112,11 @@ static void mz_tls_ulk(MzTlsConn *c) { pthread_mutex_unlock(&c->lk); }
 static void mz_tls_lk(MzTlsConn *c) { (void)c; }
 static void mz_tls_ulk(MzTlsConn *c) { (void)c; }
 #endif
+/* The connection and its buffer live as long as the stream's value, which other tasks use and
+ * which may outlive the task that made it: they come from the global heap, never from a task's
+ * region. */
 static MzTlsConn *mz_tls_conn_new(void *sess) {
-    MzTlsConn *c = mz_alloc(sizeof *c);
+    MzTlsConn *c = mz_galloc(sizeof *c);
     memset(c, 0, sizeof *c);
     c->sess = sess;
 #ifdef MZ_THREADS
@@ -147,7 +150,7 @@ static int mz_tls_swr(void *ctx, const unsigned char *data, size_t n) {
     if (c->len + n > c->cap) {
         size_t cap = c->cap ? c->cap : 4096;
         while (cap < c->len + n) cap *= 2;
-        unsigned char *out = mz_alloc(cap);
+        unsigned char *out = mz_galloc(cap);
         if (c->len) memcpy(out, c->out, c->len);
         free(c->out);
         c->out = out;
