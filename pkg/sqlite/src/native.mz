@@ -32,7 +32,13 @@ foreign "C" lib "sqlite3" header "sqlite3.h" {
   fn sqlite3_total_changes(db: Ptr[Unit]) -> CInt
   fn sqlite3_last_insert_rowid(db: Ptr[Unit]) -> Int64
 
-  fn sqlite3_prepare_v2(db: Ptr[Unit], sql: CBytes, n: CInt = len(sql), out stmt: Ptr[Unit], tail: Ptr[Unit]) -> CInt
+  fn sqlite3_prepare_v2(
+    db: Ptr[Unit],
+    sql: CBytes,
+    n: CInt = len(sql),
+    out stmt: Ptr[Unit],
+    tail: Ptr[Unit],
+  ) -> CInt
   fn sqlite3_sql(stmt: Ptr[Unit]) -> Ptr[Unit]
   fn sqlite3_next_stmt(db: Ptr[Unit], after: Ptr[Unit]) -> Ptr[Unit]
   fn sqlite3_finalize(stmt: Ptr[Unit]) -> CInt
@@ -46,8 +52,21 @@ foreign "C" lib "sqlite3" header "sqlite3.h" {
   fn sqlite3_bind_int64(stmt: Ptr[Unit], i: CInt, value: Int64) -> CInt
   fn sqlite3_bind_double(stmt: Ptr[Unit], i: CInt, value: CDouble) -> CInt
   // The destructor -1 is SQLITE_TRANSIENT: SQLite copies before the call returns.
-  fn sqlite3_bind_text64(stmt: Ptr[Unit], i: CInt, data: CBytes, n: UInt64 = len(data), destructor: Int64, encoding: UInt8) -> CInt
-  fn sqlite3_bind_blob64(stmt: Ptr[Unit], i: CInt, data: CBytes, n: UInt64 = len(data), destructor: Int64) -> CInt
+  fn sqlite3_bind_text64(
+    stmt: Ptr[Unit],
+    i: CInt,
+    data: CBytes,
+    n: UInt64 = len(data),
+    destructor: Int64,
+    encoding: UInt8,
+  ) -> CInt
+  fn sqlite3_bind_blob64(
+    stmt: Ptr[Unit],
+    i: CInt,
+    data: CBytes,
+    n: UInt64 = len(data),
+    destructor: Int64,
+  ) -> CInt
 
   fn sqlite3_column_count(stmt: Ptr[Unit]) -> CInt
   fn sqlite3_column_name(stmt: Ptr[Unit], i: CInt) -> Ptr[Unit]
@@ -98,30 +117,22 @@ fn release(ffi: Foreign, raw: Ptr[Unit], home: Option[Sender[Option[Ptr[Unit]]]]
   }
   match home {
     Some(pool) => {
-      if sqlite3_get_autocommit(raw) == 0 {
-        let _ = run_bare(ffi, raw: raw, sql: "ROLLBACK")
-      }
+      if sqlite3_get_autocommit(raw) == 0 { let _ = run_bare(ffi, raw: raw, sql: "ROLLBACK") }
       // A connection that cannot be put right is closed, and another opened later.
       if sqlite3_get_autocommit(raw) != 0 {
-        if pool.try_send(Some(raw)).is_err() {
-          let _ = sqlite3_close_v2(raw)
-        }
+        if pool.try_send(Some(raw)).is_err() { let _ = sqlite3_close_v2(raw) }
       } else {
         let _ = sqlite3_close_v2(raw)
         let _ = pool.try_send(None)
       }
     }
-    None => {
-      let _ = sqlite3_close_v2(raw)
-    }
+    None => { let _ = sqlite3_close_v2(raw) }
   }
 }
 
 fn run_bare(ffi: Foreign, raw: Ptr[Unit], sql: String) -> Int {
   let (status, stmt) = sqlite3_prepare_v2(raw, sql: Bytes.from_text(sql), tail: Ptr.null())
-  if status != SQLITE_OK {
-    return status
-  }
+  if status != SQLITE_OK { return status }
   let done = sqlite3_step(stmt)
   let _ = sqlite3_finalize(stmt)
   done
@@ -140,9 +151,7 @@ pub fn sq_open(ffi: Foreign, path: String, read_only: Bool, no_follow: Bool) -> 
   if no_follow { flags += SQLITE_OPEN_NOFOLLOW }
   flags += if read_only { SQLITE_OPEN_READONLY } else { SQLITE_OPEN_READWRITE + SQLITE_OPEN_CREATE }
   let (status, raw) = sqlite3_open_v2(path, flags: flags, vfs: None)
-  if raw.is_null() {
-    return Err(Failure(code: status, message: "out of memory"))
-  }
+  if raw.is_null() { return Err(Failure(code: status, message: "out of memory")) }
   if status != SQLITE_OK {
     let why = failure(ffi, raw: raw, code: status)
     let _ = sqlite3_close_v2(raw)
@@ -152,7 +161,11 @@ pub fn sq_open(ffi: Foreign, path: String, read_only: Bool, no_follow: Bool) -> 
   Ok(Db(raw: raw, ffi: ffi, home: None, texts: [], stmts: []))
 }
 
-pub fn sq_last_failure(ffi: Foreign, db: Db, code: Int) -> Failure = failure(ffi, raw: db.raw, code: code)
+pub fn sq_last_failure(ffi: Foreign, db: Db, code: Int) -> Failure = failure(
+  ffi,
+  raw: db.raw,
+  code: code,
+)
 
 pub fn sq_autocommit(ffi: Foreign, db: Db) -> Bool = sqlite3_get_autocommit(db.raw) != 0
 
@@ -165,7 +178,9 @@ pub fn sq_changes(ffi: Foreign, db: Db) -> Int = sqlite3_changes(db.raw)
 
 pub fn sq_total_changes(ffi: Foreign, db: Db) -> Int = sqlite3_total_changes(db.raw)
 
-pub fn sq_last_insert_rowid(ffi: Foreign, db: Db) -> Int = Int.from(sqlite3_last_insert_rowid(db.raw))
+pub fn sq_last_insert_rowid(ffi: Foreign, db: Db) -> Int = Int.from(
+  sqlite3_last_insert_rowid(db.raw),
+)
 
 // Whether `rest` holds nothing but blanks, semicolons and comments, as SQLite reads them.
 fn only_blank(rest: Bytes) -> Bool {
@@ -173,7 +188,7 @@ fn only_blank(rest: Bytes) -> Bool {
   while i < rest.len() {
     let c = rest.get(i).or(0)
     let next = rest.get(i + 1).or(0)
-    if c == 32 or c == 59 or (c >= 9 and c <= 13 and c != 11) {
+    if c == 32 or c == 59 or c >= 9 and c <= 13 and c != 11 {
       i += 1
     } else if c == 45 and next == 45 {
       // -- to the end of the line
@@ -198,21 +213,15 @@ fn only_blank(rest: Bytes) -> Bool {
 // `prepare`. `Err` with code 0 is a refusal of this module.
 pub fn sq_prepare(ffi: Foreign, inout db: Db, sql: String) -> Result[Int, Failure] {
   for i in db.texts.indices {
-    if db.texts[i] == sql {
-      return Ok(i)
-    }
+    if db.texts[i] == sql { return Ok(i) }
   }
   if sql.contains("\u{0}") {
     return Err(Failure(code: 0, message: "the statement has a NUL character"))
   }
   let text = Bytes.from_text(sql)
   let (status, stmt) = sqlite3_prepare_v2(db.raw, sql: text, tail: Ptr.null())
-  if status != SQLITE_OK {
-    return Err(failure(ffi, raw: db.raw, code: status))
-  }
-  if stmt.is_null() {
-    return Err(Failure(code: 0, message: "the statement is empty"))
-  }
+  if status != SQLITE_OK { return Err(failure(ffi, raw: db.raw, code: status)) }
+  if stmt.is_null() { return Err(Failure(code: 0, message: "the statement is empty")) }
   // Only comments and blanks may follow: a second statement is never run, nor even compiled,
   // since SQLite carries out some pragmas while compiling them.
   if not only_blank(text.skip(sqlite3_sql(stmt).copy_cstr().len())) {
@@ -229,7 +238,9 @@ pub fn sq_prepare(ffi: Foreign, inout db: Db, sql: String) -> Result[Int, Failur
   Ok(db.stmts.len() - 1)
 }
 
-pub fn sq_parameter_count(ffi: Foreign, db: Db, slot: Int) -> Int = sqlite3_bind_parameter_count(db.stmts[slot])
+pub fn sq_parameter_count(ffi: Foreign, db: Db, slot: Int) -> Int = sqlite3_bind_parameter_count(
+  db.stmts[slot],
+)
 
 // The name of parameter `i` (from 1), such as `$2`; `None` for `?`.
 pub fn sq_parameter_name(ffi: Foreign, db: Db, slot: Int, i: Int) -> Option[String] {
@@ -257,7 +268,9 @@ pub fn sq_reset(ffi: Foreign, db: Db, slot: Int) -> Unit {
   let _ = sqlite3_clear_bindings(db.stmts[slot])
 }
 
-pub fn sq_column_count(ffi: Foreign, db: Db, slot: Int) -> Int = sqlite3_column_count(db.stmts[slot])
+pub fn sq_column_count(ffi: Foreign, db: Db, slot: Int) -> Int = sqlite3_column_count(
+  db.stmts[slot],
+)
 
 pub fn sq_column_name(ffi: Foreign, db: Db, slot: Int, i: Int) -> String {
   let name = sqlite3_column_name(db.stmts[slot], i: i)
@@ -313,7 +326,13 @@ pub fn sq_slots(size: Int) -> Slots
   Slots(put: put, take: take, size: size)
 }
 
-fn idle(ffi: Foreign, pool: Slots, raw: Ptr[Unit]) -> Db = Db(raw: raw, ffi: ffi, home: Some(pool.put), texts: [], stmts: [])
+fn idle(ffi: Foreign, pool: Slots, raw: Ptr[Unit]) -> Db = Db(
+  raw: raw,
+  ffi: ffi,
+  home: Some(pool.put),
+  texts: [],
+  stmts: [],
+)
 
 pub fn sq_take(ffi: Foreign, pool: Slots, wait: Duration) -> Slot {
   select {
@@ -341,9 +360,7 @@ pub fn sq_close_all(ffi: Foreign, pool: Slots, wait: Duration) -> Unit {
   for _ in 0..<pool.size {
     select {
       item from pool.take => match item {
-        Some(raw) => {
-          let _ = sqlite3_close_v2(raw)
-        }
+        Some(raw) => { let _ = sqlite3_close_v2(raw) }
         None => {}
       }
       closed => break

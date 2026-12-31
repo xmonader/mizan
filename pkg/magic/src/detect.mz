@@ -38,9 +38,13 @@ foreign "C" lib "c" {
 }
 
 const FLAGS_DESCRIPTION: Int = 0
+
 const FLAGS_MIME_TYPE: Int = 16
+
 const FLAGS_ENCODING: Int = 1024
+
 const CLOEXEC: Int = 1
+
 const CHUNK: Int = 65_536
 
 // The largest input `Magic.file` reads and `Magic.identify` looks at.
@@ -120,9 +124,7 @@ fn failure(ffi: Foreign, handle: Ptr[Unit]) -> String {
 
 fn open_cookie(ffi: Foreign, database: Option[String]) -> Result[Cookie, MagicError] {
   let handle = magic_open(FLAGS_DESCRIPTION)
-  if handle.is_null() {
-    return Err(MagicUnavailable(detail: "magic_open failed"))
-  }
+  if handle.is_null() { return Err(MagicUnavailable(detail: "magic_open failed")) }
   let cookie = Cookie(handle: handle, ffi: ffi)
   let status = match database {
     Some(path) => {
@@ -133,23 +135,17 @@ fn open_cookie(ffi: Foreign, database: Option[String]) -> Result[Cookie, MagicEr
     }
     None => magic_load(cookie.handle, database: magic_getpath(Ptr.null(), action: 0))
   }
-  if status != 0 {
-    return Err(MagicDatabase(detail: failure(ffi, handle: cookie.handle)))
-  }
+  if status != 0 { return Err(MagicDatabase(detail: failure(ffi, handle: cookie.handle))) }
   Ok(cookie)
 }
 
 // An anonymous file holding the first `MAX_INPUT` bytes of `data`.
 fn memory_file(ffi: Foreign, data: Bytes) -> Result[MemoryFile, MagicError] {
   let fd = c_memfd("magic", flags: CLOEXEC)
-  if fd < 0 {
-    return Err(MagicUnavailable(detail: "memfd_create failed"))
-  }
+  if fd < 0 { return Err(MagicUnavailable(detail: "memfd_create failed")) }
   let file = MemoryFile(fd: fd, ffi: ffi)
   let address = c_alloc(CHUNK)
-  if address == 0 {
-    return Err(MagicUnavailable(detail: "out of memory"))
-  }
+  if address == 0 { return Err(MagicUnavailable(detail: "out of memory")) }
   let buffer = Buffer(address: address, ffi: ffi)
   let total = data.len().min(MAX_INPUT)
   var start = 0
@@ -169,9 +165,7 @@ fn memory_file(ffi: Foreign, data: Bytes) -> Result[MemoryFile, MagicError] {
     var written = 0
     while written < size {
       let n = c_write(file.fd, address: buffer.address + written, count: size - written)
-      if n <= 0 {
-        return Err(MagicUnavailable(detail: "cannot write the anonymous file"))
-      }
+      if n <= 0 { return Err(MagicUnavailable(detail: "cannot write the anonymous file")) }
       written += n
     }
     start += size
@@ -184,9 +178,7 @@ fn ask(ffi: Foreign, cookie: Cookie, file: MemoryFile, flags: Int) -> Result[Str
     return Err(MagicUnavailable(detail: "cannot prepare the query"))
   }
   let p = magic_descriptor(cookie.handle, fd: file.fd)
-  if p.is_null() {
-    return Err(MagicFailed(detail: failure(ffi, handle: cookie.handle)))
-  }
+  if p.is_null() { return Err(MagicFailed(detail: failure(ffi, handle: cookie.handle))) }
   Ok(c_text(p, empty: ""))
 }
 
@@ -231,11 +223,7 @@ impl Magic {
   }
 
   // One result for each input, with one handle for all of them.
-  pub fn identify_all(
-    self,
-    ffi: Foreign,
-    inputs: List[Bytes],
-  ) -> Result[List[Result[FileType, MagicError]], MagicError] {
+  pub fn identify_all(self, ffi: Foreign, inputs: List[Bytes]) -> Result[List[Result[FileType, MagicError]], MagicError] {
     let cookie = open_cookie(ffi, database: self.database)?
     var out: List[Result[FileType, MagicError]] = []
     for data in inputs {
@@ -245,16 +233,28 @@ impl Magic {
   }
 
   // What libmagic says `data` is, in words.
-  pub fn description(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
-    one(ffi, database: self.database, data: data, flags: FLAGS_DESCRIPTION)
+  pub fn description(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] = one(
+    ffi,
+    database: self.database,
+    data: data,
+    flags: FLAGS_DESCRIPTION,
+  )
 
   // The MIME type of `data`, such as `image/png`.
-  pub fn mime_type(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
-    one(ffi, database: self.database, data: data, flags: FLAGS_MIME_TYPE)
+  pub fn mime_type(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] = one(
+    ffi,
+    database: self.database,
+    data: data,
+    flags: FLAGS_MIME_TYPE,
+  )
 
   // The character encoding of `data`, such as `us-ascii` or `binary`.
-  pub fn encoding(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
-    one(ffi, database: self.database, data: data, flags: FLAGS_ENCODING)
+  pub fn encoding(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] = one(
+    ffi,
+    database: self.database,
+    data: data,
+    flags: FLAGS_ENCODING,
+  )
 
   // The type of the file at `path`, read through `fs`. A directory and an empty file get the
   // answers of the `file` command.
@@ -264,11 +264,11 @@ impl Magic {
       Err(e) => return Err(MagicRead(cause: e))
     }
     if info.is_dir {
-      return Ok(FileType(description: "directory", mime_type: "inode/directory", encoding: "binary"))
+      return Ok(
+        FileType(description: "directory", mime_type: "inode/directory", encoding: "binary"),
+      )
     }
-    if info.size > MAX_INPUT {
-      return Err(MagicTooLarge(size: info.size))
-    }
+    if info.size > MAX_INPUT { return Err(MagicTooLarge(size: info.size)) }
     let data = match fs.read_bytes(path) {
       Ok(d) => d
       Err(e) => return Err(MagicRead(cause: e))
