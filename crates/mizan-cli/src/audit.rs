@@ -1,6 +1,7 @@
 //! `mizan audit [project]`: the trust base of a project. Lists every trusted package and
 //! module, every foreign function with the contract `mizan prove` assumes for it, `--unchecked`
 //! usage, and the capability kinds each dependency uses and is allowed.
+use mizan_syntax::ast::CSource;
 use mizan_syntax::ast::ItemKind;
 use mizan_syntax::SourceMap;
 use std::fmt::Write as _;
@@ -68,10 +69,18 @@ pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax
     for (m, name) in project.modules.iter().zip(&project.names) {
         for it in &m.items {
             let ItemKind::Fn(f) = &it.kind else { continue };
-            let Some(lib) = &f.foreign else { continue };
+            let (Some(lib), Some(sig)) = (&f.foreign, f.cabi.as_deref()) else { continue };
             any = true;
-            let ps: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, p.ty.as_ref().map(|t| sm.snippet(t.span).to_string()).unwrap_or_default())).collect();
-            let ret = f.ret.as_ref().map(|t| format!(" -> {}", sm.snippet(t.span))).unwrap_or_default();
+            // The C parameters as declared: `out` and lengths change what may be written where.
+            let ps: Vec<String> = sig.params.iter().map(|p| {
+                let t = sm.snippet(p.ty.span);
+                match p.source {
+                    CSource::Out => format!("out {}: {t}", p.name),
+                    CSource::Len(i) => format!("{}: {t} = len({})", p.name, f.params.get(i).map_or("?", |x| x.name.as_str())),
+                    CSource::Arg(_) => format!("{}: {t}", p.name),
+                }
+            }).collect();
+            let ret = sig.ret.as_ref().map(|t| format!(" -> {}", sm.snippet(t.span))).unwrap_or_default();
             let sym = f.symbol.as_ref().map(|s| format!(", symbol \"{s}\"")).unwrap_or_default();
             let _ = writeln!(o, "  {name}.{}({}){ret}  [C, lib \"{lib}\"{sym}]", f.name, ps.join(", "));
             for r in &f.requires {
@@ -87,6 +96,18 @@ pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax
     }
     if !any {
         o.push_str("  none\n");
+    }
+    let constants: Vec<String> = project.modules.iter().zip(&project.names).flat_map(|(m, name)| {
+        m.items.iter().filter_map(move |it| {
+            let ItemKind::Fn(f) = &it.kind else { return None };
+            let (None, Some(sig), Some(body)) = (&f.foreign, f.cabi.as_deref(), &f.body) else { return None };
+            let checked = sig.header.as_ref().map_or("not checked: the block names no header".to_string(), |h| format!("checked against {h} when built"));
+            Some(format!("  {name}.{} = {}  [{checked}]\n", f.name, mizan_check::ffi::const_value(body)?))
+        })
+    }).collect();
+    if !constants.is_empty() {
+        o.push_str("\nforeign constants:\n");
+        constants.iter().for_each(|c| o.push_str(c));
     }
     o.push_str("\nexported functions:\n");
     any = false;
