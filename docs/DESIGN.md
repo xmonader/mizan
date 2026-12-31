@@ -510,7 +510,7 @@ fn build_report(db: Db, net: Net.Client) -> Result[Report, ReportError] {
 - If one task fails or panics, the scope cancels its siblings and returns the first error. Errors are never lost.
 - `s.spawn_isolated(f)` contains a panic instead: `join` gives `Result[T, TaskPanic]`, the siblings go on, and the panic is written to stderr whether or not the task is joined. Its cancellation is not contained (docs/parallel.md).
 - Every scope states a deadline. `deadline: none` is allowed but must be written, so an unbounded wait is a visible decision.
-- Cancellation is cooperative and checked at every suspension point; `defer` and resource drops run on cancellation.
+- Cancellation is cooperative and checked at every suspension point; `defer` and resource drops run on cancellation. A deadline that passes, and a task that fails, end every wait in the scope and in the scopes inside it at once; code that only computes is stopped at its next wait (docs/parallel.md, "What ends a wait").
 - Closures given to `spawn` capture by value. They can hold capabilities and immutable data, never a `var` of the parent.
 - Long-lived background work uses `Supervisor`, a capability created in `main` that owns tasks with a restart policy (Erlang-style), so nothing is ever detached.
 
@@ -539,7 +539,7 @@ let r = inv.ask(reserve(sku: a, qty: 3))?          // from a task: waits, bounde
 
 - An actor owns its state; nothing outside can read or write it.
 - Handlers run to completion, one at a time. A handler cannot `ask` another actor or wait on a channel; it can `send`, or start work in a scope whose result comes back as a message. So handlers never interleave and never block, and the actor `invariant` (like an Ada protected object) is checked after each handler.
-- `ask` is available only from tasks, returns `Result[T, AskError]`, and is bounded by the enclosing deadline.
+- `ask` is available only from tasks, returns `Result[T, AskError]`, and is bounded by the enclosing deadline. A handler that has started runs to completion, bounded by the deadline of the scope that started the actor.
 - Mailboxes are bounded. A full mailbox makes `send` suspend the sender (backpressure) or return `Full` with `try_send`.
 
 ### Channels

@@ -60,7 +60,7 @@ Not deterministic:
 - Which arm of a `select` fires when several channels are ready, the order of values from
   different senders on one channel, and the order of messages from different tasks to one actor.
 - Where a task notices cancellation: CPU-bound code is not interrupted, only blocking operations
-  fail.
+  fail ([What ends a wait](#what-ends-a-wait)).
 - Whether a program that deadlocks only under some interleavings deadlocks on a given run.
 
 Differences from the deterministic schedule that a program can observe:
@@ -68,11 +68,8 @@ Differences from the deterministic schedule that a program can observe:
 - `s.spawn(f)` queues the task and returns at once. In the deterministic schedule the new task runs
   first until it blocks or finishes, and a panic it raises before blocking is raised by `spawn`; in
   the parallel schedule that panic is reported by `join` or at the end of the scope.
-- A failed task cancels its siblings at once, not only when the scope's body reaches its end. When
-  the body itself fails only because of that (it joined a cancelled task, or it deadlocked waiting
-  for the failed task), the scope reports the task's panic, the cause.
-- An `ask` waiting for its reply is not cancelled; the task notices cancellation at its next
-  blocking operation.
+- An `ask` may have to wait for an actor that is busy on another worker. In the deterministic
+  schedule it never waits: the asking task runs the handler itself.
 
 Every conformance program that uses tasks, channels or actors ends the same way (exit code and
 panic message) in both schedules; `concurrent_programs_end_alike` in
@@ -99,8 +96,7 @@ panic message) in both schedules; `concurrent_programs_end_alike` in
 - **Deadlock** is detected by the last worker to go idle: no worker runs a task, no task is ready
   and none waits for a timeout, but some task waits. Every waiting task is then woken with the
   report, as in the deterministic schedule.
-- **Timeouts** (`select ... after`): idle workers sleep until the earliest timed wait. Deadlines are
-  checked at scope operations, as before.
+- **Timeouts** (`select ... after`) and deadlines: idle workers sleep until the earliest one.
 - **Actors.** A message is queued under the lock; if no handler of that actor is running, the
   sender runs the queued handlers itself, without the lock, one at a time. An `ask` whose actor is
   busy on another worker waits for its reply slot to be filled.
@@ -159,12 +155,57 @@ scheduler), now fixed.
 - `contained_panics_leak_nothing`: see "Memory" above.
 - `schedule_flag_and_variable`: `--schedule deterministic` and `MIZAN_SCHEDULE`.
 
+## What ends a wait
+
+Every wait ends at the earliest deadline of the scopes around it: `sleep`, `yield_now`, `select` (also
+before its own `after`), `recv`, `send` to a full channel, `join`, `ask`, standard input, sockets,
+`net.lookup`, `Child.wait` and `Command.output`, `File.lock`, `Watcher.wait` and `Signals.wait`. The
+waiting task wakes at once and panics with `scope deadline of 5s exceeded`, at the place where it
+waited; what it holds drops. Tasks that wait under the same deadline wake in the order of their
+creation. An operation that can finish without waiting does so, also after the deadline.
+
+```mizan
+fn main(sys: System) -> Unit {
+  let (tx, rx) = channel[Int](capacity: 1)
+  scope(deadline: 200.millis) { _ =>
+    select {
+      n from rx => sys.out.print_line("${n}")
+      after 1.minutes => sys.out.print_line("nothing came")
+    }
+  }
+  tx.close()
+}
+```
+
+This ends after 200 ms with the panic of the scope.
+
+A task that panics ends the waits of its siblings in the same way, and what the scope's body waits for,
+also in scopes that the body has opened inside: they fail with `task cancelled: another task of its
+scope failed`, and the scope reports the panic of the task, the cause.
+
+- **Code that computes is not interrupted.** A task that never waits runs on past the deadline. It is
+  stopped at its next wait; the scope's body also at the next `s.spawn` or other operation of the
+  scope, and the scope reports the deadline when it ends. A long loop that calls `clock.yield_now()`
+  now and then can be stopped there.
+- **Actor handlers run to completion.** An `ask` that waits for a busy actor ends with the deadline of
+  the task that asks, and the message is handled all the same. Once the asking task runs the handler
+  itself, it does so to the end: stopping it halfway would break the actor for everyone. A handler
+  that sleeps is bounded by the deadline of the scope that started the actor, which fails the actor.
+- **An isolated task** whose surrounding scope has reached its deadline is cancelled, not contained;
+  the scope reports the deadline.
+- **A deadlock is reported at once**, not when the deadline passes: if every task is blocked and none
+  has a timeout of its own, waiting longer changes nothing.
+- **A fake clock** counts the deadline in its own time, from the start of the scope: `sleep` moves the
+  clock at most to the deadline, and panics there if it was asked for more. `advance` is not a wait
+  and moves the clock as far as it is told.
+
 ## Sleeping and yielding
 
 `clock.sleep(d)` on the real clock stops only the task that calls it: the others run meanwhile, so
 twenty tasks that sleep 100 ms take about 100 ms. `clock.yield_now()` lets the tasks that are ready
 run and then goes on. A cancelled task fails at both, as at any operation that waits. An actor handler
-cannot block, so there `sleep` stops its whole thread and `yield_now` does nothing. A fake clock's
+cannot block, so there `sleep` stops its whole thread (which keeps its other tasks waiting) and
+`yield_now` does nothing. A fake clock's
 `sleep` moves its time and does not switch tasks; `yield_now` on it does.
 
 In the deterministic schedule sleeping tasks wake one at a time in the order of logical times: a sleep

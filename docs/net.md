@@ -113,7 +113,8 @@ cancelling a scope ends its tasks' waits at once. Connecting (name resolution pl
 handshake) runs on a helper OS thread. An actor handler cannot block, so it cannot do socket
 I/O. Interleavings that depend on network timing are, of course, not deterministic.
 
-A scope's `deadline` reaches its sockets: an operation that is still waiting when it passes (a
+A scope's `deadline` reaches its sockets, as it ends every wait
+([parallel.md](parallel.md#what-ends-a-wait)): an operation that is still waiting when it passes (a
 connect, an accept, a read, a write, in the scope's body or in its tasks) panics with `scope
 deadline of 5s exceeded`, the scope's own panic. The earliest deadline of the scopes around it
 counts. A socket's `set_timeout` and `set_deadline`, when earlier, still return `NetTimeout`.

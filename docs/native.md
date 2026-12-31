@@ -163,13 +163,14 @@ said otherwise.
   on (channel ids, or `2^40 + task id`) and hands the baton to the first ready task; a send, receive,
   close or finishing task moves the tasks waiting on it to the back of the queue. `select ... after d`
   waits with a deadline; when nothing can run and only timed waits remain the runtime sleeps until the
-  earliest one. When nothing can run at all, every waiting task is woken with
+  earliest one. The deadline of the scopes around a task wakes it from any wait
+  ([parallel.md](parallel.md#what-ends-a-wait)). When nothing can run at all, every waiting task is woken with
   `deadlock: every task is blocked` and one note per task, as in the interpreter. In the parallel
   schedule the same coroutines run on a pool of worker threads (`MIZAN_THREADS`, else the cores), a
   spawn queues the new task, and a started task stays on its worker.
 - **Scopes.** The scope body is compiled inline under a panic catcher; `return` and `?` inside it
-  give the scope's value. At the end of the scope the runtime cancels the unfinished tasks if the
-  body or any task failed, waits for every task, then reports, in the interpreter's order, the body's
+  give the scope's value. A task that fails cancels its siblings and ends what the body waits for. At
+  the end of the scope the runtime cancels the unfinished tasks if the body failed, waits for every task, then reports, in the interpreter's order, the body's
   panic, a deadlock, the first task panic in spawn order, an unobserved actor failure, and an exceeded
   deadline. The call-depth counter, the active catcher and the actor-handler depth are saved and
   restored per task on every switch.
@@ -272,7 +273,6 @@ Every check stays on: overflow, bounds, contracts, copy on write.
   expected to work but has not been run ([platforms.md](platforms.md)).
 - In the parallel schedule a started task never moves to another worker, and nothing preempts a
   CPU-bound task (docs/parallel.md, "Not done").
-- The scope's `deadline` is not passed down to socket operations (as in the interpreter).
 - A task's stack is 64 MiB (the main program's is 1 GiB): recursion close to the 10 000-call limit
   inside a task with very large frames could overflow it.
 - Per-type layouts in memory: list elements, record fields and captured values stay 16-byte tagged words,

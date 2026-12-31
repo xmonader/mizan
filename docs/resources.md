@@ -154,9 +154,10 @@ closure passed to `spawn` or `spawn_isolated`: it moves the named resources into
 ends. A second task naming the same resource, or a use after the spawn, is `M0480`. A borrowed
 binding (a parameter without `sink`) cannot move into a task (`M0481`).
 
-Cancellation: when a scope fails (a task or the body panicked, or the deadline passed at a scope
-operation), it cancels its unfinished tasks. A cancelled task fails at its next blocking point
-(`recv`, a `send` to a full channel, `select`, `join`); that failure unwinds the task like a panic,
+Cancellation: when a scope fails (a task or the body panicked, or the deadline passed), it cancels
+its unfinished tasks. A cancelled task fails where it waits, or at its next blocking point
+(`recv`, a `send` to a full channel, `select`, `join`, `sleep`,
+[and others](parallel.md#what-ends-a-wait)); that failure unwinds the task like a panic,
 so the resources it owns drop there, once, last declared first, before the scope re-raises the first
 failure. A task that never blocks again runs to its end and drops normally. A task cancelled before
 it started does not run, but the resources moved into it drop (`332_*`).

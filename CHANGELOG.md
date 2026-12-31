@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- The deadline of a scope ends every wait inside it at once: `sleep`, `select`, channels, `join`,
+  `ask`, child processes, file locks, watchers. So does a task that fails, for its siblings and the
+  body of the scope. A fake clock counts deadlines in its own time.
 - `std.csv` parses two and a half times as fast.
 - `std.json` parses twice and writes two and a half times as fast.
 - Base64 encoding and decoding are three to four times as fast.
