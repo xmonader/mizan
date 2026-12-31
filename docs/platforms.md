@@ -126,8 +126,8 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
   [stdlib.md](stdlib.md), "File systems".
 - TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
 - Native builds are complete on Linux and macOS. On Windows the C backend compiles a
-  program that uses neither the OS capabilities (`Fs` beyond `FsRead.read_text`, `Env`, `Clock`,
-  `Rng`, `SecureRandom`, `Process`, `Signals`, stdin, open files) nor Unix sockets; any of
+  program that uses neither `Fs` beyond `FsRead.read_text`, open files, `Process`, stdin nor
+  Unix sockets; any of
   those is refused with `M1004` when the program is built. The differential test
   skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
 - The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
@@ -156,17 +156,20 @@ The text of a system error is that of Windows, as under `mizan run`. The TLS lib
 for the `gnu` target, so a `mizan` built with the MSVC toolchain needs
 `rustup target add x86_64-pc-windows-gnu`; without it TLS is rejected with `M1004`.
 
+### Capabilities in native Windows builds
+
+`sys.clock`, `sys.rng`, `sys.random` (from `BCryptGenRandom`), `sys.env` and `sys.signals` work,
+with their fakes. As on Windows generally, the names of environment variables compare without
+regard to case. A request to stop is Ctrl-C or Ctrl-Break in the console; a second one ends the
+program.
+
 ### What a native Windows build refuses
 
 | What | Refused | Why |
 | --- | --- | --- |
 | Unix sockets (`listen_unix`, `connect_unix`, `under`) | `M1004` | not written over Winsock |
-| `sys.random` (`SecureRandom`: keys, password salts, tokens) | `M1004` | the runtime reads randomness with `getrandom`/`getentropy` |
-| `sys.clock`, `sys.rng` | `M1004` | they are part of `os.c`, which is compiled on Unix only |
-| `sys.env` | `M1004` | the same; Windows names are UTF-16 and compare without regard to case |
 | `Fs` beyond `FsRead.read_text`, open files (`std.file`), `std.watch` | `M1004` | POSIX descriptors, `openat`-style confinement, `fcntl` locks and `fsync` |
 | `sys.process` | `M1004` | `posix_spawn`, process groups and Unix signals |
-| `sys.signals` | `M1004` | `sigaction` |
 | `sys.stdin` | `M1004` | read with `poll`, so that a task that waits for input lets others run |
 | `--lib` with TLS | `M1004` | on every system |
 | `--backend llvm` | refused | the bridge needs the System V x86-64 or AAPCS64 calling convention |
@@ -178,9 +181,9 @@ Program arguments are read in the system's code page, not as UTF-8.
 
 The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in order:
 
-1. `os.c` (1300), `file.c` (400): the largest part, mostly new code: `CreateProcessW` with
-   argument quoting, the `W` file functions from UTF-8, `LockFileEx`, `FlushFileBuffers`,
-   `SetConsoleCtrlHandler`. Confinement needs the name rules above and
+1. `os.c`, `file.c` (400), `proc.c`: the largest part, mostly new code: `CreateProcessW` with
+   argument quoting, the `W` file functions from UTF-8, `LockFileEx`, `FlushFileBuffers`.
+   Confinement needs the name rules above and
    `GetFinalPathNameByHandleW`, with their own tests.
 2. `main` must read the arguments with `wmain` to get them as UTF-8. `crypto.c` and `std.c` are
    plain C and should not change.

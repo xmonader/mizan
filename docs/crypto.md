@@ -81,6 +81,6 @@ as DER or raw, Ed25519). RSA keys made elsewhere must have 2048 to 8192 bits.
 
 ## Targets
 
-The ciphers and private keys run in the interpreter and in C and LLVM executables on Unix.
-They are refused at build time (`M1004`) on Windows and WebAssembly; hashes, HMAC, HKDF and
+The ciphers and private keys run in the interpreter and in C and LLVM executables on Unix
+and Windows. They are refused at build time (`M1004`) on WebAssembly; hashes, HMAC, HKDF and
 `InsecureMd5` run everywhere.

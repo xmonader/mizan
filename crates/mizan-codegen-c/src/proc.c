@@ -1,7 +1,7 @@
 /* ----- child processes behind `Command` (docs/process.md) -----
  * The interpreter has the same in proc.rs; change both together. */
 #ifndef __wasm__
-#if MZ_OS_CAPS
+#if MZ_OS_CAPS && !defined(MZ_WIN)
 typedef struct MzProc {
     pid_t pid; /* 0: a fake */
     int group, done;

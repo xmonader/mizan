@@ -151,8 +151,8 @@ fn strip_warnings(stderr: &str) -> String {
     out
 }
 
-/// On Windows the C backend has tasks and networking but no OS capabilities and no Unix sockets
-/// (docs/platforms.md): a program without those builds and behaves as under `mizan run`, one that needs them is refused
+/// On Windows the C backend has tasks, networking and some OS capabilities but no `Fs`, processes,
+/// standard input or Unix sockets (docs/platforms.md): a program without those builds and behaves as under `mizan run`, one that needs them is refused
 /// with one diagnostic when it is built.
 #[test]
 fn windows_native_builds() {
@@ -172,6 +172,8 @@ fn windows_native_builds() {
         "crates/mizan-codegen-c/tests/programs/enum_values.mz",
         "tests/stdlib/100_net_tcp_tasks.mz",
         "tests/stdlib/91_tls_loopback.mz",
+        "tests/stdlib/92_https_loopback.mz",
+        "tests/stdlib/503_tasks_sleep_yield.mz",
     ];
     for name in programs {
         match check(&root().join(name), &tmp) {

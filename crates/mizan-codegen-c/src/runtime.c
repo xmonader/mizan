@@ -2629,7 +2629,7 @@ BI(out_width) {
     return mz_none();
 }
 /* the OS capabilities (os.c) exist on Unix only */
-#if !((defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__))
+#if !((defined(__unix__) || defined(__APPLE__) || defined(MZ_WIN)) && !defined(__wasm__))
 #define MZ_OS_CAPS 0
 #else
 #define MZ_OS_CAPS 1

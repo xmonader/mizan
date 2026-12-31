@@ -117,7 +117,7 @@ pub fn borrows_param(_d: &FnDecl, p: &Param) -> bool {
 
 /// Is `m` a built-in this backend can compile (`mz_b_<m>` in the runtime)?
 pub fn has_builtin(m: &str) -> bool {
-    (BUILTINS.contains(&m) && !(cfg!(windows) && os_capability(m).is_some())) || (tls_available() && TLS_BUILTINS.contains(&m))
+    (BUILTINS.contains(&m) && !(cfg!(windows) && windows_os_missing(m).is_some())) || (tls_available() && TLS_BUILTINS.contains(&m))
 }
 
 /// What the OS built-in `m` (os.c) belongs to, for the targets that do not have it: Windows
@@ -138,6 +138,12 @@ pub fn os_capability(m: &str) -> Option<&'static str> {
     .iter()
     .find(|(p, _)| m.starts_with(p))
     .map(|(_, what)| *what)
+}
+
+/// What a Windows executable lacks of what `os_capability` names.
+fn windows_os_missing(m: &str) -> Option<&'static str> {
+    let there = ["clock_", "rng_", "secure_", "env_", "signals_"].iter().any(|p| m.starts_with(p));
+    os_capability(m).filter(|_| !there)
 }
 
 /// What a Windows executable cannot do yet, of the built-ins that `os_capability` does not
@@ -733,7 +739,7 @@ pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs
 pub(crate) fn windows_link_args() -> &'static [&'static str] {
     // MinGW's thread-local variables come from its pthread library: linked statically, the
     // executable needs no DLL of the compiler to run.
-    if cfg!(windows) { &["-static", "-lws2_32"] } else { &[] }
+    if cfg!(windows) { &["-static", "-lws2_32", "-lbcrypt"] } else { &[] }
 }
 
 /// Built-in methods the wasm target rejects, with their diagnostic code and description.
@@ -4074,7 +4080,7 @@ impl<'a> Gen<'a> {
         }
         // A built-in written in Mizan over an OS capability is rejected as that built-in where
         // the capability does not exist.
-        let missing = matches!(res, Res::Builtin(m) if cfg!(windows) && os_capability(m).is_some());
+        let missing = matches!(res, Res::Builtin(m) if cfg!(windows) && windows_os_missing(m).is_some());
         if let Some((name, targs)) = self.info.ann.core_calls.get(&e.id).filter(|_| !missing) {
             let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
             let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
@@ -4094,7 +4100,7 @@ impl<'a> Gen<'a> {
                 self.call_value(e, f, args)
             }
             Res::StaticBuiltin(m) => {
-                if !STATIC_BUILTINS.contains(&m.as_str()) || (cfg!(windows) && os_capability(m.as_str()).is_some()) {
+                if !STATIC_BUILTINS.contains(&m.as_str()) || (cfg!(windows) && windows_os_missing(m.as_str()).is_some()) {
                     return self.unsup("M1004", e.span, &format!("the built-in function `{m}`"));
                 }
                 // The bytes of a literal are part of the program, made once.
@@ -4339,7 +4345,7 @@ impl<'a> Gen<'a> {
                 if self.wasm {
                     return self.wasm_unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
                 }
-                if cfg!(windows) {
+                if cfg!(windows) && matches!(b.as_str(), "sys_stdin" | "sys_process") {
                     return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
                 }
                 let t = self.tmp();

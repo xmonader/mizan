@@ -6,7 +6,8 @@
  * a counted `T_OS` object, so copies share the state and it is freed with the last copy. State
  * that changes has its own mutex: tasks of the parallel schedule may share a capability.
  * Error texts follow Rust's `std::io::Error` display, as in net.c. On wasm32-wasi
- * only `FsRead.read_text` exists; the compiler rejects the other built-ins (M1004). */
+ * only `FsRead.read_text` exists, and on Windows that and `Clock`, `Rng`, `SecureRandom`, `Env`
+ * and `Signals`; the compiler rejects the other built-ins (M1004). */
 
 /* The records and `FsError` variants built here, in `OS_DESCS` order (lib.rs); set by the
  * generated program's init. */
@@ -52,6 +53,9 @@ static V mz_fs_errno(const MzS *path, int e) {
 
 #if MZ_OS_CAPS
 
+#ifdef MZ_WIN
+#include <bcrypt.h>
+#else
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -78,6 +82,7 @@ extern char **environ;
 #if defined(__linux__)
 extern int pipe2(int[2], int);
 #endif
+#endif /* !MZ_WIN */
 
 static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
     int c = memcmp(a, b, an < bn ? an : bn);
@@ -367,7 +372,10 @@ static V mz_b_rng_next_u64(V r, V a0, V a1, const char *site) {
 /* `n` bytes from the kernel. There is no weaker source to fall back on: without it, panic. */
 static void mz_os_random(unsigned char *p, int64_t n, const char *site) {
     while (n) {
-#ifdef __linux__
+#ifdef MZ_WIN
+        ULONG k = n > 1 << 20 ? 1 << 20 : (ULONG)n;
+        if (BCryptGenRandom(NULL, p, k, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) k = 0;
+#elif defined(__linux__)
         ssize_t k = getrandom(p, n > 1 << 20 ? 1 << 20 : (size_t)n, 0);
         if (k < 0 && errno == EINTR) continue;
 #else
@@ -451,6 +459,62 @@ static V mz_s_env_fake(V a0, V a1, const char *site) {
     }
     return mz_obj(T_OS, o);
 }
+#ifdef MZ_WIN
+/* The environment of Windows is UTF-16, and `GetEnvironmentVariableW` compares names without
+ * regard to case. */
+static wchar_t *mz_win_wide(const char *s, size_t n) {
+    int k = n ? MultiByteToWideChar(CP_UTF8, 0, s, (int)n, NULL, 0) : 0;
+    wchar_t *w = mz_galloc(((size_t)k + 1) * sizeof *w);
+    if (k) MultiByteToWideChar(CP_UTF8, 0, s, (int)n, w, k);
+    w[k] = 0;
+    return w;
+}
+/* `n` UTF-16 units as UTF-8 in `*out`; 0 when they are not valid UTF-16. */
+static int mz_win_narrow(const wchar_t *w, size_t n, MzS *out) {
+    int k = n ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)n, NULL, 0, NULL, NULL) : 0;
+    if (n && !k) return 0;
+    out->p = mz_galloc((size_t)k + 1);
+    if (k) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)n, out->p, k, NULL, NULL);
+    out->p[k] = 0;
+    out->n = (size_t)k;
+    return 1;
+}
+static V mz_win_getenv(const char *k, size_t kn) {
+    if (!kn || mz_has_nul(k, kn) || memchr(k, '=', kn)) return mz_none();
+    wchar_t *name = mz_win_wide(k, kn), *w = NULL;
+    DWORD room = 256, got;
+    for (;;) {
+        w = mz_grealloc(w, room * sizeof *w);
+        SetLastError(0);
+        got = GetEnvironmentVariableW(name, w, room);
+        if (got < room) break;
+        room = got;
+    }
+    V out = mz_none();
+    MzS v;
+    if ((got || GetLastError() != ERROR_ENVVAR_NOT_FOUND) && mz_win_narrow(w, got, &v)) {
+        out = mz_some(mz_str(v.p, (int64_t)v.n));
+        free(v.p);
+    }
+    free(w); free(name);
+    return out;
+}
+/* The environment as `name=value` strings in UTF-8, ending with NULL. */
+static char **mz_win_environ(const char *site) {
+    wchar_t *block = GetEnvironmentStringsW();
+    size_t n = 0, cap = 16;
+    char **out = mz_galloc(cap * sizeof *out);
+    for (const wchar_t *e = block; e && *e; e += wcslen(e) + 1) {
+        MzS s;
+        if (!mz_win_narrow(e, wcslen(e), &s)) mz_panic(site, "an environment variable is not valid UTF-8");
+        if (n + 2 > cap) { cap *= 2; out = mz_grealloc(out, cap * sizeof *out); }
+        out[n++] = s.p;
+    }
+    out[n] = NULL;
+    if (block) FreeEnvironmentStringsW(block);
+    return out;
+}
+#endif
 static V mz_b_env_get(V r, V a0, V a1, const char *site) {
     (void)a1; (void)site;
     const char *k = STR(a0)->s; size_t kn = (size_t)STR(a0)->len;
@@ -460,11 +524,15 @@ static V mz_b_env_get(V r, V a0, V a1, const char *site) {
             if (o->env[i].k.n == kn && !memcmp(o->env[i].k.p, k, kn)) return mz_some(mz_str(o->env[i].v.p, (int64_t)o->env[i].v.n));
         return mz_none();
     }
+#ifdef MZ_WIN
+    return mz_win_getenv(k, kn);
+#else
     // No name holds a `=`; some systems (macOS) would ignore what follows it.
     const char *v = mz_has_nul(k, kn) || memchr(k, '=', kn) ? NULL : getenv(k);
     /* `std::env::var` fails on a value that is not UTF-8 */
     if (!v || !mz_utf8_valid((const unsigned char *)v, (int64_t)strlen(v))) return mz_none();
     return mz_some(mz_cstr(v));
+#endif
 }
 static V mz_b_env_vars(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1;
@@ -474,6 +542,9 @@ static V mz_b_env_vars(V r, V a0, V a1, const char *site) {
         p = mz_galloc((size_t)o->nenv * sizeof *p);
         for (; n < o->nenv; n++) { p[n].k = mz_s_of(o->env[n].k.p, o->env[n].k.n); p[n].v = mz_s_of(o->env[n].v.p, o->env[n].v.n); }
     } else {
+#ifdef MZ_WIN
+        char **mz_environ = mz_win_environ(site);
+#endif
         int64_t all = 0;
         while (mz_environ[all]) all++;
         p = mz_galloc((size_t)all * sizeof *p);
@@ -487,6 +558,10 @@ static V mz_b_env_vars(V r, V a0, V a1, const char *site) {
             p[n].v = mz_s_of(eq + 1, strlen(eq + 1));
             n++;
         }
+#ifdef MZ_WIN
+        for (int64_t i = 0; i < all; i++) free(mz_environ[i]);
+        free(mz_environ);
+#endif
     }
     if (n) qsort(p, (size_t)n, sizeof *p, mz_pair_cmp);
     MzVec *out = mz_vec_new(n);
@@ -588,6 +663,7 @@ static V mz_file_info(int64_t size, int dir, int link) {
     return mz_ok(mz_agg(T_REC, mz_os_desc[OSD_FILEINFO], f));
 }
 
+#ifndef MZ_WIN /* `Fs`, open files and processes are not there yet */
 /* ----- paths ----- */
 /* The path a capability `r` means by `p`: 0 when it escapes the root (`under`). For a real
  * file system `*out` is the path to use; for a fake one, the key. */
@@ -1286,6 +1362,7 @@ BI(read_text) {
     free(p.p);
     return out;
 }
+#endif /* !MZ_WIN */
 static V mz_fs_new(MzStore *store, MzS root, int write, int64_t *counter) {
     MzOs *o = mz_os_new(OK_FS, counter);
     o->store = store; o->root = root; o->write = write;
@@ -1306,6 +1383,7 @@ static V mz_s_fs_fake(V a0, V a1, const char *site) {
     pthread_mutex_init(&s->mu, NULL);
     return mz_fs_new(s, mz_s_of("", 0), 1, &mz_nroot);
 }
+#ifndef MZ_WIN
 #ifdef __linux__
 #include <sys/inotify.h>
 #endif
@@ -1629,6 +1707,11 @@ BI(in_raw) {
     return mz_bool(1);
 }
 
+#else /* MZ_WIN */
+static void mz_file_shut(MzOs *o) { (void)o; }
+static void mz_runner_free(MzRunner *r) { (void)r; }
+#endif
+
 /* ----- `sys` ----- */
 static V mz_sys_stdin(void) { return mz_cap(CAP_IN); }
 static V mz_sys_clock(void) { return mz_cap(CAP_CLOCK); }
@@ -1639,6 +1722,17 @@ static V mz_sys_random(void) { return mz_cap(CAP_RANDOM); }
 /* ----- Signals: a request to stop (SIGINT, SIGTERM), or `Signals.fake` ----- */
 /* Set by the handler, which any thread may run. */
 static int mz_stop_got;
+#ifdef MZ_WIN
+/* Ctrl-C and Ctrl-Break: the first asks, a second one ends the program as usual. */
+static BOOL WINAPI mz_on_console(DWORD event) {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
+    return __atomic_exchange_n(&mz_stop_got, 1, __ATOMIC_SEQ_CST) ? FALSE : TRUE;
+}
+static void mz_stop_watch(void) {
+    static int installed;
+    if (!__atomic_exchange_n(&installed, 1, __ATOMIC_ACQ_REL)) SetConsoleCtrlHandler(mz_on_console, TRUE);
+}
+#else
 static void mz_on_stop(int sig) { (void)sig; __atomic_store_n(&mz_stop_got, 1, __ATOMIC_SEQ_CST); }
 /* Catch the first SIGINT and the first SIGTERM; a second one ends the program as usual. */
 static void mz_stop_install(void) {
@@ -1654,6 +1748,7 @@ static void mz_stop_watch(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, mz_stop_install);
 }
+#endif
 /* 1 when a stop was requested of `r`, watching the real signals from now on. */
 static int mz_stop_requested(V r) {
     if (r.t == T_OS) return __atomic_load_n(&OSO(r)->held, __ATOMIC_SEQ_CST);
@@ -1700,11 +1795,17 @@ static V mz_sys_rng(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     uint64_t t = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
-    return mz_rng_new(t ^ ((uint64_t)getpid() << 32) ^ (uint64_t)__atomic_load_n(&mz_nrng, __ATOMIC_RELAXED));
+#ifdef MZ_WIN
+    uint64_t pid = GetCurrentProcessId();
+#else
+    uint64_t pid = (uint64_t)getpid();
+#endif
+    return mz_rng_new(t ^ (pid << 32) ^ (uint64_t)__atomic_load_n(&mz_nrng, __ATOMIC_RELAXED));
 }
 
-#else
-/* The one file operation of this target. */
+#endif
+#if !MZ_OS_CAPS || defined(MZ_WIN)
+/* The one file operation where `Fs` is not there. */
 BI(read_text) {
     UNUSED;
     if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
@@ -1724,6 +1825,8 @@ BI(read_text) {
     free(p.p); free(b.p);
     return out;
 }
+#endif
+#if !MZ_OS_CAPS
 /* No such capability on this target (the compiler rejects it): nothing here is ever reached. */
 static MzMark *mz_clock_marks(int *n) { *n = 0; return NULL; }
 static void mz_os_free(V v) { free(v.u.o); }

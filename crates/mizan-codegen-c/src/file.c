@@ -3,7 +3,7 @@
  * A port of `mizan-eval/src/filecall.rs`. A `FileHandle` is a `T_OS` object with a descriptor,
  * or with a file of `Fs.fake()`. `File` (std/file.mz) is a resource around it, so one task at a
  * time uses a handle; only the fake store is shared, under its mutex. */
-#if MZ_OS_CAPS
+#if MZ_OS_CAPS && !defined(MZ_WIN)
 
 #include <sys/file.h>
 #if defined(__APPLE__) && !defined(F_FULLFSYNC)
