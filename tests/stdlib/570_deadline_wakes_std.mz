@@ -1,5 +1,6 @@
 // The deadline of a scope ends the waits of the library too: for a child process, a file's lock,
 // a change of a file, a name, and inside an actor. A fake clock counts it in its own time.
+// only: unix
 // expect-output: child: scope deadline of 100ms exceeded
 // expect-output: output: scope deadline of 110ms exceeded
 // expect-output: lock: scope deadline of 120ms exceeded
