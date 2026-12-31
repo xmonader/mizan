@@ -1261,13 +1261,18 @@ what it saw last, which gives the rules:
 | --- | --- |
 | a rename | `Removed` of the old path and `Created` of the new one |
 | made and removed between two looks | nothing |
+| renamed away and back between two looks | nothing |
+| written and then written back as before, between two looks | one `Modified`: the modification time moved |
 | several writes between two looks | one `Modified` |
 | more changes than the system queues | all of them: nothing depends on the system's queue |
 | a rewrite that keeps the size and the modification time | nothing |
 
 `wait(limit)` lets other tasks run. On Linux it sleeps until inotify says something happened
 (and looks every two seconds besides); on macOS and other systems, and on a fake, it looks every
-200 ms. Every look reads the whole tree that is watched, so watch the sources, not a directory of
+200 ms. There is no kqueue: so on macOS a change is seen up to 200 ms late, and what is done and
+undone within those 200 ms (a file made and removed, a file renamed and renamed back) is not seen
+at all. Linux reports what differs when it looks too, but looks within milliseconds of a change.
+Every look reads the whole tree that is watched, so watch the sources, not a directory of
 build outputs.
 
 ## std.binary (*Mizan*, all backends)
