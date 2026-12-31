@@ -44,12 +44,13 @@ impl<'a> Ck<'a> {
             // `message.core_panic()`: how the built-ins written in Mizan stop with their message.
             (Str, "core_panic") if Some(e.span.file) == self.core_file => pure(vec![], Never, "core_panic"),
             // Primitives behind std.crypto; only that module can name them.
-            (Named(s, _), _) if s == "Bytes" && Some(e.span.file) == self.crypto_file && matches!(name, "sha1" | "sha256" | "sha512" | "crc32" | "ct_eq" | "sigverify") => {
+            (Named(s, _), _) if s == "Bytes" && Some(e.span.file) == self.crypto_file && matches!(name, "sha1" | "sha256" | "sha512" | "crc32" | "ct_eq" | "sigverify" | "run") => {
                 let res = format!("crypto_{name}");
                 match name {
                     "crc32" => pure(vec![Int], Int, &res),
                     "ct_eq" => pure(vec![Ty::named("Bytes")], Bool, &res),
                     "sigverify" => pure(vec![Int, Ty::named("Bytes"), Ty::named("Bytes")], Int, &res),
+                    "run" => pure(vec![Int, Ty::named("Bytes"), Ty::named("Bytes")], Ty::option(Ty::named("Bytes")), &res),
                     _ => Some((vec![Ty::named("Bytes"), Int], Unit, true, res)),
                 }
             }

@@ -1,0 +1,122 @@
+// Published vectors for std.crypto: RFC 8439 (2.8.2), draft-irtf-cfrg-xchacha (A.3.1), the GCM
+// specification (test case 16), RFC 7748 (6.1), RFC 8032 (7.1) and RFC 1321 (A.5).
+// expect-output: chacha true
+// expect-output: xchacha true
+// expect-output: aes-gcm true
+// expect-output: tampered Err(Unauthentic) Err(Unauthentic) Err(Unauthentic)
+// expect-output: x25519 true true true
+// expect-output: ed25519 true true
+// expect-output: ed25519 true true
+// expect-output: d41d8cd98f00b204e9800998ecf8427e
+// expect-output: f96b697d7cb7938d525a2f31aaf161d0
+// expect-output: 57edf4a22be3c955ac49da2e2107b67a
+import std.crypto.{SealKey, Cipher, X25519Key, PrivateKey, InsecureMd5, SignatureAlgorithm}
+import std.encoding.{Hex}
+import std.secret.{Secret}
+
+fn unhex(text: String) -> Bytes = match Hex.decode(text) {
+  Ok(data) => data
+  Err(_) => Bytes.empty()
+}
+
+fn opens(sys: System, cipher: Cipher, key: String, sealed: String, associated: String, plain: Bytes) -> Bool {
+  match SealKey.new(cipher, secret: Secret.new(unhex(key))) {
+    Ok(k) => k.open(unhex(sealed), associated: unhex(associated)) == Ok(plain)
+    Err(_) => false
+  }
+}
+
+fn x25519(sys: System, private: String, public: String, peer: String, shared: String) -> Unit {
+  match X25519Key.new(Secret.new(unhex(private))) {
+    Ok(key) => {
+      let agreed = match key.shared_secret(unhex(peer)) {
+        Ok(s) => Hex.encode(s.expose()) == shared
+        Err(_) => false
+      }
+      sys.out.print_line(
+        "x25519 ${Hex.encode(key.public_key()) == public} ${agreed} ${key.shared_secret(Bytes.zeros(32)).is_err()}",
+      )
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
+
+fn ed25519(sys: System, seed: String, public: String, message: String, signature: String) -> Unit {
+  match PrivateKey.from_der(Secret.new(unhex("302e020100300506032b657004220420" + seed))) {
+    Ok(key) => {
+      let spki = Hex.encode(key.public_key().to_der())
+      let made = match key.sign(Ed25519Signature, message: unhex(message)) {
+        Ok(s) => Hex.encode(s) == signature
+        Err(_) => false
+      }
+      sys.out.print_line("ed25519 ${spki == "302a300506032b6570032100" + public} ${made}")
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let sunscreen = Bytes.from_text(
+    "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.",
+  )
+  let aad = "50515253c0c1c2c3c4c5c6c7"
+  let key = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  let chacha = "070000004041424344454647d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"
+  sys.out.print_line(
+    "chacha ${opens(sys, cipher: ChaCha20Poly1305, key: key, sealed: chacha, associated: aad, plain: sunscreen)}",
+  )
+  let xchacha = "404142434445464748494a4b4c4d4e4f5051525354555657bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49"
+  sys.out.print_line(
+    "xchacha ${opens(sys, cipher: XChaCha20Poly1305, key: key, sealed: xchacha, associated: aad, plain: sunscreen)}",
+  )
+  let gcm = opens(
+    sys,
+    cipher: Aes256Gcm,
+    key: "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308",
+    sealed: "cafebabefacedbaddecaf888522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b",
+    associated: "feedfacedeadbeeffeedfacedeadbeefabaddad2",
+    plain: unhex(
+      "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
+    ),
+  )
+  sys.out.print_line("aes-gcm ${gcm}")
+  match SealKey.new(ChaCha20Poly1305, secret: Secret.new(unhex(key))) {
+    Ok(k) => {
+      var damaged = unhex(chacha)
+      damaged.push(0)
+      let short = k.open(Bytes.zeros(5), associated: unhex(aad))
+      sys.out.print_line(
+        "tampered ${k.open(damaged, associated: unhex(aad))} ${k.open(unhex(chacha), associated: Bytes.empty())} ${short}",
+      )
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+  x25519(
+    sys,
+    private: "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    public: "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+    peer: "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+    shared: "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+  )
+  ed25519(
+    sys,
+    seed: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    public: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    message: "",
+    signature: "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+  )
+  ed25519(
+    sys,
+    seed: "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    public: "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+    message: "72",
+    signature: "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+  )
+  for text in [
+    "",
+    "message digest",
+    "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+  ] {
+    sys.out.print_line(Hex.encode(InsecureMd5.hash(Bytes.from_text(text))))
+  }
+}

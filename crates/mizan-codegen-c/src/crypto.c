@@ -199,9 +199,22 @@ BI(crypto_ct_eq) {
 /* `PublicKey` of std.crypto: `mizan-tls` verifies (sigverify.rs), linked with the TLS library. */
 #if defined(MZ_TLS) && !defined(__wasm__)
 int64_t mzt_sigverify(int64_t, const unsigned char *, size_t, const unsigned char *, size_t, const unsigned char *, size_t);
+int mzt_crypto(int64_t, const unsigned char *, size_t, const unsigned char *, size_t, const unsigned char *, size_t, unsigned char **, size_t *);
+void mzt_crypto_free(unsigned char *, size_t);
 static V mz_b_crypto_sigverify(V r, V a0, V a1, V a2, const char *site) {
     BYTES_RECV("sigverify"); NEED(a1.t == T_BYTES && a2.t == T_BYTES, "sigverify");
     MzBytes *m = BYT(a1), *s = BYT(a2);
     return mz_int(mzt_sigverify(mz_toi(a0), (const unsigned char *)B->p, B->len, (const unsigned char *)m->p, m->len, (const unsigned char *)s->p, s->len));
+}
+/* The ciphers and private keys of std.crypto (primitives.rs). */
+static V mz_b_crypto_run(V r, V a0, V a1, V a2, const char *site) {
+    BYTES_RECV("crypto"); NEED(a1.t == T_BYTES && a2.t == T_BYTES, "crypto");
+    MzBytes *x = BYT(a1), *y = BYT(a2);
+    unsigned char *out = NULL;
+    size_t n = 0;
+    if (!mzt_crypto(mz_toi(a0), (const unsigned char *)B->p, B->len, (const unsigned char *)x->p, x->len, (const unsigned char *)y->p, y->len, &out, &n)) return mz_none();
+    V v = mz_bytes_from(out, (int64_t)n);
+    mzt_crypto_free(out, n);
+    return mz_some(v);
 }
 #endif

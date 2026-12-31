@@ -791,7 +791,7 @@ The standard library ships in three tiers, all versioned with the compiler. Core
 | std | `fs`, `net` (TCP, UDP, TLS), `http` client and server (HTTP/1.1, HTTP/2), `time`, `process`, `env`, `cli`, `log`, `json`, `toml`, `csv`, `regex` (linear-time), `unicode`, `crypto` (hashes, AEAD, signatures over audited primitives), `rand`, `concurrency`, `syntax`, `test` and fakes | Total where pure, Checked for I/O |
 | ext | `sql` drivers (Postgres, SQLite), `grpc`, `wasm`, `serde` derives, `bench` | Checked, maintained by the core team |
 
-Crypto primitives come from an audited library through trusted FFI rather than being rewritten; the safe Mizan API on top is proved.
+Crypto primitives come from an audited library through trusted FFI rather than being rewritten; the safe Mizan API on top is proved. (Not so yet: `std.crypto` and `std.tls` use Mizan's own, unaudited Rust code, [crypto.md](crypto.md).)
 
 ## Comparison
 

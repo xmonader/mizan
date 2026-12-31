@@ -1,7 +1,7 @@
-// std.crypto: SHA-256, SHA-512, SHA-1, HMAC (RFC 2104), HKDF (RFC 5869), CRC-32,
-// constant-time comparison and signature verification (RSA, ECDSA, Ed25519). This code has not
-// been independently audited. There are no ciphers, signing, key exchange or random numbers here
-// (docs/DESIGN.md); password hashes are in std.password.
+// std.crypto: hashes (SHA-256, SHA-512, SHA-1), HMAC (RFC 2104), HKDF (RFC 5869), CRC-32,
+// constant-time comparison, authenticated encryption (AES-256-GCM, ChaCha20-Poly1305,
+// XChaCha20-Poly1305), X25519, and keys and signatures for RSA, ECDSA and Ed25519. This code has
+// not been independently audited. Password hashes are in std.password (docs/crypto.md).
 // The block functions and the signature check are built in; buffering, padding, HMAC, HKDF and
 // the reading of keys are below.
 //
@@ -15,6 +15,8 @@ module std.crypto
 
 import std.encoding.{Base64, Base64Url}
 import std.json.{Json}
+import std.rand.{SecureRandom}
+import std.secret.{Secret}
 
 // A hash in progress: `update` adds bytes to it, `finish` gives the digest of everything added so
 // far and leaves the hash as it is. Build one with `Sha256.new()`.
@@ -556,6 +558,9 @@ impl PublicKey {
   // The DER SubjectPublicKeyInfo.
   fn to_der(self) -> Bytes = self.spki
 
+  // The key as a PEM block `PUBLIC KEY`.
+  fn to_pem(self) -> String = cr_pem("PUBLIC KEY", der: self.spki)
+
   // Is `signature` a signature of `message` (the message itself, not its hash) under this key?
   // False also when `alg` does not belong to this kind of key.
   fn verify(self, alg: SignatureAlgorithm, message: Bytes, signature: Bytes) -> Bool = signature.len() <= 1024 and self.spki.sigverify(
@@ -563,4 +568,318 @@ impl PublicKey {
     message,
     signature,
   ) == 1
+}
+
+// ---------------------------------------------------------------- errors
+
+// Why a cipher or a key could not be used. `Unauthentic` is all that is said about data that
+// does not decrypt: wrong key, wrong associated data and damage look the same.
+pub enum CryptoError {
+  Unauthentic
+  BadKey(message: String)
+}
+
+impl CryptoError {
+  // What went wrong, for a person.
+  fn message(self) -> String = match self {
+    Unauthentic => "the data does not decrypt with this key"
+    BadKey(message: m) => m
+  }
+}
+
+// ---------------------------------------------------------------- authenticated encryption
+
+// The ciphers of `SealKey`. All take a key of 32 bytes and add a tag of 16 bytes. The nonce of
+// AES-256-GCM and ChaCha20-Poly1305 has 12 bytes: with random nonces, seal at most 2^32 messages
+// with one key. XChaCha20-Poly1305 has a nonce of 24 bytes and no such limit.
+pub enum Cipher {
+  Aes256Gcm
+  ChaCha20Poly1305
+  XChaCha20Poly1305
+}
+
+// A key that encrypts and authenticates. `seal` makes a new random nonce every time and puts it
+// in front of what it gives, so a nonce is never chosen, and so never repeated, by the caller.
+pub record SealKey {
+  cipher: Cipher
+  secret: Secret[Bytes]
+}
+
+fn cr_cipher(cipher: Cipher) -> Int = match cipher {
+  Aes256Gcm => 1
+  ChaCha20Poly1305 => 2
+  XChaCha20Poly1305 => 3
+}
+
+impl SealKey {
+  // The key made of `secret`, 32 bytes.
+  fn new(cipher: Cipher, secret: Secret[Bytes]) -> Result[SealKey, CryptoError] {
+    if secret.expose().len() != 32 { return Err(BadKey(message: "a key has 32 bytes")) }
+    Ok(SealKey(cipher: cipher, secret: secret))
+  }
+
+  // A new random key.
+  fn generate(cipher: Cipher, random: SecureRandom) -> SealKey = SealKey(
+    cipher: cipher,
+    secret: Secret.new(random.bytes(32)),
+  )
+
+  // The 32 bytes of the key, to store it.
+  fn to_bytes(self) -> Secret[Bytes] = self.secret
+
+  // The nonce, the encrypted `plaintext` and the tag. `associated` is not encrypted and not
+  // part of the result, and `open` needs the same: put there what the message is for.
+  fn seal(self, random: SecureRandom, plaintext: Bytes, associated: Bytes) -> Bytes {
+    let nonce = random.bytes(if self.cipher == XChaCha20Poly1305 { 24 } else { 12 })
+    let sealed = self.secret.expose().run(
+      cr_cipher(self.cipher),
+      associated,
+      nonce.concat(plaintext),
+    )
+    match sealed {
+      Some(out) => out
+      None => Bytes.empty()
+    }
+  }
+
+  // The plaintext of what `seal` gave under this key with the same `associated`.
+  fn open(self, sealed: Bytes, associated: Bytes) -> Result[Bytes, CryptoError] {
+    match self.secret.expose().run(cr_cipher(self.cipher) + 3, associated, sealed) {
+      Some(plaintext) => Ok(plaintext)
+      None => Err(Unauthentic)
+    }
+  }
+}
+
+// ---------------------------------------------------------------- key agreement
+
+// A private key of X25519 (RFC 7748). Two sides that know each other's public key agree on a
+// secret; derive the keys to use from it with `Hkdf`, never use it as it is.
+pub record X25519Key {
+  secret: Secret[Bytes]
+}
+
+impl X25519Key {
+  // A new random key.
+  fn generate(random: SecureRandom) -> X25519Key = X25519Key(secret: Secret.new(random.bytes(32)))
+
+  // The key made of `secret`, 32 bytes.
+  fn new(secret: Secret[Bytes]) -> Result[X25519Key, CryptoError] {
+    if secret.expose().len() != 32 { return Err(BadKey(message: "an X25519 key has 32 bytes")) }
+    Ok(X25519Key(secret: secret))
+  }
+
+  // The 32 bytes of the key, to store it.
+  fn to_bytes(self) -> Secret[Bytes] = self.secret
+
+  // The public key, 32 bytes, to give to the other side.
+  fn public_key(self) -> Bytes {
+    match self.secret.expose().run(7, Bytes.empty(), Bytes.empty()) {
+      Some(key) => key
+      None => Bytes.empty()
+    }
+  }
+
+  // The secret shared with the owner of `peer`. A public key that would give a secret anyone
+  // knows is refused.
+  fn shared_secret(self, peer: Bytes) -> Result[Secret[Bytes], CryptoError] {
+    match self.secret.expose().run(8, peer, Bytes.empty()) {
+      Some(shared) => Ok(Secret.new(shared))
+      None => Err(BadKey(message: "not a usable X25519 public key"))
+    }
+  }
+}
+
+// ---------------------------------------------------------------- private keys
+
+// A private key for signatures: RSA, ECDSA (P-256; P-384 keys can be read) or Ed25519. It does
+// not print. Make one with `generate_*`, `from_pem` or `from_der`.
+pub record PrivateKey {
+  kind: KeyKind
+  pkcs8: Secret[Bytes]
+}
+
+// What the built-ins give for a key: its kind and then PKCS#8.
+fn cr_private(tagged: Option[Bytes]) -> Result[PrivateKey, CryptoError] {
+  match tagged {
+    Some(data) => {
+      let kind = if data[0] == 0 {
+        RsaKey
+      } else if data[0] == 1 {
+        EcP256Key
+      } else if data[0] == 2 {
+        EcP384Key
+      } else {
+        Ed25519Key
+      }
+      Ok(PrivateKey(kind: kind, pkcs8: Secret.new(data.skip(1))))
+    }
+    None => Err(
+      BadKey(
+        message: "not a private key that can be used: RSA of 2048 to 8192 bits, ECDSA on P-256 or P-384, or Ed25519, not encrypted",
+      ),
+    )
+  }
+}
+
+fn cr_pem(label: String, der: Bytes) -> String {
+  let text = Base64.encode(der)
+  var out = "-----BEGIN ${label}-----\n"
+  var from = 0
+  while from < text.len() {
+    out = out + text.slice(from, (from + 64).min(text.len())) + "\n"
+    from += 64
+  }
+  out + "-----END ${label}-----\n"
+}
+
+impl PrivateKey {
+  // A new Ed25519 key.
+  fn generate_ed25519(random: SecureRandom) -> PrivateKey {
+    match cr_private(random.bytes(32).run(9, Bytes.empty(), Bytes.empty())) {
+      Ok(key) => key
+      Err(e) => PrivateKey.generate_ed25519(random)
+    }
+  }
+
+  // A new ECDSA key on P-256.
+  fn generate_p256(random: SecureRandom) -> PrivateKey {
+    // All but about one in 2^32 of the numbers of 32 bytes are a key.
+    match cr_private(random.bytes(32).run(10, Bytes.empty(), Bytes.empty())) {
+      Ok(key) => key
+      Err(e) => PrivateKey.generate_p256(random)
+    }
+  }
+
+  // A new RSA key of 2048, 3072 or 4096 bits. It takes a while.
+  fn generate_rsa(random: SecureRandom, bits: Int) -> PrivateKey
+    requires bits == 2048 or bits == 3072 or bits == 4096
+  {
+    var size = Bytes.empty()
+    size.push_u16_be(bits)
+    match cr_private(random.bytes(48).run(11, size, Bytes.empty())) {
+      Ok(key) => key
+      Err(e) => PrivateKey.generate_rsa(random, bits: bits)
+    }
+  }
+
+  // A PKCS#8 or PKCS#1 (RSA) private key in DER.
+  fn from_der(der: Secret[Bytes]) -> Result[PrivateKey, CryptoError] = cr_private(
+    der.expose().run(12, Bytes.zeros(1), Bytes.empty()),
+  )
+
+  // The first PEM block `PRIVATE KEY`, `RSA PRIVATE KEY` or `EC PRIVATE KEY` of `pem`.
+  // Encrypted keys are not read.
+  fn from_pem(pem: Secret[String]) -> Result[PrivateKey, CryptoError] {
+    var yes = Bytes.empty()
+    yes.push(1)
+    cr_private(Bytes.from_text(pem.expose()).run(12, yes, Bytes.empty()))
+  }
+
+  // The kind of the key.
+  fn kind(self) -> KeyKind = self.kind
+
+  // PKCS#8 in DER, to store the key.
+  fn to_der(self) -> Secret[Bytes] = self.pkcs8
+
+  // PKCS#8 as a PEM block `PRIVATE KEY`, not encrypted.
+  fn to_pem(self) -> Secret[String] = Secret.new(cr_pem("PRIVATE KEY", der: self.pkcs8.expose()))
+
+  // The public half.
+  fn public_key(self) -> PublicKey {
+    let spki = match self.pkcs8.expose().run(13, Bytes.empty(), Bytes.empty()) {
+      Some(der) => der
+      None => Bytes.empty()
+    }
+    PublicKey(spki: spki, kind: self.kind)
+  }
+
+  // The signature of `message` (the message itself, not its hash), which
+  // `public_key().verify(alg, message, signature)` accepts. An error when `alg` does not belong
+  // to this kind of key.
+  fn sign(self, alg: SignatureAlgorithm, message: Bytes) -> Result[Bytes, CryptoError] {
+    var which = Bytes.empty()
+    which.push(cr_op(alg))
+    match self.pkcs8.expose().run(14, which, message) {
+      Some(signature) => Ok(signature)
+      None => Err(BadKey(message: "this key cannot make a signature of that algorithm"))
+    }
+  }
+}
+
+// ---------------------------------------------------------------- MD5
+
+// MD5 (RFC 1321), only for formats and protocols that ask for it. It is broken: two inputs with
+// one digest are easy to make. It protects nothing.
+pub record InsecureMd5 {}
+
+fn cr_md5_constants() -> List[Int] = [
+  0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+  0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+  0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+  0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+  0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+  0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+  0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+  0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+]
+
+impl InsecureMd5 {
+  // The MD5 digest of `data`, 16 bytes. Not secure.
+  fn hash(data: Bytes) -> Bytes {
+    let mask = 0xffffffff
+    let k = cr_md5_constants()
+    let shifts = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+    var padded = data
+    padded.push(128)
+    while padded.len() % 64 != 56 {
+      padded.push(0)
+    }
+    padded.push_i64_le(data.len() * 8)
+    var state = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    for block in 0..<padded.len() / 64 {
+      var a = state[0]
+      var b = state[1]
+      var c = state[2]
+      var d = state[3]
+      for i in 0..<64 {
+        var f = 0
+        var g = 0
+        if i < 16 {
+          f = b.bit_and(c).bit_or(b.bit_xor(mask).bit_and(d))
+          g = i
+        } else if i < 32 {
+          f = d.bit_and(b).bit_or(d.bit_xor(mask).bit_and(c))
+          g = (5 * i + 1) % 16
+        } else if i < 48 {
+          f = b.bit_xor(c).bit_xor(d)
+          g = (3 * i + 5) % 16
+        } else {
+          f = c.bit_xor(b.bit_or(d.bit_xor(mask)))
+          g = (7 * i) % 16
+        }
+        let word = match padded.u32_le(block * 64 + 4 * g) {
+          Some(w) => w
+          None => 0
+        }
+        let sum = (a + f + k[i] + word).bit_and(mask)
+        let by = shifts[i / 16 * 4 + i % 4]
+        a = d
+        d = c
+        c = b
+        b = (b + sum.shift_left(by).bit_or(sum.shift_right(32 - by))).bit_and(mask)
+      }
+      state = [
+        (state[0] + a).bit_and(mask),
+        (state[1] + b).bit_and(mask),
+        (state[2] + c).bit_and(mask),
+        (state[3] + d).bit_and(mask),
+      ]
+    }
+    var out = Bytes.empty()
+    for word in state {
+      out.push_u32_le(word)
+    }
+    out
+  }
 }

@@ -386,7 +386,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.decimal` | `Decimal` (exact decimals) and `Rounding`; in the same section as `std.bigint` | both |
 | `std.heap` | `Heap[T: Ord]`, a binary heap (priority queue); see [below](#stdheap-and-stddeque-mizan-both-backends) | both |
 | `std.deque` | `Deque[T]`, a double-ended queue on a ring buffer; in the same section as `std.heap` | both |
-| `std.crypto` | `PublicKey`, `KeyError`, `SignatureAlgorithm`: hashes, MACs, HKDF and signature checks ([below](#stdcrypto-mizan-over-built-in-compression-functions-both-backends)) | both |
+| `std.crypto` | hashes, MACs, HKDF and signature checks ([below](#stdcrypto-mizan-over-built-in-compression-functions-both-backends)); `SealKey`, `X25519Key`, `PrivateKey`, `InsecureMd5` ([crypto.md](crypto.md)) | both |
 | `std.secret` | `Secret[T]`, a value kept out of logs | all |
 | `std.password` | `Password`: Argon2id (RFC 9106) hashing and checking, as PHC strings; needs `SecureRandom` | all |
 | `std.text` | `Text`: display width and positions by characters | both |
@@ -397,7 +397,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.random` | `Random`: more draws from an `Rng`; not for secrets | all |
 | `std.template` | `Template`: text templates over `std.json` values | both |
 | `std.timezone` | `Timezone`, `TimeFormat`: time zones from TZif files | both |
-| `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`, `PublicKey` (verification only); see below. Not independently audited | both |
+| `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`, `PublicKey`, `SealKey`, `X25519Key`, `PrivateKey`, `InsecureMd5`; see below and [crypto.md](crypto.md). Not independently audited | both |
 | `std.secret` | `Secret[T]`, a value that displays as `***`; see below | all |
 | `std.password` | `Password.hash`, `verify`, `needs_rehash`; `Argon2`, `PasswordError`; see below. Not independently audited | interpreter, C, LLVM; not wasm (`M1004`, through `SecureRandom`) |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
@@ -417,7 +417,7 @@ under test takes them unchanged, in `test` blocks or in `main`.
 ## Not yet
 
 Compression of streamed bodies in `std.http` ([net.md](net.md)), TLS 1.2,
-`unicode` normalization, ciphers, making signatures and key exchange (DESIGN.md wants an audited library for those), the
+`unicode` normalization, the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
 `std.time` and `std.decimal` are proved (see "What is proved" below); the others are not.
@@ -792,8 +792,8 @@ required, and the unused bits of the last character must be zero (so each byte s
 ## std.crypto (*Mizan* over built-in compression functions, both backends)
 
 **This code has not been independently audited.** It computes hashes and message authentication codes;
-there are no ciphers, signing, key exchange or random numbers (signature checks are
-[below](#public-keys-and-signatures); password hashes are in
+ciphers, signing and key exchange are in [crypto.md](crypto.md), signature checks
+[below](#public-keys-and-signatures), and password hashes in
 [`std.password`](#stdpassword-mizan-all-backends-with-securerandom)).
 
 | Function | Description |
@@ -825,7 +825,7 @@ wasm builds were not inspected for timing. HMAC and HKDF are written in Mizan on
 
 ### Public keys and signatures
 
-**Not independently audited.** `std.crypto` can check signatures; it cannot make them.
+**Not independently audited.** Making signatures is in [crypto.md](crypto.md#signatures).
 
 ```
 import std.crypto.{PublicKey, KeyError, SignatureAlgorithm}

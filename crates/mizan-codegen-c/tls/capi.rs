@@ -273,6 +273,27 @@ pub unsafe extern "C" fn mzt_info(s: *const Session, which: i32, out: *mut *mut 
     }
 }
 
+/// `std.crypto`'s ciphers and private keys (primitives.rs). 1 with a result in `out`, to be given
+/// back to `mzt_crypto_free`; 0 for a failure. Each pointer has as many bytes as said.
+#[no_mangle]
+pub unsafe extern "C" fn mzt_crypto(op: i64, a: *const u8, a_len: usize, b: *const u8, b_len: usize, c: *const u8, c_len: usize, out: *mut *mut u8, out_len: *mut usize) -> i32 {
+    let bytes = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
+    let Some(result) = mizan_tls::primitives::run(op, bytes(a, a_len), bytes(b, b_len), bytes(c, c_len)) else { return 0 };
+    let result = result.into_boxed_slice();
+    unsafe {
+        *out_len = result.len();
+        *out = Box::into_raw(result).cast();
+    }
+    1
+}
+
+/// Gives back what `mzt_crypto` returned, cleared.
+#[no_mangle]
+pub unsafe extern "C" fn mzt_crypto_free(p: *mut u8, n: usize) {
+    let mut result = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n)) };
+    mizan_tls::crypto::ct::wipe(&mut result);
+}
+
 /// `std.crypto`'s signature verification (sigverify.rs). Each pointer has as many bytes as said.
 #[no_mangle]
 pub unsafe extern "C" fn mzt_sigverify(op: i64, key: *const u8, key_len: usize, msg: *const u8, msg_len: usize, sig: *const u8, sig_len: usize) -> i64 {

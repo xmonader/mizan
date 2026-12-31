@@ -79,6 +79,10 @@ impl<'a> Interp<'a> {
             "crypto_crc32" => Value::Int(i64::from(crc32(int(a0) as u32, b))),
             "crypto_ct_eq" => Value::Bool(ct::eq(b, raw(a0))),
             "crypto_sigverify" => Value::Int(mizan_tls::sigverify::run(int(a0), b, raw(arg(1)), raw(arg(2)))),
+            "crypto_run" => match mizan_tls::primitives::run(int(a0), b, raw(arg(1)), raw(arg(2))) {
+                Some(out) => some(Value::Bytes(Rc::new(out))),
+                None => none(),
+            },
             _ => return self.panic(span, format!("internal error: unknown built-in `{m}`")),
         }))
     }
