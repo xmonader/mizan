@@ -431,8 +431,19 @@ fn confined(sys: System, dir: String) -> Result[Unit, SqlError] {
   Ok(())
 }
 
-// A pool that goes away without `close` closes what it kept: the write-ahead file is removed
-// with the last connection to the database.
+// Whether nothing else has the database open: only then SQLite lets it leave write-ahead logging.
+// (That the `-wal` file is gone does not say it everywhere: Apple's library keeps the file.)
+fn alone(sys: System, path: String) -> Result[Bool, SqlError] {
+  var db = SqliteConnection.open(
+    sys.foreign,
+    clock: sys.clock,
+    path: path,
+    options: SqliteOptions(busy_timeout: 50.millis),
+  )?
+  Ok(db.query_one("PRAGMA journal_mode = DELETE", params: []).is_ok())
+}
+
+// A pool that goes away without `close` closes what it kept.
 fn use_and_drop(sys: System, path: String) -> Result[SharedSqlitePool, SqlError] {
   let pool = SqlitePool.new(
     sys.foreign,
@@ -447,22 +458,14 @@ fn use_and_drop(sys: System, path: String) -> Result[SharedSqlitePool, SqlError]
   let _ = second.execute("INSERT INTO t VALUES (1)", params: [])?
   first.close()
   second.close()
-  check(
-    sys.out,
-    name: "a pool keeps its connections open",
-    ok: sys.fs.exists(Path.from(path + "-wal")),
-  )
+  check(sys.out, name: "a pool keeps its connections open", ok: not alone(sys, path: path)?)
   Ok(pool.share())
 }
 
 fn dropped(sys: System, dir: String) -> Result[Unit, SqlError] {
   let path = dir + "/dropped.db"
   let left = use_and_drop(sys, path: path)?
-  check(
-    sys.out,
-    name: "a dropped pool closes them",
-    ok: not sys.fs.exists(Path.from(path + "-wal")),
-  )
+  check(sys.out, name: "a dropped pool closes them", ok: alone(sys, path: path)?)
   let after = left.acquire()
   check(sys.out, name: "and lends no more", ok: after.is_err())
   Ok(())
