@@ -14,6 +14,7 @@ pub enum MultipartError {
 }
 
 impl MultipartError {
+  // What is wrong with the body, or which limit it passed.
   fn message(self) -> String = match self {
     MultipartBad(message: m) => m
     MultipartTooLarge(what: w, limit: n) => "multipart: more than ${n} ${w}"
@@ -30,6 +31,7 @@ pub record MultipartLimits {
 }
 
 impl MultipartLimits {
+  // 100 parts, 8 KiB of headers per part, 10 MiB per part and 64 MiB in all.
   fn new() -> MultipartLimits = MultipartLimits(
     max_parts: 100,
     max_header_bytes: 8192,
@@ -212,15 +214,18 @@ impl MultipartReader {
     self.closed = true
   }
 
+  // Internal: forgets the first bytes of the buffer.
   fn drop_front(inout self, n: Int) {
     self.buffer = self.buffer.slice(n, self.buffer.len())
   }
 
+  // Internal: the event that asks for more input.
   fn more(self) -> Result[MultipartEvent, MultipartError] {
     if self.closed { return Err(mp_bad("the body ends before its last delimiter")) }
     Ok(MultipartMore)
   }
 
+  // Internal: hands out the next bytes of the current part.
   fn data(inout self, n: Int) -> Result[MultipartEvent, MultipartError] {
     if n > self.limits.max_part_bytes - self.part_bytes {
       return Err(MultipartTooLarge(what: "bytes in one part", limit: self.limits.max_part_bytes))
@@ -372,8 +377,10 @@ pub record MultipartForm {
 fn mp_quoted(s: String) -> String = s.replace("\r", "%0D").replace("\n", "%0A").replace("\"", "%22")
 
 impl MultipartForm {
+  // A form with no fields.
   fn new() -> MultipartForm = MultipartForm(fields: [])
 
+  // The form with a text field added.
   fn field(self, name: String, value: String) -> MultipartForm {
     var fields = self.fields
     fields.push(
@@ -382,6 +389,7 @@ impl MultipartForm {
     MultipartForm(fields: fields)
   }
 
+  // The form with a file field added.
   fn file(self, name: String, filename: String, content_type: String, data: Bytes) -> MultipartForm
     requires HttpHeaders.valid_value(content_type)
   {
@@ -411,8 +419,10 @@ impl MultipartForm {
     out
   }
 
+  // The value of the `content-type` header that goes with `body`, naming the boundary.
   fn content_type(self) -> String = "multipart/form-data; boundary=" + self.boundary()
 
+  // The encoded form, to send as the body of a request.
   fn body(self) -> Bytes {
     let boundary = self.boundary()
     var out = Bytes.empty()

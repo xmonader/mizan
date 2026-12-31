@@ -1024,14 +1024,14 @@ pub record HttpExchange {
 }
 
 impl HttpExchange {
-  // A step of the server's own reading and writing; a handler has no need to call it.
+  // Internal: a step of the server's own reading and writing.
   fn go_on(inout self) {
     if not self.expect { return }
     self.expect = false
     let _sent = self.reader.conn.write(Bytes.from_text("HTTP/1.1 100 Continue\r\n\r\n"))
   }
 
-  // A step of the server's own reading and writing; a handler has no need to call it.
+  // Internal: a step of the server's own reading and writing.
   fn fail(inout self, e: HtErr) -> HttpError {
     self.failed = Some(e)
     self.last = true
@@ -1111,7 +1111,7 @@ impl HttpExchange {
     Ok(out)
   }
 
-  // A step of the server's own reading and writing; a handler has no need to call it.
+  // Internal: a step of the server's own reading and writing.
   fn connection_header(self) -> String = if self.last {
     "close"
   } else if self.request.header("connection") != None {
@@ -1120,7 +1120,7 @@ impl HttpExchange {
     ""
   }
 
-  // A step of the server's own reading and writing; a handler has no need to call it.
+  // Internal: a step of the server's own reading and writing.
   fn sent(inout self, r: Result[Unit, NetError]) -> Result[Unit, HttpError] {
     match r {
       Ok(_) => Ok(())

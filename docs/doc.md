@@ -85,3 +85,6 @@ a page each, under `builtin`; `mizan doc String.split` prints one method. The pa
 `crates/mizan-check/src/builtins.txt`, which lists each method with its signature and a line of text. The
 checker accepts no method that is not listed, so none can be without a page, and a test compiles every
 signature. `mizan doc --std --check` runs the sample of each type.
+
+A method of the standard library cannot be private. One whose comment begins with `Internal:` is a
+helper of its module: it is left out of the pages unless `--private` is given.

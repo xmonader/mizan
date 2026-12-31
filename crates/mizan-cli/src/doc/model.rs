@@ -447,7 +447,9 @@ impl Builder<'_> {
         let public = |f: &FnDecl| self.private || im.trait_name.is_some() || f.is_pub || self.s.package == "std";
         im.methods
             .iter()
-            .filter(|f| public(f))
+            // A method of the standard library cannot be private; a comment that begins
+            // `Internal:` leaves a helper off the pages.
+            .filter(|f| public(f) && (self.private || !self.comments.above(f.span.start as usize).starts_with("Internal:")))
             .map(|f| {
                 let anchor = match &im.trait_name {
                     Some((t, _)) => format!("{ty}.{t}.{}", f.name),
