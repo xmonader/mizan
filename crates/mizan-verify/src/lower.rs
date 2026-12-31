@@ -182,6 +182,9 @@ pub struct Lw<'p, 'a> {
     /// Storing into a part of a record that a later store of the same call completes: its
     /// invariants and refinements are checked after that one.
     half: bool,
+    /// Stores read the values around the place without assuming that their invariants hold: after a
+    /// call that changed two places of one variable they are still to be checked.
+    raw: bool,
 }
 
 fn list_elem(t: &Ty) -> Option<Ty> {
@@ -251,15 +254,6 @@ fn root(place: &Expr) -> Option<&str> {
         ExprKind::Ident(n) => Some(n),
         ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } => root(recv),
         _ => None,
-    }
-}
-
-/// Is `p` a variable, or a field of a field of one, without elements on the way?
-fn fields_only(p: &Expr) -> bool {
-    match &p.kind {
-        ExprKind::Ident(_) => true,
-        ExprKind::Field { recv, .. } => fields_only(recv),
-        _ => false,
     }
 }
 
@@ -369,6 +363,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             relies: Vec::new(),
             sites: Vec::new(),
             half: false,
+            raw: false,
         }
     }
 
@@ -1709,7 +1704,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Field { recv, name, .. } => {
                 let rt = self.ty(recv);
                 let r = self.record_of(&rt, target.span)?;
-                let x = self.expr(recv)?;
+                let x = self.val(recv, !self.raw)?;
                 let mut vals: Vec<T> = r.fields.iter().map(|f| T::app(q(&format!("{}.{}", r.name, f.name)), vec![x.clone()])).collect();
                 let Some(i) = r.fields.iter().position(|f| f.name == *name) else { return self.unsup(target.span, "this field is") };
                 vals[i] = v;
@@ -1720,7 +1715,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let rt = self.ty(recv);
                 if let Some((_, vt)) = map_kv(&self.p.root(&rt)) {
                     let vs = self.sort(&vt, target.span)?;
-                    let (r, k) = (self.expr(recv)?, self.expr(index)?);
+                    let (r, k) = (self.val(recv, !self.raw)?, self.val(index, !self.raw)?);
                     let arr = T::app("Map.arr", vec![r.clone()]);
                     let size = T::app("Map.size", vec![r]);
                     let present = self.is_ctor("Some", T::app("select", vec![arr.clone(), k.clone()]), &Ty::option(vt.clone()));
@@ -1733,7 +1728,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 if list_elem(&self.p.root(&rt)).is_none() {
                     return self.unsup(target.span, format!("assigning into `{rt}` is"));
                 }
-                let (r, i) = (self.expr(recv)?, self.expr(index)?);
+                let (r, i) = (self.val(recv, !self.raw)?, self.val(index, !self.raw)?);
                 let len = T::app("seq.len", vec![r.clone()]);
                 let msg = format!("index may be out of bounds in `{}`", self.snip(target.span));
                 self.check(Kind::Index, target.span, msg, T::and(vec![T::le(T::int(0), i.clone()), T::lt(i.clone(), len.clone())]));
@@ -1925,16 +1920,15 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
         }
         // Storing into a field or an element checks the invariants of the records around it.
-        // The call has written all its places by then, so two fields of one variable are stored
-        // first and checked together. (Not elements: reading one from a map assumes its
-        // invariant, which a half-written one may not have.)
-        let two = |p: &Expr| fields_only(p) && places.iter().filter(|(_, q)| root(q) == root(p) && fields_only(q)).count() > 1;
+        // The call has written all its places by then, so two places of one variable are stored
+        // first and checked together. Until then nothing is assumed of the values around them.
+        let two = |p: &Expr| places.iter().filter(|(_, q)| root(q) == root(p)).count() > 1;
         let mut check = Vec::new();
         for (place, v) in writes {
             if two(place) {
-                self.half = true;
+                (self.half, self.raw) = (true, true);
                 let r = self.assign_place(place, v, true, e.span);
-                self.half = false;
+                (self.half, self.raw) = (false, false);
                 r?;
                 check.push(place);
             } else {
@@ -1942,8 +1936,11 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
         }
         for place in check {
-            let v = self.expr(place)?;
-            self.change_place(place, v, true, e.span)?;
+            let v = self.pure(place)?;
+            self.raw = true;
+            let r = self.change_place(place, v, true, e.span);
+            self.raw = false;
+            r?;
         }
         Ok(res)
     }

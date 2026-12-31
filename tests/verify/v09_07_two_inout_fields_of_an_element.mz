@@ -1,0 +1,53 @@
+// Two fields of one element of a list or map: the invariant is checked when both are written, and
+// is not assumed in between.
+// expect-proved: 25
+module main
+
+record Span {
+  lo: Int
+  hi: Int
+  invariant lo <= hi
+}
+
+record Page {
+  spans: List[Span]
+  title: String
+}
+
+@proved fn swap(inout x: Int, inout y: Int) -> Unit
+  ensures x == old(y) and y == old(x)
+{
+  let t = x
+  x = y
+  y = t
+}
+
+@proved fn set(inout x: Int, inout y: Int) -> Unit
+  ensures x == 1 and y == 2
+{
+  x = 1
+  y = 2
+}
+
+@proved fn in_list(inout xs: List[Span], i: Int) -> Unit
+  requires 0 <= i and i < xs.len()
+  ensures xs[i].lo == 1 and xs[i].hi == 2
+{
+  set(inout xs[i].lo, y: inout xs[i].hi)
+}
+
+@proved fn deeper(inout p: Page) -> Unit
+  requires p.spans.len() > 2
+  ensures p.spans[2].hi == 2 and p.title == old(p.title)
+{
+  set(inout p.spans[2].lo, y: inout p.spans[2].hi)
+}
+
+@proved fn in_map(inout m: Map[String, Span]) -> Unit
+  requires m.contains_key("k")
+  ensures m["k"].lo == 1 and m["k"].hi == 2
+{
+  set(inout m["k"].lo, y: inout m["k"].hi)
+}
+
+fn main() -> Unit {}

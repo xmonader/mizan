@@ -41,7 +41,8 @@ the README.
 - `mizan fmt` formats `@trusted` modules, `foreign` blocks and `@export`; `mizan build --lib` prints
   link arguments that work.
 - A method may be named like a keyword (`fn or(self, other: Self)`). `mizan fmt` keeps comments inside
-  method chains and import lists in their places.
+  method chains and import lists in their places. The prover accepts a call that changes two fields of
+  one list or map element, and checks its invariant when both are written.
 - The interpreter (`mizan run`, `mizan test`, the REPL and macros) runs a lowered form of the program
   and is several times faster ([docs/interpreter.md](docs/interpreter.md)). A closure in it keeps only
   the variables it uses, as in compiled programs: a `Sender` that is merely in scope where a closure
