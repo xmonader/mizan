@@ -23,7 +23,9 @@ yellow has a branch not taken) and `lcov.info` for editors and CI services.
 - **Lines:** a line counts when a statement starts on it, or the body of a function, lambda or arm
   written as an expression. The number is how often the most frequent of them ran.
 - **Branches:** the two ways of each `if` (also without `else`), each arm of a `match` with more than
-  one arm, and each arm of a `select`. `and`, `or`, `?` and loop conditions are not branches.
+  one arm, and each arm of a `select`. A `while` condition that was true and one that was false;
+  for `and` and `or`, the right side looked at and the left side deciding alone; for `?`, a value
+  and an early return. Contracts, `assert` and loop invariants among them, have no branches.
 - **Tasks:** statements run by spawned tasks and by `par_map` workers are counted like any other.
 - **Interpreter only.** `mizan build` programs, C, LLVM or wasm, are not measured; `mizan test` is
   always interpreted.

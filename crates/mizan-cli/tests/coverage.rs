@@ -118,3 +118,51 @@ fn a_project_measures_its_own_sources_only() {
     assert!(lcov.contains("SF:./src/main.mz") || lcov.contains("SF:src/main.mz"), "{lcov}");
     assert!(lcov.contains("DA:5,1") && lcov.contains("DA:8,0"), "{lcov}");
 }
+
+#[test]
+fn counts_the_ways_of_loops_and_or_and_the_question_mark() {
+    let dir = folder("ways");
+    let source = r#"fn both(a: Bool, b: Bool) -> Bool = a and b
+
+fn either(a: Bool, b: Bool) -> Bool = a or b
+
+fn read(s: String) -> Result[Int, String] {
+  let n = Int.parse(s)?
+  Ok(n)
+}
+
+fn down(start: Int) -> Int {
+  var n = start
+  while n > 0 {
+    n -= 1
+  }
+  assert n == 0 or n < 0
+  n
+}
+
+test "ways" {
+  assert not both(false, b: true)
+  assert either(false, b: true)
+  assert either(true, b: false)
+  assert read("1").is_ok()
+  assert down(2) == 0
+}
+"#;
+    std::fs::write(dir.join("w.mz"), source).unwrap();
+    let (ok, out) = mizan(&dir, &["test", "w.mz", "--coverage", "--coverage-out", "cov"]);
+    assert!(ok, "{out}");
+    let lcov = std::fs::read_to_string(dir.join("cov/lcov.info")).unwrap();
+    let ways = |line: u32| {
+        let hits: Vec<&str> = lcov.lines().filter(|l| l.starts_with(&format!("BRDA:{line},"))).map(|l| l.rsplit(',').next().unwrap()).collect();
+        hits.join(" ")
+    };
+    // The right side looked at, or not.
+    assert_eq!(ways(1), "0 1", "{lcov}");
+    assert_eq!(ways(3), "1 1", "{lcov}");
+    // `?`: a value, or an early return.
+    assert_eq!(ways(6), "1 0", "{lcov}");
+    // The loop: its condition true twice and false once.
+    assert_eq!(ways(12), "2 1", "{lcov}");
+    // An `assert` is a contract.
+    assert_eq!(ways(15), "", "{lcov}");
+}

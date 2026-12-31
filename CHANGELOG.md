@@ -26,7 +26,7 @@ the README.
   samples in them ([docs/doc.md](docs/doc.md)). Hover in the language server shows the comments.
 - The built-in types (`String`, `List`, `Map`, the capabilities, ...) have documentation pages, one
   line of text for every method and a checked sample per type.
-- `mizan test --coverage`: the lines and branches that ran, as a table, marked source and lcov
+- `mizan test --coverage`: the lines and branches that ran (`if`, `match`, `select`, `while`, `and`, `or`, `?`), as a table, marked source and lcov
   (interpreter only, [docs/coverage.md](docs/coverage.md)).
 - `mizan profile`: the time spent in each Mizan function, with folded stacks for flame graphs
   ([docs/profile.md](docs/profile.md)).

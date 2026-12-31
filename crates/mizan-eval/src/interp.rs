@@ -1581,6 +1581,18 @@ impl<'a> Interp<'a> {
                 }
                 self.eval(x)
             }
+            Op::Split(ways, x) => {
+                let v = self.eval(x)?;
+                if let Some(c) = self.program.coverage.get() {
+                    let first = match &v {
+                        Value::Bool(b) => *b,
+                        Value::Variant(x) => matches!(x.name, "Ok" | "Some"),
+                        _ => true,
+                    };
+                    c.hit(ways[usize::from(!first)]);
+                }
+                Ok(v)
+            }
             Op::Fail(m) => self.panic(span, format!("internal error: {m}")),
             _ => self.eval(n),
         }

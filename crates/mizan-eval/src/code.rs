@@ -246,6 +246,8 @@ pub enum Op<'a> {
     MakeDyn(Box<(Node<'a>, Arc<Ty>)>),
     /// Count a point of the coverage.
     Hit(u32, Box<Node<'a>>),
+    /// Count, by the value of the node, the first point (`true`, `Ok`, `Some`) or the second.
+    Split([u32; 2], Box<Node<'a>>),
     /// Reached only when the checker and the interpreter disagree.
     Fail(Box<str>),
 }

@@ -1,7 +1,7 @@
 //! Line and branch coverage of an interpreted run (`mizan test --coverage`).
 //!
 //! The points are found before the run: the statements of every function and the branches of
-//! every `if`, `match` and `select`. The interpreter counts them by the address of their node,
+//! every `if`, `match`, `select`, `while`, `and`, `or` and `?`. The interpreter counts them by the address of their node,
 //! which stays where it is while the program runs. Tasks and `par_map` workers share the
 //! counters.
 use mizan_syntax::ast::*;
@@ -13,7 +13,7 @@ struct Point {
     span: Span,
     /// Does it stand for its line? A branch that is a block does not: its statements do.
     line: bool,
-    /// The `if`, `match` or `select` it is a way out of, and which.
+    /// The branching construct it is a way out of, and which.
     branch: Option<(u32, u32)>,
 }
 
@@ -30,6 +30,13 @@ pub(crate) fn no_else(e: &Expr) -> usize {
     e as *const Expr as usize | 1
 }
 
+/// The keys of the two ways of an expression whose value decides where to go on: the condition of a
+/// `while`, the left side of `and` and `or`, the operand of `?`.
+pub(crate) fn way_keys(e: &Expr) -> [usize; 2] {
+    let k = e as *const Expr as usize;
+    [k | 2, k | 3]
+}
+
 pub(crate) fn expr_key(e: &Expr) -> usize {
     e as *const Expr as usize
 }
@@ -44,7 +51,7 @@ pub struct Line {
     pub hits: u64,
     /// Is there code here, not only a branch?
     pub code: bool,
-    /// Per `if`, `match` or `select` that starts a way out on this line: `(group, way, hits)`.
+    /// Per branching construct that starts a way out on this line: `(group, way, hits)`.
     pub branches: Vec<(u32, u32, u64)>,
 }
 
@@ -109,13 +116,42 @@ impl Coverage {
         self.point(expr_key(e), e.span, line, Some((group, way)), generated);
     }
 
+    /// The two ways of `e` that its value decides.
+    fn two_ways(&mut self, e: &Expr, generated: &dyn Fn(Span) -> bool) {
+        let group = self.groups;
+        self.groups += 1;
+        for (way, key) in way_keys(e).into_iter().enumerate() {
+            self.point(key, e.span, false, Some((group, way as u32)), generated);
+        }
+    }
+
     fn walk(&mut self, e: &Expr, generated: &dyn Fn(Span) -> bool) {
         match &e.kind {
             ExprKind::Block(stmts) => {
                 for s in stmts {
                     self.point(stmt_key(s), s.span, true, None, generated);
                 }
+                // The condition of an `assert` is a contract: it has one way that passes.
+                for s in stmts {
+                    match &s.kind {
+                        StmtKind::Let { value: Some(x), .. } | StmtKind::Expr(x) => self.walk(x, generated),
+                        StmtKind::Assign { target, value, .. } => {
+                            self.walk(target, generated);
+                            self.walk(value, generated);
+                        }
+                        StmtKind::Let { value: None, .. } | StmtKind::Assert(_) => {}
+                    }
+                }
+                return;
             }
+            ExprKind::While { cond, body, .. } => {
+                self.two_ways(e, generated);
+                // Not the invariants: they are contracts.
+                self.walk(cond, generated);
+                self.walk(body, generated);
+                return;
+            }
+            ExprKind::Binary(BinOp::And | BinOp::Or, ..) | ExprKind::Try(_) => self.two_ways(e, generated),
             ExprKind::If { then, els, .. } => {
                 let group = self.groups;
                 self.groups += 1;

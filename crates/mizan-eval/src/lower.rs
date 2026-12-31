@@ -6,7 +6,7 @@
 //! caller's, so they take slots too while the ones after them are evaluated.
 use super::{free_idents, ints, type_key};
 use crate::code::*;
-use crate::coverage::{expr_key, no_else, stmt_key};
+use crate::coverage::{expr_key, no_else, stmt_key, way_keys};
 use mizan_check::{Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::Span;
@@ -361,6 +361,20 @@ impl<'p, 'a> Lower<'p, 'a> {
         self.p.coverage.get().and_then(|c| c.point_of(key))
     }
 
+    /// `n`, counting which of the two ways of `e` its value takes. With `swapped`, a true value
+    /// takes the second way.
+    fn split(&self, e: &'a Expr, n: Node<'a>, swapped: bool) -> Node<'a> {
+        let [a, b] = way_keys(e);
+        match (self.point(a), self.point(b)) {
+            (Some(a), Some(b)) => {
+                let ways = if swapped { [b, a] } else { [a, b] };
+                let span = n.span;
+                self.node(Op::Split(ways, Box::new(n)), span)
+            }
+            _ => n,
+        }
+    }
+
     pub(crate) fn expr(&mut self, e: &'a Expr) -> Node<'a> {
         let ann = &self.p.info.ann;
         let mut n = match self.inner(e) {
@@ -491,7 +505,12 @@ impl<'p, 'a> Lower<'p, 'a> {
             ExprKind::Binary(op, l, r) => {
                 use BinOp::*;
                 let ints = self.is_int(l) && self.is_int(r);
-                let two = self.two(l, r);
+                let mut two = self.two(l, r);
+                if matches!(op, And | Or) {
+                    // The first way of both is that the right side is looked at.
+                    let [l, r] = *two;
+                    two = Box::new([self.split(e, l, *op == Or), r]);
+                }
                 match op {
                     And => Op::And(two),
                     Or => Op::Or(two),
@@ -511,6 +530,7 @@ impl<'p, 'a> Lower<'p, 'a> {
             ExprKind::TypeArgs { .. } => fail("type arguments".into()), // `inner`
             ExprKind::Try(inner) => {
                 let n = self.expr(inner);
+                let n = self.split(e, n, false);
                 // `impl From[E1] for E2`: convert the error before returning it.
                 let from = match self.res(e.id) {
                     Some(Res::Method { self_ty, trait_name, name, targs }) => match self.impl_method(self_ty, trait_name, name, targs) {
@@ -564,7 +584,10 @@ impl<'p, 'a> Lower<'p, 'a> {
             ExprKind::Lambda { params, body, .. } => self.lambda(params, body),
             ExprKind::While { cond, invariants, decreases, body } => Op::While(Box::new(While {
                 invariants: invariants.iter().map(|i| self.contract(i)).collect(),
-                cond: self.expr(cond),
+                cond: {
+                    let c = self.expr(cond);
+                    self.split(e, c, false)
+                },
                 decreases: decreases.as_ref().map(|d| self.contract(d)),
                 body: self.expr(body),
             })),
