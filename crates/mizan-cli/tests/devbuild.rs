@@ -42,12 +42,14 @@ fn the_cache_does_not_change_the_output() {
     // Builds that fill an empty cache at the same time.
     std::thread::scope(|s| {
         for i in 0..4 {
-            let (dir, without) = (&dir, &without);
+            let dir = &dir;
             s.spawn(move || {
                 let sub = dir.join(format!("{i}"));
                 std::fs::create_dir_all(&sub).unwrap();
                 std::fs::copy(dir.join("p.mz"), sub.join("p.mz")).unwrap();
-                assert!(build(&sub, path, &[], "out") == *without, "build {i} differs");
+                // The debug information names the directory of the source, so both are built here.
+                let without = build(&sub, "off", &[], "out");
+                assert!(build(&sub, path, &[], "out") == without, "build {i} differs");
             });
         }
     });
