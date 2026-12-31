@@ -321,6 +321,12 @@ with an extension). Junctions count as symbolic links.
 The check is made when the operation starts: it does not defend against another process replacing a
 directory with a link in between.
 
+A narrowed capability is the one to use with names from strangers, so it reads, writes and appends
+regular files only: a named pipe, a socket or a device under the root gives
+`FsOther(path, "not a regular file")` instead of making the program wait. The unnarrowed `sys.fs` takes
+what the system gives, so that `/dev/stdin` and named pipes can be read through it; `std.file` handles
+take regular files only, narrowed or not.
+
 Copies of a capability share its state (a generator's stream, a fake clock's time, a fake file
 system), also between tasks. `Process.run` uses no shell, gives the child an empty standard input,
 waits for both outputs to close, replaces invalid UTF-8 with U+FFFD, and reports a child ended by a
@@ -435,6 +441,37 @@ Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng, SecureRandom}
 `Fs.fake()` (an in-memory file system with directories), `Clock.fake(unix_ms)` (moves only by `advance`
 or `sleep`), `Rng.seeded(n)`, `SecureRandom.fake(seed)` (predictable: tests only) and `Env.fake(pairs)` have the same types as the real capabilities, so code
 under test takes them unchanged, in `test` blocks or in `main`.
+
+## Speed against Python and Go
+
+Milliseconds for the same work on the same input, the best of nine runs on one busy 12-core x86-64
+Linux machine: `mizan build --release` (C backend), CPython 3.12, Go 1.26. Smaller is faster. The
+machine was loaded, so read the figures for their ratios, and not closer than about a third.
+
+| Work | Mizan | Python | Go |
+|---|--:|--:|--:|
+| `Json.parse`, 3.8 MB, 30,000 records | 305 | 112 | 150 |
+| `stringify` of that value | 271 | 87 | 126 |
+| `Csv.parse`, 3 MB, 60,000 rows | 161 | 107 | 28 |
+| `Csv.stringify` of those rows | 114 | 118 | 20 |
+| `find_all` of `(GET\|POST) (/[a-z0-9/]+) (500\|404) (\d+)ms` in 4.5 MB | 1930 | 67 | 624 |
+| `is_match` of `[a-z0-9]+@[a-z]+\.com` on each of its 60,000 lines | 2165 | 205 | 216 |
+| `Sha256.hash`, 16 MiB | 103 | 62 | 71 |
+| `Base64.encode`, 16 MiB | 177 | 49 | 51 |
+| `Base64.decode` of the result | 129 | 92 | 35 |
+| 1,000,000 times `s += "item ${i};"` | 206 | 370 | 95 |
+
+Where Mizan is behind:
+
+- **Regular expressions** are far slower: 10 to 30 times as slow as Python. `std.regex` is a Pike
+  VM written in Mizan, which steps every live state on every character; Python's is C and Go's has
+  faster paths for patterns like these. A search over a large text in a hot loop is better written
+  with the methods of `String` where it can be.
+- **JSON** takes two to three times as long as Python's C module: a `Json` value is built of small
+  allocations.
+- **Base64, CSV and SHA-256** are within a factor of four of the best. Python and Go use
+  hand-written assembly or C for them; Mizan's Base64 and CSV are Mizan code, whose numbers are
+  16 bytes each and checked for overflow.
 
 ## Not yet
 
