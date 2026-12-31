@@ -159,13 +159,15 @@ fn exported_functions_link_into_a_c_program() {
         let d = tmp(&format!("export{}", f.join("")));
         let mut args = vec!["build", "--lib"];
         args.extend_from_slice(&f);
-        let (c, _, err) = mizan(&[&args[..], &[ffi("export").to_str().unwrap(), "-o", d.join("export").to_str().unwrap()]].concat());
+        let (c, out, err) = mizan(&[&args[..], &[ffi("export").to_str().unwrap(), "-o", d.join("export").to_str().unwrap()]].concat());
         assert_eq!(c, 0, "{f:?}: {err}");
+        // What the build says to link with is enough, here for a folder without spaces.
+        let hint = out.trim_end().split_once("(link with: ").and_then(|x| x.1.strip_suffix(')')).expect("a link hint");
         let h = std::fs::read_to_string(d.join("export.h")).unwrap();
         assert!(h.contains("int64_t add(int64_t p0, int64_t p1);") && h.contains("bool is_even(int64_t p0);"), "{h}");
         assert!(h.contains("uint8_t add_bytes(uint8_t p0, uint8_t p1);") && h.contains("uint64_t widen(uint32_t p0);"), "{h}");
         let exe = d.join("use_lib");
-        let o = Command::new("cc").arg("-I").arg(&d).arg(ffi("export/use_lib.c")).arg(d.join("libexport.a")).args(["-lm", "-lpthread", "-o"]).arg(&exe).output().unwrap();
+        let o = Command::new("cc").arg("-I").arg(&d).arg(ffi("export/use_lib.c")).args(hint.split(' ')).arg("-o").arg(&exe).output().unwrap();
         assert!(o.status.success(), "{f:?}: {}", String::from_utf8_lossy(&o.stderr));
         let o = Command::new(&exe).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "add(40, 2) = 42\nnorm(3, 4) = 5.0\nis_even(7) = 0, is_even(8) = 1\nfib(50) = 12586269025\nadd_bytes(200, 100) = 44\nwiden(4000000000) = 16000000000\n", "{f:?}");

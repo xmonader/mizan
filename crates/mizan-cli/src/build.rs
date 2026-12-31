@@ -269,7 +269,7 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
     let dir = base.parent().map(Path::to_path_buf).unwrap_or_default();
     let a = dir.join(format!("lib{name}.a"));
     let h = dir.join(format!("{name}.h"));
-    let built = if llvm {
+    let (built, tls) = if llvm {
         if !mizan_codegen_llvm::tools_available() {
             eprintln!("error: the LLVM backend needs `clang`, `opt` and `llvm-link` (LLVM 18); set MIZAN_CLANG, MIZAN_OPT, MIZAN_LLVM_LINK to override");
             return 1;
@@ -289,7 +289,7 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
             eprintln!("error: cannot write {}: {e}", h.display());
             return 1;
         }
-        mizan_codegen_llvm::build_static_lib(&p, &a, level, &exports)
+        (mizan_codegen_llvm::build_static_lib(&p, &a, level, &exports), mizan_codegen_c::uses_tls(&p.c))
     } else {
         let (c, header) = match mizan_codegen_c::compile_lib(&mods, info, sm) {
             Ok(x) => x,
@@ -302,13 +302,11 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
             eprintln!("error: cannot write {}: {e}", h.display());
             return 1;
         }
-        mizan_codegen_c::build_static_lib(&c, &a, cc, level)
+        (mizan_codegen_c::build_static_lib(&c, &a, cc, level), mizan_codegen_c::uses_tls(&c))
     };
-    match built {
-        Ok(()) => {
-            let libs = mizan_codegen_c::foreign_libs(&mods);
-            let extra: String = libs.iter().map(|l| format!(" -l{l}")).collect();
-            println!("wrote {} and {} (link with{extra} -lm -lpthread)", a.display(), h.display());
+    match built.and_then(|()| link_hint(&a, &dir, cc, &mizan_codegen_c::foreign_libs(&mods), tls)) {
+        Ok(hint) => {
+            println!("wrote {} and {} (link with: {hint})", a.display(), h.display());
             0
         }
         Err(e) => {
@@ -316,6 +314,23 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
             1
         }
     }
+}
+
+/// What a C program that uses the library `a` is linked with, in order. The TLS library, when
+/// one is needed, is written beside it.
+fn link_hint(a: &Path, dir: &Path, cc: &str, libs: &[String], tls: bool) -> Result<String, String> {
+    let mut args = vec![a.display().to_string()];
+    if tls {
+        args.extend(mizan_codegen_c::tls_link_args(dir)?);
+    }
+    args.extend(libs.iter().map(|l| mizan_codegen_c::link_arg(cc, l)));
+    // As for an executable: Windows has no libm, and only Unix builds use pthreads.
+    for (lib, wanted) in [("-lm", !cfg!(windows)), ("-lpthread", cfg!(unix))] {
+        if wanted && !args.iter().any(|x| x == lib) {
+            args.push(lib.into());
+        }
+    }
+    Ok(args.join(" "))
 }
 
 /// The constants that `foreign` blocks take from C headers, checked with the C compiler.
