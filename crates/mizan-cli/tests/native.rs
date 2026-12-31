@@ -175,14 +175,17 @@ fn windows_native_builds() {
         "tests/stdlib/92_https_loopback.mz",
         "tests/stdlib/503_tasks_sleep_yield.mz",
     ];
+    // All of them run before the test fails: a run on Windows is far away for most who work on this.
+    let mut failed = Vec::new();
     for name in programs {
         match check(&root().join(name), &tmp) {
             Outcome::Match => {}
-            Outcome::Fail(m) => panic!("{name}: {m}"),
-            Outcome::Unsupported(c) => panic!("{name}: rejected ({c})"),
-            Outcome::NotRun => panic!("{name}: not run"),
+            Outcome::Fail(m) => failed.push(format!("{name}: {m}")),
+            Outcome::Unsupported(c) => failed.push(format!("{name}: rejected ({c})")),
+            Outcome::NotRun => failed.push(format!("{name}: not run")),
         }
     }
+    assert!(failed.is_empty(), "{} program(s) failed:\n{}", failed.len(), failed.join("\n"));
     let refused = [
         ("unix", "module unix\n\nimport std.path.{Path}\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${sys.net.listen_unix(Path.from(\"s.sock\")).is_ok()}\")\n}\n"),
     ];
