@@ -1,0 +1,346 @@
+// The tests of pkg/cache: `mizan run pkg/cache/tests` (after `mizan pkg lock`).
+module main
+
+import check.{Checks}
+import cache.local.{Cache, new_cache}
+import cache.shared.{SharedCache, CacheError, shared_cache, expiring_cache}
+import std.binary.{BinaryData, BinaryError}
+import std.time.{Clock}
+
+@derive(Binary, Eq, Show)
+record User {
+  id: Int
+  name: String
+}
+
+fn basics(inout t: Checks) {
+  let clock = Clock.fake(0)
+  var c: Cache[String, Int] = new_cache(clock, max_cost: 3)
+  t.eq(c.get("a"), want: None, what: "empty")
+  t.that(c.put("a", value: 1), what: "put a")
+  c.put("b", value: 2)
+  c.put("c", value: 3)
+  t.eq(c.get("a"), want: Some(1), what: "a")
+  t.eq(c.len(), want: 3, what: "full")
+  t.that(c.put("a", value: 10), what: "update")
+  t.eq(c.get("a"), want: Some(10), what: "updated")
+  t.eq(c.len(), want: 3, what: "update adds nothing")
+  t.that(c.remove("a"), what: "remove")
+  t.that(not c.remove("a"), what: "remove again")
+  t.eq(c.get("a"), want: None, what: "removed")
+  t.eq(c.stats().hits, want: 2, what: "hits")
+  t.eq(c.stats().misses, want: 2, what: "misses")
+  c.clear()
+  t.eq(c.len() + c.cost(), want: 0, what: "cleared")
+
+  // One entry.
+  var one: Cache[Int, Int] = new_cache(clock, max_cost: 1)
+  one.put(1, value: 1)
+  one.put(2, value: 2)
+  t.eq(one.len(), want: 1, what: "one only")
+  t.eq(one.get(2), want: Some(2), what: "the newest")
+}
+
+// Keys asked for often stay when many others pass through once.
+fn admission(inout t: Checks) {
+  let clock = Clock.fake(0)
+  var c: Cache[Int, Int] = new_cache(clock, max_cost: 100)
+  for i in 0..<50 {
+    c.put(i, value: i)
+  }
+  for _ in 0..<5 {
+    for i in 0..<50 {
+      let _ = c.get(i)
+    }
+  }
+  for i in 1000..<6000 {
+    c.put(i, value: i)
+  }
+  var kept = 0
+  for i in 0..<50 {
+    if c.get(i).is_some() { kept += 1 }
+  }
+  t.that(kept >= 45, what: "hot keys survive a scan: ${kept}")
+  t.that(c.len() <= 100 and c.cost() == c.len(), what: "bounded: ${c.len()}")
+  t.that(c.stats().evictions >= 4800, what: "evictions")
+}
+
+fn costs(inout t: Checks) {
+  let clock = Clock.fake(0)
+  var c: Cache[Int, String] = new_cache(clock, max_cost: 1000)
+  t.that(not c.put(1, value: "x", cost: 1001), what: "too large")
+  t.that(c.put(1, value: "x", cost: 500), what: "large")
+  t.that(not c.put(1, value: "y", cost: 2000), what: "grown too large")
+  t.eq(c.get(1), want: None, what: "the old value is gone")
+  t.eq(c.stats().rejections, want: 2, what: "rejections")
+  // A long random run keeps the sums and the links right.
+  var x = 1
+  var model: Map[Int, String] = Map.empty()
+  for step in 0..<20000 {
+    x = x * 48271 % 2147483647
+    let key = x / 7 % 60
+    match x % 5 {
+      0 => {
+        let _ = c.remove(key)
+        model.remove(key)
+      }
+      1 | 2 => {
+        let value = "v${step}"
+        c.put(key, value: value, cost: 1 + x % 137)
+        model[key] = value
+      }
+      _ => match c.get(key) {
+        Some(v) => {
+          if model.get(key) != Some(v) { t.that(false, what: "stale value at step ${step}") }
+        }
+        None => ()
+      }
+    }
+    if c.cost() > 1000 { t.that(false, what: "over at step ${step}: ${c.cost()}") }
+  }
+  t.that(c.len() > 0, what: "not empty")
+}
+
+fn expiry(inout t: Checks) {
+  let clock = Clock.fake(0)
+  var c: Cache[String, Int] = new_cache(clock, max_cost: 10).with_ttl(100.millis).with_tti(
+    40.millis,
+  )
+  c.put("a", value: 1)
+  c.put("b", value: 2)
+  clock.advance(39.millis)
+  t.eq(c.get("a"), want: Some(1), what: "used in time")
+  clock.advance(1.millis)
+  t.eq(c.get("b"), want: None, what: "idle too long")
+  clock.advance(38.millis)
+  t.eq(c.get("a"), want: Some(1), what: "still used")
+  clock.advance(22.millis)
+  t.eq(c.get("a"), want: None, what: "too old")
+  t.eq(c.stats().expirations, want: 2, what: "expirations")
+  c.put("c", value: 3)
+  c.put("d", value: 4)
+  clock.advance(200.millis)
+  t.eq(c.len(), want: 2, what: "expired ones stay until looked at")
+  t.eq(c.purge(), want: 2, what: "purged")
+  t.eq(c.len(), want: 0, what: "gone")
+}
+
+fn show(r: Result[User, CacheError]) -> String = match r {
+  Ok(u) => u.name
+  Err(e) => e.message()
+}
+
+fn slow_user(clock: Clock, loads: Sender[Bool], name: String) -> Result[User, String] {
+  loads.send(true)
+  clock.sleep(20.millis)
+  Ok(User(id: 1, name: name))
+}
+
+fn drain(rx: Receiver[Bool]) -> Int {
+  var n = 0
+  var more = true
+  while more {
+    select {
+      _ from rx => { n += 1 }
+      after 0.millis => { more = false }
+    }
+  }
+  n
+}
+
+fn shared(before: Checks, tasks: Scope, clock: Clock) -> Checks {
+  var t = before
+  let users: SharedCache[User] = shared_cache(tasks, clock: clock, max_bytes: 10000)
+  let (loads, loaded) = channel[Bool](capacity: 100)
+
+  // Twenty tasks miss one key: one load.
+  let names = scope(deadline: 30.seconds) { s =>
+    var ts = []
+    for _ in 0..<20 {
+      ts.push(
+        s.spawn(
+          fn() => show(
+            users.get_or_load("u1", load: fn() => slow_user(clock, loads: loads, name: "ann")),
+          ),
+        ),
+      )
+    }
+    var out = []
+    for x in ts {
+      out.push(x.join())
+    }
+    out
+  }
+  t.eq(names.count(fn(n) => n == "ann"), want: 20, what: "all got it")
+  t.eq(drain(loaded), want: 1, what: "one load")
+  t.eq(users.get("u1"), want: Some(User(id: 1, name: "ann")), what: "kept")
+
+  // A failure goes to all who wait and is not kept.
+  let failures = scope(deadline: 30.seconds) { s =>
+    var ts = []
+    for _ in 0..<5 {
+      ts.push(
+        s.spawn(
+          fn() => show(
+            users.get_or_load("u2", load: fn() {
+              loads.send(true)
+              clock.sleep(20.millis)
+              Err("database is away")
+            }),
+          ),
+        ),
+      )
+    }
+    var out = []
+    for x in ts {
+      out.push(x.join())
+    }
+    out
+  }
+  t.eq(failures.count(fn(n) => n == "load failed: database is away"), want: 5, what: "all fail")
+  t.eq(drain(loaded), want: 1, what: "one failed load")
+  t.eq(
+    show(users.get_or_load("u2", load: fn() => Ok(User(id: 2, name: "bo")))),
+    want: "bo",
+    what: "next call loads",
+  )
+
+  // The loader panics: a waiter loads instead.
+  let (panicked, taken) = scope(deadline: 30.seconds) { s =>
+    let (started, start) = channel[Bool](capacity: 1)
+    let bad = s.spawn_isolated(
+      fn() => show(
+        users.get_or_load("u3", load: fn() {
+          started.send(true)
+          clock.sleep(20.millis)
+          let none: List[User] = []
+          Ok(none[0])
+        }),
+      ),
+    )
+    let _ = start.recv()
+    let good = s.spawn(
+      fn() => show(users.get_or_load("u3", load: fn() => Ok(User(id: 3, name: "cy")))),
+    )
+    (bad.join().is_err(), good.join())
+  }
+  t.that(panicked, what: "panicked")
+  t.eq(taken, want: "cy", what: "a waiter took over")
+
+  // The loader is cancelled: the same.
+  let after_cancel = scope(deadline: 30.seconds) { s =>
+    let (never, block) = channel[Bool](capacity: 1)
+    let (started, start) = channel[Bool](capacity: 1)
+    let name = scope(deadline: 30.seconds) { inner =>
+      let _ = inner.spawn(
+        fn() => show(
+          users.get_or_load("u4", load: fn() {
+            started.send(true)
+            let _ = block.recv()
+            Err("not reached")
+          }),
+        ),
+      )
+      let _ = start.recv()
+      let waiter = s.spawn(
+        fn() => show(users.get_or_load("u4", load: fn() => Ok(User(id: 4, name: "di")))),
+      )
+      clock.sleep(20.millis)
+      inner.cancel()
+      waiter.join()
+    }
+    never.send(true)
+    name
+  }
+  t.eq(after_cancel, want: "di", what: "taken over after a cancel")
+
+  // A waiter gives up in time.
+  let (hurried, finished) = scope(deadline: 30.seconds) { s =>
+    let (started, start) = channel[Bool](capacity: 1)
+    let slow = s.spawn(
+      fn() => show(
+        users.get_or_load("u5", load: fn() => slow_for(clock, ms: 200, started: started)),
+      ),
+    )
+    let _ = start.recv()
+    let hasty = users.with_load_wait(10.millis)
+    (show(hasty.get_or_load("u5", load: fn() => Err("must not run"))), slow.join())
+  }
+  t.eq(hurried, want: "timed out waiting for another task to load `u5`", what: "wait is bounded")
+  t.eq(finished, want: "slow", what: "the load goes on")
+
+  // A write during a load wins.
+  let own = scope(deadline: 30.seconds) { s =>
+    let (started, start) = channel[Bool](capacity: 1)
+    let loading = s.spawn(
+      fn() => show(users.get_or_load("u6", load: fn() => slow_for(clock, ms: 30, started: started))),
+    )
+    let _ = start.recv()
+    let _ = users.put("u6", value: User(id: 6, name: "new"))
+    loading.join()
+  }
+  t.eq(own, want: "slow", what: "the loader has its own")
+  t.eq(users.get("u6").map(fn(u) => u.name), want: Some("new"), what: "the write stays")
+
+  match users.report() {
+    Ok(r) => {
+      t.eq(r.loading, want: 0, what: "no load left")
+      t.that(r.load_failures == 3, what: "failures: ${r.load_failures}")
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+fn slow_for(clock: Clock, ms: Int, started: Sender[Bool]) -> Result[User, String] {
+  started.send(true)
+  clock.sleep(ms.millis)
+  Ok(User(id: 0, name: "slow"))
+}
+
+// Keys chosen by a stranger: the memory stays bounded.
+fn hostile(before: Checks, tasks: Scope) -> Checks {
+  var t = before
+  let clock = Clock.fake(0)
+  let c: SharedCache[String] = shared_cache(tasks, clock: clock, max_bytes: 4000)
+  for i in 0..<500 {
+    let _ = c.put("x".repeat(i * 40) + "${i}", value: "v")
+  }
+  t.that(not c.put("big", value: "y".repeat(5000)), what: "too large a value")
+  match c.report() {
+    Ok(r) => t.that(
+      r.bytes <= 4000 and r.entries > 0,
+      what: "bytes ${r.bytes}, entries ${r.entries}",
+    )
+    Err(e) => t.that(false, what: e.message())
+  }
+  let long = "k".repeat(100000)
+  let _ = c.put(long, value: "one")
+  t.eq(c.get(long), want: Some("one"), what: "long key")
+  t.eq(c.get(long + "k"), want: None, what: "another long key")
+
+  let brief: SharedCache[String] = expiring_cache(
+    tasks,
+    clock: clock,
+    max_bytes: 4000,
+    ttl: 50.millis,
+  )
+  let _ = brief.put("a", value: "1")
+  t.eq(brief.get("a"), want: Some("1"), what: "fresh")
+  clock.advance(50.millis)
+  t.eq(brief.get("a"), want: None, what: "stale")
+  t
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  basics(inout t)
+  admission(inout t)
+  costs(inout t)
+  expiry(inout t)
+  let before = t
+  t = scope(deadline: 60.seconds) { s =>
+    hostile(shared(before, tasks: s, clock: sys.clock), tasks: s)
+  }
+  t.done("cache")
+}

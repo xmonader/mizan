@@ -1,0 +1,311 @@
+// cache.shared: one cache for the tasks of a program, with single flight.
+//
+// The cache is an actor, and actors are not generic, so it keeps the binary form
+// (`std.binary`) of each value: `@derive(Binary)` is all a type needs. That also gives an exact
+// bound in bytes.
+module shared
+
+import local.{Cache, CacheStats, new_cache}
+import std.binary.{BinaryData, BinaryError}
+import std.crypto.{Sha256}
+import std.encoding.{Hex}
+import std.time.{Clock}
+
+// Why `get_or_load` gave no value.
+pub enum CacheError {
+  // The loader returned this. Those who waited for the same load get it too.
+  LoadFailed(reason: String)
+  // Another task has been loading the key for longer than this caller waits.
+  LoadTimeout(key: String)
+  // The stored bytes are not a value of this type: two types share one cache.
+  Corrupt(reason: String)
+  // The cache itself failed.
+  Unavailable(reason: String)
+}
+
+impl CacheError {
+  pub fn message(self) -> String = match self {
+    LoadFailed(reason: r) => "load failed: ${r}"
+    LoadTimeout(key: k) => "timed out waiting for another task to load `${k}`"
+    Corrupt(reason: r) => "a cached value cannot be read: ${r}"
+    Unavailable(reason: r) => "the cache is not available: ${r}"
+  }
+}
+
+// One load in progress: its outcome travels round the waiters on `results`.
+record CcFlight {
+  id: Int
+  send: Sender[Result[Bytes, String]]
+  results: Receiver[Result[Bytes, String]]
+}
+
+enum CcLookup {
+  CcHit(data: Bytes)
+  // Someone else is loading it.
+  CcWait(flight: CcFlight)
+  // The caller is to load it.
+  CcLead(id: Int)
+}
+
+actor CcStore {
+  // Replaced by `cc_setup`, the first message.
+  var cache: Cache[String, Bytes] = new_cache(Clock.fake(0), max_cost: 1)
+  var flights: Map[String, CcFlight] = Map.empty()
+  var last_id: Int = 0
+  var loads: Int = 0
+  var load_failures: Int = 0
+
+  on cc_setup(configured: Cache[String, Bytes]) {
+    cache = configured
+  }
+
+  on cc_get(key: String) -> Option[Bytes] {
+    cache.get(key)
+  }
+
+  on cc_lookup(
+    key: String,
+    send: Sender[Result[Bytes, String]],
+    results: Receiver[Result[Bytes, String]],
+  ) -> CcLookup {
+    match cache.get(key) {
+      Some(data) => CcHit(data: data)
+      None => match flights.get(key) {
+        Some(f) => CcWait(flight: f)
+        None => {
+          last_id += 1
+          loads += 1
+          flights[key] = CcFlight(id: last_id, send: send, results: results)
+          CcLead(id: last_id)
+        }
+      }
+    }
+  }
+
+  // The load `id` of `key` is over. Its value is kept unless the key was written or removed
+  // meanwhile.
+  on cc_loaded(key: String, id: Int, data: Option[Bytes], cost: Int) {
+    if data.is_none() { load_failures += 1 }
+    match flights.get(key) {
+      Some(f) => if f.id == id {
+        flights.remove(key)
+        match data {
+          Some(d) => { let _ = cache.put(key, value: d, cost: cost) }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+
+  on cc_put(key: String, data: Bytes, cost: Int) -> Bool {
+    flights.remove(key)
+    cache.put(key, value: data, cost: cost)
+  }
+
+  on cc_remove(key: String) -> Bool {
+    flights.remove(key)
+    cache.remove(key)
+  }
+
+  on cc_clear() {
+    flights = Map.empty()
+    cache.clear()
+  }
+
+  on cc_purge() -> Int {
+    cache.purge()
+  }
+
+  on cc_report() -> CacheReport {
+    CacheReport(
+      entries: cache.len(),
+      bytes: cache.cost(),
+      loading: flights.len(),
+      loads: loads,
+      load_failures: load_failures,
+      stats: cache.stats(),
+    )
+  }
+}
+
+// The state of a shared cache.
+pub record CacheReport {
+  pub entries: Int
+  // What the entries cost: their keys, their values and 64 bytes each.
+  pub bytes: Int
+  // Keys being loaded now.
+  pub loading: Int
+  pub loads: Int
+  pub load_failures: Int
+  pub stats: CacheStats
+}
+
+// Held by the task that loads; if it dies before it has an outcome, those who wait are told.
+resource record CcLease {
+  results: Sender[Result[Bytes, String]]
+  store: CcStore
+  key: String
+  id: Int
+  done: Bool
+  drop {
+    if not self.done {
+      self.store.send(cc_loaded(self.key, id: self.id, data: None, cost: 1))
+      self.results.close()
+    }
+  }
+}
+
+// A cache of values of type `V`, shared by copying the handle.
+pub record SharedCache[V: BinaryData] {
+  store: CcStore
+  wait: Duration
+  // Only says what `V` is.
+  none: Option[V]
+}
+
+// A cache that lives in `tasks` and holds at most `max_bytes` of keys and values.
+pub fn shared_cache[V: BinaryData](tasks: Scope, clock: Clock, max_bytes: Int) -> SharedCache[V]
+  requires max_bytes >= 1 and max_bytes <= 1000000000
+{
+  let cache: Cache[String, Bytes] = new_cache(clock, max_cost: max_bytes)
+  cc_start(tasks, cache: cache)
+}
+
+// A cache whose entries expire: `ttl` after they are written, and `tti` after they were last
+// asked for.
+pub fn expiring_cache[V: BinaryData](
+  tasks: Scope,
+  clock: Clock,
+  max_bytes: Int,
+  ttl: Duration,
+  tti: Option[Duration] = None,
+) -> SharedCache[V]
+  requires max_bytes >= 1 and max_bytes <= 1000000000
+{
+  var cache: Cache[String, Bytes] = new_cache(clock, max_cost: max_bytes).with_ttl(ttl)
+  match tti {
+    Some(t) => { cache = cache.with_tti(t) }
+    None => ()
+  }
+  cc_start(tasks, cache: cache)
+}
+
+fn cc_start[V: BinaryData](tasks: Scope, cache: Cache[String, Bytes]) -> SharedCache[V] {
+  let store = tasks.start(CcStore())
+  store.send(cc_setup(cache))
+  SharedCache(store: store, wait: 30.seconds, none: None)
+}
+
+// A long key, which a stranger may have chosen, is kept as its digest.
+fn cc_key(key: String) -> String = if key.len() > 200 {
+  "#" + Hex.encode(Sha256.hash(Bytes.from_text(key)))
+} else {
+  "=" + key
+}
+
+fn cc_cost(key: String, data: Bytes) -> Int = key.len() + data.len() + 64
+
+fn cc_decode[V: BinaryData](data: Bytes) -> Result[V, CacheError] {
+  match V.from_binary(data) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(Corrupt(reason: e.message))
+  }
+}
+
+impl[V: BinaryData] SharedCache[V] {
+  // The same cache, whose callers wait this long for a load by another task (30 seconds at
+  // first). The time is real, not the clock's.
+  pub fn with_load_wait(self, wait: Duration) -> SharedCache[V] = self with { wait: wait }
+
+  // The value of `key`, or `None`. It does not load and does not wait.
+  pub fn get(self, key: String) -> Option[V] {
+    let data = self.store.ask(cc_get(cc_key(key))).or(None)?
+    match cc_decode(data) {
+      Ok(v) => Some(v)
+      Err(_) => None
+    }
+  }
+
+  // Sets the value of `key`. `false`: too large to be kept.
+  pub fn put(self, key: String, value: V) -> Bool {
+    let short = cc_key(key)
+    let data = value.to_binary()
+    self.store.ask(cc_put(short, data: data, cost: cc_cost(short, data: data))).or(false)
+  }
+
+  pub fn remove(self, key: String) -> Bool = self.store.ask(cc_remove(cc_key(key))).or(false)
+
+  pub fn clear(self) -> Unit {
+    self.store.send(cc_clear())
+  }
+
+  // Removes every expired entry and says how many there were.
+  pub fn purge(self) -> Int = self.store.ask(cc_purge()).or(0)
+
+  pub fn report(self) -> Result[CacheReport, CacheError] {
+    match self.store.ask(cc_report()) {
+      Ok(r) => Ok(r)
+      Err(e) => Err(Unavailable(reason: "${e}"))
+    }
+  }
+
+  // The value of `key`; when it is not there, `load` it and keep it.
+  //
+  // Of the tasks that miss one key at the same time, one runs `load` and the others wait for
+  // what it gives. A failure is not kept: the next call loads again. When the loading task
+  // panics or is cancelled, one of those who wait loads instead. `load` must not ask this cache
+  // for the same key: it would wait for itself until the time is up.
+  pub fn get_or_load(self, key: String, load: fn() -> Result[V, String]) -> Result[V, CacheError] {
+    let short = cc_key(key)
+    while true {
+      let (send, results) = channel[Result[Bytes, String]](capacity: 1)
+      let found = match self.store.ask(cc_lookup(short, send: send, results: results)) {
+        Ok(f) => f
+        Err(e) => return Err(Unavailable(reason: "${e}"))
+      }
+      match found {
+        CcHit(data: data) => return cc_decode(data)
+        CcWait(flight: flight) => {
+          var outcome: Option[Result[Bytes, String]] = None
+          select {
+            r from flight.results => {
+              // Hand it on to the next one who waits.
+              flight.send.send(r)
+              outcome = Some(r)
+            }
+            closed => ()
+            after self.wait => return Err(LoadTimeout(key: key))
+          }
+          match outcome {
+            Some(Ok(data)) => return cc_decode(data)
+            Some(Err(reason)) => return Err(LoadFailed(reason: reason))
+            // The loader died: ask again.
+            None => ()
+          }
+        }
+        CcLead(id: id) => {
+          var lease = CcLease(results: send, store: self.store, key: short, id: id, done: false)
+          match load() {
+            Ok(value) => {
+              let data = value.to_binary()
+              self.store.send(
+                cc_loaded(short, id: id, data: Some(data), cost: cc_cost(short, data: data)),
+              )
+              lease.results.send(Ok(data))
+              lease.done = true
+              return Ok(value)
+            }
+            Err(reason) => {
+              self.store.send(cc_loaded(short, id: id, data: None, cost: 1))
+              lease.results.send(Err(reason))
+              lease.done = true
+              return Err(LoadFailed(reason: reason))
+            }
+          }
+        }
+      }
+    }
+    Err(Unavailable(reason: "unreachable"))
+  }
+}

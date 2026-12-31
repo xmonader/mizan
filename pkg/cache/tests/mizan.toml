@@ -1,0 +1,6 @@
+[package]
+name = "cache_tests"
+version = "0.1.0"
+
+[dependencies]
+cache = { path = "..", allow = ["Clock"] }

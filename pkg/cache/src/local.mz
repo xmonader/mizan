@@ -1,0 +1,375 @@
+// cache.local: a bounded cache with one owner.
+//
+// Eviction is W-TinyLFU: a new entry starts in a small window; to stay it has to be asked for more
+// often than the entry it would push out. So a scan over many keys that are used once does not
+// empty the cache. How often is estimated by a count-min sketch of fixed size.
+module local
+
+import std.time.{Clock}
+
+// Counts since the cache was made.
+pub record CacheStats {
+  pub hits: Int = 0
+  pub misses: Int = 0
+  // Removed to make room.
+  pub evictions: Int = 0
+  // Removed because their time was over.
+  pub expirations: Int = 0
+  // Entries too costly to be kept at all.
+  pub rejections: Int = 0
+}
+
+// Where an entry is: the window, or the probation or protected part of the main space.
+const CC_WINDOW: Int = 0
+
+const CC_PROBATION: Int = 1
+
+const CC_PROTECTED: Int = 2
+
+const CC_PRIME: Int = 2147483647
+
+record CcNode[K, V] {
+  key: K
+  value: V
+  cost: Int
+  hash: Int
+  // Ticks in milliseconds at which it was written and last asked for.
+  written: Int
+  used: Int
+  segment: Int
+  // Neighbours in its segment, -1 at an end. `prev` is towards the most recently used.
+  prev: Int
+  next: Int
+}
+
+// A count-min sketch of four rows of counters up to 15, halved now and then so that the past fades.
+record CcSketch {
+  counts: List[Int]
+  width: Int
+  added: Int
+}
+
+fn cc_sketch(capacity: Int) -> CcSketch {
+  var width = 64
+  while width < capacity and width < 65536 {
+    width *= 2
+  }
+  var counts: List[Int] = []
+  for _ in 0..<width * 4 {
+    counts.push(0)
+  }
+  CcSketch(counts: counts, width: width, added: 0)
+}
+
+fn cc_slot(hash: Int, row: Int, width: Int) -> Int {
+  var h = hash % CC_PRIME
+  if h < 0 { h += CC_PRIME }
+  let factor = [1000003, 982451653, 1610612741, 402653189][row]
+  row * width + (h * factor + row) % CC_PRIME / 16 % width
+}
+
+impl CcSketch {
+  fn frequency(self, hash: Int) -> Int {
+    var least = 15
+    for row in 0..<4 {
+      least = least.min(self.counts[cc_slot(hash, row: row, width: self.width)])
+    }
+    least
+  }
+
+  fn add(inout self, hash: Int) -> Unit {
+    for row in 0..<4 {
+      let i = cc_slot(hash, row: row, width: self.width)
+      if self.counts[i] < 15 { self.counts[i] += 1 }
+    }
+    self.added += 1
+    if self.added >= self.width * 10 {
+      for i in 0..<self.counts.len() {
+        self.counts[i] /= 2
+      }
+      self.added /= 2
+    }
+  }
+}
+
+// A cache of at most `max_cost` cost units; each entry costs at least 1.
+//
+// Times are those of the `Clock` given at the start: `with_ttl` limits how long an entry lives
+// after it was written, `with_tti` how long after it was last asked for. An expired entry is never
+// returned; it takes space until it is asked for, pushed out, or `purge`d.
+pub record Cache[K: Ord + Hash, V] {
+  clock: Clock
+  max_cost: Int
+  window_max: Int
+  protected_max: Int
+  // 0: no limit.
+  ttl: Int
+  tti: Int
+  nodes: List[CcNode[K, V]]
+  index: Map[K, Int]
+  heads: List[Int]
+  tails: List[Int]
+  costs: List[Int]
+  sketch: CcSketch
+  counts: CacheStats
+}
+
+// An empty cache that holds at most `max_cost`, at most a thousand million. With the default cost
+// of 1 for each entry that is the number of entries.
+pub fn new_cache[K: Ord + Hash, V](clock: Clock, max_cost: Int) -> Cache[K, V]
+  requires max_cost >= 1 and max_cost <= 1000000000
+{
+  let window = (max_cost / 100).max(1)
+  Cache(
+    clock: clock,
+    max_cost: max_cost,
+    window_max: window,
+    protected_max: (max_cost - window) / 5 * 4,
+    ttl: 0,
+    tti: 0,
+    nodes: [],
+    index: Map.empty(),
+    heads: [-1, -1, -1],
+    tails: [-1, -1, -1],
+    costs: [0, 0, 0],
+    sketch: cc_sketch(max_cost),
+    counts: CacheStats(),
+  )
+}
+
+impl[K: Ord + Hash, V] Cache[K, V] {
+  // The same cache, whose entries live this long after they are written.
+  pub fn with_ttl(self, ttl: Duration) -> Cache[K, V]
+    requires ttl.to_millis() > 0
+  = self with { ttl: ttl.to_millis() }
+
+  // The same cache, whose entries live this long after they were last asked for.
+  pub fn with_tti(self, tti: Duration) -> Cache[K, V]
+    requires tti.to_millis() > 0
+  = self with { tti: tti.to_millis() }
+
+  // The number of entries, expired ones that are still here included.
+  pub fn len(self) -> Int = self.nodes.len()
+
+  // The sum of the costs of the entries.
+  pub fn cost(self) -> Int = self.costs[0] + self.costs[1] + self.costs[2]
+
+  pub fn stats(self) -> CacheStats = self.counts
+
+  // The value of `key`, counted as a hit or a miss.
+  pub fn get(inout self, key: K) -> Option[V] {
+    self.sketch.add(key.hash())
+    match self.index.get(key) {
+      Some(i) => {
+        let now = self.now()
+        if self.expired(i, now: now) {
+          self.drop_at(i)
+          self.counts.expirations += 1
+          self.counts.misses += 1
+          None
+        } else {
+          self.nodes[i].used = now
+          self.counts.hits += 1
+          let value = self.nodes[i].value
+          self.touch(i)
+          Some(value)
+        }
+      }
+      None => {
+        self.counts.misses += 1
+        None
+      }
+    }
+  }
+
+  // Sets the value of `key`. `false` means the entry costs more than the whole cache holds, and
+  // is not kept; an older value of the key is gone then too. What was just written is there until
+  // something else is written; after that it stays only if it is asked for often enough.
+  pub fn put(inout self, key: K, value: V, cost: Int = 1) -> Bool
+    requires cost >= 1
+  {
+    let now = self.now()
+    let hash = key.hash()
+    self.sketch.add(hash)
+    if cost > self.max_cost {
+      self.remove(key)
+      self.counts.rejections += 1
+      return false
+    }
+    match self.index.get(key) {
+      Some(i) => {
+        let segment = self.nodes[i].segment
+        self.costs[segment] += cost - self.nodes[i].cost
+        self.nodes[i].cost = cost
+        self.nodes[i].value = value
+        self.nodes[i].written = now
+        self.nodes[i].used = now
+        self.touch(i)
+      }
+      None => {
+        let i = self.nodes.len()
+        self.nodes.push(
+          CcNode(
+            key: key,
+            value: value,
+            cost: cost,
+            hash: hash,
+            written: now,
+            used: now,
+            segment: CC_WINDOW,
+            prev: -1,
+            next: -1,
+          ),
+        )
+        self.index[key] = i
+        self.link_front(i, segment: CC_WINDOW)
+      }
+    }
+    self.settle(now)
+    true
+  }
+
+  // Forgets `key`; `false` when it was not here.
+  pub fn remove(inout self, key: K) -> Bool {
+    match self.index.get(key) {
+      Some(i) => {
+        self.drop_at(i)
+        true
+      }
+      None => false
+    }
+  }
+
+  // Forgets every entry. The statistics and what is known about how often keys are asked for stay.
+  pub fn clear(inout self) -> Unit {
+    self.nodes = []
+    self.index = Map.empty()
+    self.heads = [-1, -1, -1]
+    self.tails = [-1, -1, -1]
+    self.costs = [0, 0, 0]
+  }
+
+  // Removes every expired entry and says how many there were. It looks at all of them.
+  pub fn purge(inout self) -> Int {
+    let now = self.now()
+    var i = self.nodes.len() - 1
+    var removed = 0
+    while i >= 0 {
+      // Removing moves the last entry, already looked at, into place `i`.
+      if self.expired(i, now: now) {
+        self.drop_at(i)
+        removed += 1
+      }
+      i -= 1
+    }
+    self.counts.expirations += removed
+    removed
+  }
+
+  fn now(self) -> Int = self.clock.ticks().to_millis()
+
+  fn expired(self, i: Int, now: Int) -> Bool = self.ttl > 0 and now - self.nodes[i].written >= self.ttl or self.tti > 0 and now - self.nodes[i].used >= self.tti
+
+  fn unlink(inout self, i: Int) -> Unit {
+    let segment = self.nodes[i].segment
+    let prev = self.nodes[i].prev
+    let next = self.nodes[i].next
+    if prev < 0 { self.heads[segment] = next } else { self.nodes[prev].next = next }
+    if next < 0 { self.tails[segment] = prev } else { self.nodes[next].prev = prev }
+    self.costs[segment] -= self.nodes[i].cost
+  }
+
+  fn link_front(inout self, i: Int, segment: Int) -> Unit {
+    let head = self.heads[segment]
+    self.nodes[i].segment = segment
+    self.nodes[i].prev = -1
+    self.nodes[i].next = head
+    if head < 0 { self.tails[segment] = i } else { self.nodes[head].prev = i }
+    self.heads[segment] = i
+    self.costs[segment] += self.nodes[i].cost
+  }
+
+  fn move_to(inout self, i: Int, segment: Int) -> Unit {
+    self.unlink(i)
+    self.link_front(i, segment: segment)
+  }
+
+  // Removes entry `i`; the last entry takes its place.
+  fn drop_at(inout self, i: Int) -> Unit {
+    self.unlink(i)
+    self.index.remove(self.nodes[i].key)
+    let last = self.nodes.len() - 1
+    if i != last {
+      let moved = self.nodes[last]
+      self.nodes[i] = moved
+      if moved.prev < 0 { self.heads[moved.segment] = i } else { self.nodes[moved.prev].next = i }
+      if moved.next < 0 { self.tails[moved.segment] = i } else { self.nodes[moved.next].prev = i }
+      self.index[moved.key] = i
+    }
+    self.nodes.pop()
+  }
+
+  // An entry was asked for or written again.
+  fn touch(inout self, i: Int) -> Unit {
+    let segment = self.nodes[i].segment
+    if segment == CC_WINDOW {
+      self.move_to(i, segment: CC_WINDOW)
+      return
+    }
+    self.move_to(i, segment: CC_PROTECTED)
+    while self.costs[CC_PROTECTED] > self.protected_max {
+      self.move_to(self.tails[CC_PROTECTED], segment: CC_PROBATION)
+    }
+  }
+
+  // Brings the cache back within its size. The newest entry of the window is not judged yet, even
+  // when it is larger than the window.
+  fn settle(inout self, now: Int) -> Unit {
+    let main_max = self.max_cost - self.window_max
+    while self.costs[CC_WINDOW] > self.window_max and self.tails[CC_WINDOW] != self.heads[CC_WINDOW] {
+      let candidate = self.tails[CC_WINDOW]
+      let cost = self.nodes[candidate].cost
+      let hash = self.nodes[candidate].hash
+      // Room is made while the candidate is asked for more often than what would go.
+      var admitted = cost <= main_max
+      var at = candidate
+      while admitted and self.costs[CC_PROBATION] + self.costs[CC_PROTECTED] + cost > main_max {
+        let victim = self.victim()
+        if self.expired(victim, now: now) or self.sketch.frequency(hash) > self.sketch.frequency(
+          self.nodes[victim].hash,
+        ) {
+          // Removing the victim moves the last entry into its place.
+          if at == self.nodes.len() - 1 { at = victim }
+          self.evict(victim, now: now)
+        } else {
+          admitted = false
+        }
+      }
+      if admitted { self.move_to(at, segment: CC_PROBATION) } else { self.evict(at, now: now) }
+    }
+    // A large newest entry, or an entry that grew.
+    while self.cost() > self.max_cost {
+      if self.victim() >= 0 {
+        self.evict(self.victim(), now: now)
+      } else {
+        self.evict(self.tails[CC_WINDOW], now: now)
+      }
+    }
+  }
+
+  // The entry of the main space that would go next.
+  fn victim(self) -> Int = if self.tails[CC_PROBATION] >= 0 {
+    self.tails[CC_PROBATION]
+  } else {
+    self.tails[CC_PROTECTED]
+  }
+
+  fn evict(inout self, i: Int, now: Int) -> Unit {
+    if self.expired(i, now: now) {
+      self.counts.expirations += 1
+    } else {
+      self.counts.evictions += 1
+    }
+    self.drop_at(i)
+  }
+}

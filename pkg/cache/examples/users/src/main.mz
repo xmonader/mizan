@@ -1,0 +1,58 @@
+// Ten requests at once for the same few users: the slow database is asked once for each.
+module main
+
+import cache.shared.{SharedCache, expiring_cache}
+import std.binary.{BinaryData, BinaryError}
+import std.time.{Clock}
+
+@derive(Binary)
+record User {
+  id: Int
+  name: String
+}
+
+// Stands in for a query.
+fn query(clock: Clock, id: Int, asked: Sender[Int]) -> Result[User, String] {
+  asked.send(id)
+  clock.sleep(20.millis)
+  if id > 2 { Err("no user ${id}") } else { Ok(User(id: id, name: ["ann", "bo", "cy"][id])) }
+}
+
+fn main(sys: System) {
+  scope(deadline: 30.seconds) { s =>
+    let users: SharedCache[User] = expiring_cache(
+      s,
+      clock: sys.clock,
+      max_bytes: 100000,
+      ttl: 1.minutes,
+    )
+    let (asked, queries) = channel[Int](capacity: 100)
+    var requests = []
+    for i in 0..<10 {
+      let id = i % 3
+      requests.push(
+        s.spawn(
+          fn() => match users.get_or_load(
+            "${id}",
+            load: fn() => query(sys.clock, id: id, asked: asked),
+          ) {
+            Ok(u) => u.name
+            Err(e) => e.message()
+          },
+        ),
+      )
+    }
+    for r in requests {
+      sys.out.print_line(r.join())
+    }
+    var count = 0
+    var more = true
+    while more {
+      select {
+        _ from queries => { count += 1 }
+        after 0.millis => { more = false }
+      }
+    }
+    sys.out.print_line("${requests.len()} requests, ${count} queries")
+  }
+}

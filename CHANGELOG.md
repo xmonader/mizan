@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `pkg/cache`: a bounded cache with LRU and frequency-based admission, expiry, costs and
+  single-flight loading shared between tasks.
 - `embed_text!("path")` and `embed_bytes!("path")` put a file of the project into the program.
 - `std.compress` has Zstandard: `Zstd.compress` and `Zstd.decompress` with a size limit.
 - `pkg/html`: an HTML5 parser, CSS selectors, writing and an allow-list sanitiser.
