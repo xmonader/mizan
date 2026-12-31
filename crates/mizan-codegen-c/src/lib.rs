@@ -915,6 +915,8 @@ struct Gen<'a> {
     descs_c: String,
     globals: String,
     protos: String,
+    // The guarded definitions of foreign calls that `protos` has.
+    ffi_defs: HashSet<String>,
     bodies: String,
     init: String,
     insts: HashMap<String, String>,
@@ -940,6 +942,7 @@ struct Gen<'a> {
 
 mod cache;
 mod cffi;
+pub use cffi::once_only;
 mod dynobj;
 mod native;
 pub mod names;
@@ -1145,6 +1148,7 @@ impl<'a> Gen<'a> {
             descs_c: String::new(),
             globals: String::new(),
             protos: String::new(),
+            ffi_defs: HashSet::new(),
             bodies: String::new(),
             init: String::new(),
             insts: HashMap::new(),
@@ -2048,6 +2052,7 @@ impl<'a> Gen<'a> {
         }
         match foreign_call(d, &|i| params[i].clone(), &t, self.wasm) {
             Ok((proto, code)) => {
+                let proto = cffi::once_only(&proto, &mut self.ffi_defs);
                 let _ = writeln!(self.protos, "{proto}");
                 self.emit(&code);
             }

@@ -12,6 +12,8 @@ foreign "C" lib "c" header "stdlib.h" {
   }
   callback Order(a: Ptr[Item], b: Ptr[Item]) -> CInt
   fn qsort(base: Ptr[Item], n: CSize, size: CSize, order: Order)
+  // A second function with the same callback type.
+  fn bsearch(key: Ptr[Item], base: Ptr[Item], n: CSize, size: CSize, order: Order) -> Ptr[Item]
 }
 
 pub fn by_distance(ffi: Foreign, out: Out, keys: List[Int], from: Int) -> Unit
@@ -31,5 +33,15 @@ pub fn by_distance(ffi: Foreign, out: Out, keys: List[Int], from: Int) -> Unit
   for i in keys.indices {
     line += " ${Item.key_at(items.at_ptr(i))}"
   }
-  out.print_line(line)
+  let found = bsearch(
+    items.at_ptr(0),
+    base: items.at_ptr(0),
+    n: keys.len(),
+    size: Item.size(),
+    order: fn(a, b) {
+      let d = (Item.key_at(a) - from).abs() - (Item.key_at(b) - from).abs()
+      if d != 0 { d } else { Item.id_at(a) - Item.id_at(b) }
+    },
+  )
+  out.print_line("${line} (found: ${not found.is_null()})")
 }

@@ -1,5 +1,5 @@
 other 80 4
-by distance from 4: 4 5 8 0 10 -3
+by distance from 4: 4 5 8 0 10 -3 (found: true)
 fields 107 2.5 0.5 123456 65534 65535 0
 nested -1 -2 11 21
 name boxed 98 sum 254696

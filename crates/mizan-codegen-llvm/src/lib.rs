@@ -412,6 +412,8 @@ struct Gen<'a> {
     descs_c: String,
     c_init: String,
     c_shims: String,
+    // The guarded definitions of foreign calls that `c_shims` has.
+    ffi_defs: std::collections::HashSet<String>,
     shims_done: BTreeSet<String>,
     decls: BTreeSet<String>,
     sites: HashMap<Span, String>,
@@ -690,6 +692,7 @@ impl<'a> Gen<'a> {
             descs_c: String::new(),
             c_init: String::new(),
             c_shims: String::new(),
+            ffi_defs: Default::default(),
             shims_done: BTreeSet::new(),
             uses_tls: false,
             lib: false,
@@ -1812,6 +1815,7 @@ impl<'a> Gen<'a> {
                 return;
             }
         };
+        let proto = mizan_codegen_c::once_only(&proto, &mut self.ffi_defs);
         self.shim(&name, format!("{proto}\nvoid {name}(V *o, V *a, const char *site) {{\n    V t;\n{code}    *o = t;\n}}"), format!("declare void @{name}(ptr, ptr, ptr)"));
         let n = d.params.len().max(1);
         let arr = format!("%ffa{}", self.next());

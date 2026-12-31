@@ -7,6 +7,7 @@ use crate::{box_value, cstr, ident, range_check};
 use mizan_check::ffi::CType;
 use mizan_check::names::plain;
 use mizan_syntax::ast::{CCallback, CStruct, MemKind};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 /// The most callback parameters of one foreign function, as in the interpreter.
@@ -31,6 +32,27 @@ fn shape(s: &CStruct) -> String {
 
 fn guarded(out: &mut String, name: &str, body: &str) {
     let _ = writeln!(out, "#ifndef MZ_HAVE_{name}\n#define MZ_HAVE_{name}\n{body}#endif");
+}
+
+/// `defs` without the guarded definitions that `seen` has already. The preprocessor would skip
+/// them, but a build in several units takes the definitions apart and does not read the guards.
+pub fn once_only(defs: &str, seen: &mut HashSet<String>) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in defs.lines() {
+        if let Some(name) = line.strip_prefix("#ifndef MZ_HAVE_") {
+            // A block that holds another, of a struct in a struct, comes after it.
+            skipping = !seen.insert(name.to_string());
+        }
+        if !skipping {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if line == "#endif" {
+            skipping = false;
+        }
+    }
+    out
 }
 
 /// The `typedef` of `s`, and before it those of the structs it holds.
