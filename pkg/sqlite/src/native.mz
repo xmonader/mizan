@@ -18,6 +18,7 @@ foreign "C" lib "sqlite3" header "sqlite3.h" {
   const SQLITE_OPEN_READWRITE: CInt = 0x2
   const SQLITE_OPEN_CREATE: CInt = 0x4
   const SQLITE_OPEN_FULLMUTEX: CInt = 0x10000
+  const SQLITE_OPEN_NOFOLLOW: CInt = 0x1000000
   const SQLITE_LIMIT_ATTACHED: CInt = 7
 
   fn sqlite3_libversion_number() -> CInt
@@ -133,9 +134,10 @@ fn failure(ffi: Foreign, raw: Ptr[Unit], code: Int) -> Failure = Failure(
 
 pub fn sq_version(ffi: Foreign) -> Int = sqlite3_libversion_number()
 
-// `path` must have no NUL character.
-pub fn sq_open(ffi: Foreign, path: String, read_only: Bool) -> Result[Db, Failure] {
+// `path` must have no NUL character. With `no_follow` it may have no symbolic link either.
+pub fn sq_open(ffi: Foreign, path: String, read_only: Bool, no_follow: Bool) -> Result[Db, Failure] {
   var flags = SQLITE_OPEN_FULLMUTEX
+  if no_follow { flags += SQLITE_OPEN_NOFOLLOW }
   flags += if read_only { SQLITE_OPEN_READONLY } else { SQLITE_OPEN_READWRITE + SQLITE_OPEN_CREATE }
   let (status, raw) = sqlite3_open_v2(path, flags: flags, vfs: None)
   if raw.is_null() {

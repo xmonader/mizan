@@ -9,4 +9,4 @@ trusted = true
 sql = { path = "../sql" }
 
 [capabilities]
-uses = ["Clock", "Foreign"]
+uses = ["Clock", "Foreign", "Fs"]

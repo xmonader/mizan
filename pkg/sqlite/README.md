@@ -7,7 +7,7 @@ Interpreter, C and LLVM backends on Linux and macOS; not wasm.
 ```toml
 [dependencies]
 sql = { path = "../sql" }
-sqlite = { path = "../sqlite", allow = ["Clock", "Foreign"] }
+sqlite = { path = "../sqlite", allow = ["Clock", "Foreign", "Fs"] }
 ```
 
 ```mizan
@@ -55,13 +55,14 @@ fn main(sys: System) {
 | Call | Gives |
 | --- | --- |
 | `SqliteConnection.open(ffi, clock:, path:, options:)`, `.memory(ffi, clock:, options:)` | a connection; dropping it closes it |
+| `SqliteConnection.open_in(ffi, clock:, fs:, path:, options:)` | a connection to a file of `fs`, and nowhere else |
 | `SqliteOptions(busy_timeout: 5.seconds, foreign_keys: true, read_only: false, wal: false, attach: false)` | every field has that default |
 | `execute`, `query`, `query_one`, `query_opt`, `begin`, `commit`, `rollback` | as `sql.db.Database` |
 | `sql.db.transact`, `transaction`, `retrying_transaction`, `migrate` | work with it unchanged |
 | `db.prepare(statement)` | a `SqliteStatement`: `parameters`, `execute(inout db, params:)`, `query(inout db, params:)` |
 | `db.last_insert_id()`, `db.close()` | |
 | `sqlite_code(error)` | SQLite's extended result code, e.g. 2067 |
-| `SqlitePool.new(ffi, clock:, path:, options:, size:)`, `acquire()`, `close()` | connections shared between tasks (`sqlite.pool`) |
+| `SqlitePool.new(ffi, clock:, path:, options:, size:)`, `.new_in(.., fs:, ..)`, `acquire()`, `close()` | connections shared between tasks (`sqlite.pool`) |
 
 ## Statements and values
 
@@ -118,7 +119,21 @@ parameters.
 ## What `Foreign` gives away
 
 SQLite opens the files itself, so `open` is not limited by an `Fs` capability: it can open any
-path the process can. All calls into C are in [`src/native.mz`](src/native.mz); `mizan audit`
+path the process can. Where a part of a program should reach one directory only, give it that
+capability and open with `open_in`:
+
+```mizan fragment
+let data = sys.fs.under(Path.from("data"))
+var db = SqliteConnection.open_in(sys.foreign, clock: sys.clock, fs: data, path: "notes.db", options: SqliteOptions())?
+```
+
+`open_in` refuses an absolute path, `..`, and a symbolic link that leads out, for the database and
+for its `-journal`, `-wal` and `-shm` files. It hands SQLite the resolved path and tells it to
+follow no link (SQLite 3.31 or later). As with `Fs` itself, another process that swaps a directory
+for a link in between is not defended against. SQLite puts its own temporary files, for large
+sorts, in the system's temporary directory. `Foreign` still lets the code that holds it call any C
+function: `open_in` limits what paths and SQL from outside can reach, not what the program can.
+All calls into C are in [`src/native.mz`](src/native.mz); `mizan audit`
 lists them.
 
 ## Library

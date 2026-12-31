@@ -6,6 +6,7 @@ import sql.value.{Value, Row, Rows}
 import sql.db.{Database, Isolation}
 import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool, sq_limit_attached}
 import std.decimal.{Decimal}
+import std.fs.{Fs, FsError, Path}
 
 pub record SqliteOptions {
   // How long a statement waits for another writer before it fails with SQLITE_BUSY.
@@ -81,6 +82,37 @@ fn sc_error(f: Failure) -> SqlError {
 
 // SQLITE_BUSY, but not SQLITE_BUSY_SNAPSHOT (517), which waiting does not cure.
 fn sc_busy(code: Int) -> Bool = code % 256 == 5 and code != 517
+
+fn sc_file_name(path: String) -> Result[Unit, SqlError] {
+  if path == "" or path == ":memory:" {
+    return Err(
+      SqlError.usage("`open` takes the path of a file; `memory` opens a database in memory"),
+    )
+  }
+  if path.contains("\u{0}") { return Err(SqlError.usage("the path has a NUL character")) }
+  Ok(())
+}
+
+fn sc_real(fs: Fs, path: String) -> Result[String, SqlError] {
+  match fs.real_path(Path.from(path)) {
+    Ok(real) => Ok(real)
+    Err(e) => Err(SqlError.usage(e.message()))
+  }
+}
+
+// The resolved path of the database `path` of `fs`, when it and the files that SQLite keeps
+// beside it are all inside.
+fn sc_inside(fs: Fs, path: String) -> Result[String, SqlError] {
+  let real = sc_real(fs, path: path)?
+  let root = sc_real(fs, path: ".")?
+  let prefix = if root.ends_with("/") { root } else { root + "/" }
+  if not real.starts_with(prefix) { return Err(SqlError.usage("`${path}` names no file inside")) }
+  let name = real.slice(prefix.len(), real.len())
+  for suffix in ["-journal", "-wal", "-shm"] {
+    let _ = sc_real(fs, path: name + suffix)?
+  }
+  Ok(real)
+}
 
 // Words that reach outside the database however attaching is limited: they load code, set a
 // directory for the whole process or a file to lock with, or open the schema to writes. The test
@@ -162,17 +194,29 @@ impl SqliteConnection {
   // Opens the database file, creating it unless `options.read_only`. The path is a file path,
   // not a URI.
   pub fn open(ffi: Foreign, clock: Clock, path: String, options: SqliteOptions) -> Result[SqliteConnection, SqlError] {
-    if path == "" or path == ":memory:" {
-      return Err(
-        SqlError.usage("`open` takes the path of a file; `memory` opens a database in memory"),
-      )
-    }
-    if path.contains("\u{0}") { return Err(SqlError.usage("the path has a NUL character")) }
+    sc_file_name(path)?
     // A system SQLite may read such a name as a URI, with options of its own.
     if path.starts_with("file:") {
-      return Err(SqlError.usage("`open` takes a file path, not a URI; write `./file:..` for a file of that name"))
+      return Err(
+        SqlError.usage(
+          "`open` takes a file path, not a URI; write `./file:..` for a file of that name",
+        ),
+      )
     }
-    SqliteConnection.connect(ffi, clock: clock, path: path, options: options)
+    SqliteConnection.connect(ffi, clock: clock, path: path, options: options, no_follow: false)
+  }
+
+  // Like `open`, for a caller that has the right to some files only: `path` is one of `fs`, such
+  // as `sys.fs.under(Path.from("data"))`, and a path or symbolic link that leads out of it is
+  // refused. The journal and write-ahead files are beside the database, inside it too.
+  // `options.attach` is refused, since an attached database could be anywhere.
+  pub fn open_in(ffi: Foreign, clock: Clock, fs: Fs, path: String, options: SqliteOptions) -> Result[SqliteConnection, SqlError] {
+    sc_file_name(path)?
+    if options.attach {
+      return Err(SqlError.usage("`attach` would let SQL leave the directory of `open_in`"))
+    }
+    let real = sc_inside(fs, path: path)?
+    SqliteConnection.connect(ffi, clock: clock, path: real, options: options, no_follow: true)
   }
 
   // A new database in memory, seen by this connection only.
@@ -181,10 +225,11 @@ impl SqliteConnection {
     clock: clock,
     path: ":memory:",
     options: options,
+    no_follow: false,
   )
 
-  fn connect(ffi: Foreign, clock: Clock, path: String, options: SqliteOptions) -> Result[SqliteConnection, SqlError] {
-    let db = match sq_open(ffi, path: path, read_only: options.read_only) {
+  fn connect(ffi: Foreign, clock: Clock, path: String, options: SqliteOptions, no_follow: Bool) -> Result[SqliteConnection, SqlError] {
+    let db = match sq_open(ffi, path: path, read_only: options.read_only, no_follow: no_follow) {
       Ok(d) => d
       Err(f) => return Err(sc_error(f))
     }
@@ -256,7 +301,9 @@ impl SqliteConnection {
 
   fn compile(inout self, statement: String) -> Result[Int, SqlError] {
     match sc_refused(statement) {
-      Some(word) => return Err(SqlError.usage("statements with `${word}` are refused: it reaches outside the database"))
+      Some(word) => return Err(
+        SqlError.usage("statements with `${word}` are refused: it reaches outside the database"),
+      )
       None => {}
     }
     let since = self.clock.ticks()

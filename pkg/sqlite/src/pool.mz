@@ -4,6 +4,7 @@ module pool
 
 import sql.error.{SqlError, SqlKind}
 import client.{SqliteConnection, SqliteOptions}
+import std.fs.{Fs}
 import native.{Slots, SlotIdle, SlotEmpty, SlotTimeout, SlotClosed, sq_slots, sq_take, sq_give_back, sq_close_all}
 
 // Copies share the same connections, so a pool can be captured by closures and tasks.
@@ -11,6 +12,8 @@ pub record SqlitePool {
   ffi: Foreign
   clock: Clock
   path: String
+  // The directory of `new_in`.
+  fs: Option[Fs]
   options: SqliteOptions
   // How long `acquire` waits for a free connection.
   wait: Duration
@@ -26,10 +29,38 @@ impl SqlitePool {
       ffi: ffi,
       clock: clock,
       path: path,
+      fs: None,
       options: options,
       wait: 30.seconds,
       slots: sq_slots(size),
     )
+  }
+
+  // A pool whose connections are opened with `SqliteConnection.open_in`: `path` is one of `fs`.
+  pub fn new_in(ffi: Foreign, clock: Clock, fs: Fs, path: String, options: SqliteOptions, size: Int) -> SqlitePool
+    requires size >= 1 and size <= 10_000
+  {
+    SqlitePool.new(ffi, clock: clock, path: path, options: options, size: size) with {
+      fs: Some(fs),
+    }
+  }
+
+  fn open(self) -> Result[SqliteConnection, SqlError] {
+    match self.fs {
+      Some(fs) => SqliteConnection.open_in(
+        self.ffi,
+        clock: self.clock,
+        fs: fs,
+        path: self.path,
+        options: self.options,
+      )
+      None => SqliteConnection.open(
+        self.ffi,
+        clock: self.clock,
+        path: self.path,
+        options: self.options,
+      )
+    }
   }
 
   pub fn with_wait(self, d: Duration) -> SqlitePool = self with { wait: d }
@@ -41,12 +72,7 @@ impl SqlitePool {
       SlotIdle(db: db) => Ok(
         SqliteConnection.adopt(self.ffi, clock: self.clock, db: db, options: self.options),
       )
-      SlotEmpty => match SqliteConnection.open(
-        self.ffi,
-        clock: self.clock,
-        path: self.path,
-        options: self.options,
-      ) {
+      SlotEmpty => match self.open() {
         Ok(c) => {
           var joined = c
           joined.join(self.slots)

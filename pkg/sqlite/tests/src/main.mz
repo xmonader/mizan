@@ -299,14 +299,18 @@ fn hostile(sys: System, dir: String) -> Result[Unit, SqlError] {
   ]
   var refused = 0
   for sql in attempts {
-    if db.execute(sql, params: []).is_err() {
-      refused += 1
-    } else {
-      out.print_line("ran: ${sql}")
-    }
+    if db.execute(sql, params: []).is_err() { refused += 1 } else { out.print_line("ran: ${sql}") }
   }
-  check(out, name: "nothing reaches another file", ok: refused == attempts.len() and not sys.fs.exists(Path.from(other)))
-  check(out, name: "plain VACUUM works", ok: db.execute("VACUUM", params: []).is_ok() and db.execute(" vacuum main ; ", params: []).is_ok())
+  check(
+    out,
+    name: "nothing reaches another file",
+    ok: refused == attempts.len() and not sys.fs.exists(Path.from(other)),
+  )
+  check(
+    out,
+    name: "plain VACUUM works",
+    ok: db.execute("VACUUM", params: []).is_ok() and db.execute(" vacuum main ; ", params: []).is_ok(),
+  )
   check(
     out,
     name: "and attaching stays refused after it",
@@ -328,8 +332,90 @@ fn hostile(sys: System, dir: String) -> Result[Unit, SqlError] {
   check(
     out,
     name: "attach: true allows it",
-    ok: open.execute("ATTACH '${other}' AS s", params: []).is_ok() and open.execute("DETACH s", params: []).is_ok(),
+    ok: open.execute("ATTACH '${other}' AS s", params: []).is_ok() and open.execute(
+      "DETACH s",
+      params: [],
+    ).is_ok(),
   )
+  Ok(())
+}
+
+fn confined(sys: System, dir: String) -> Result[Unit, SqlError] {
+  let out = sys.out
+  let ffi = sys.foreign
+  let clock = sys.clock
+  let _ = sys.fs.create_dir_all(Path.from(dir + "/box/sub"))
+  let box = sys.fs.under(Path.from(dir + "/box"))
+  var db = SqliteConnection.open_in(
+    ffi,
+    clock: clock,
+    fs: box,
+    path: "sub/in.db",
+    options: SqliteOptions(wal: true),
+  )?
+  let _ = db.execute("CREATE TABLE IF NOT EXISTS t (a)", params: [])?
+  let _ = db.execute("INSERT INTO t VALUES (1)", params: [])?
+  check(
+    out,
+    name: "open_in keeps its files inside",
+    ok: box.exists(Path.from("sub/in.db")) and box.exists(Path.from("sub/in.db-wal")),
+  )
+  db.close()
+  // Links out, for the database and for the files beside it.
+  let links = [["..", "out"], ["../escaped.db", "link.db"], ["../escaped.wal", "trap.db-wal"]]
+  for pair in links {
+    let _ = sys.process.run("ln", ["-sfn", pair[0], dir + "/box/" + pair[1]])
+  }
+  let _ = sys.process.run("ln", ["-sfn", "trap.db", dir + "/box/alias.db"])
+  var refused = 0
+  let paths = [
+    "../stolen.db",
+    "/tmp/stolen.db",
+    "out/stolen.db",
+    "link.db",
+    "trap.db",
+    "alias.db",
+    "",
+    ".",
+    ":memory:",
+  ]
+  for path in paths {
+    let tried = SqliteConnection.open_in(
+      ffi,
+      clock: clock,
+      fs: box,
+      path: path,
+      options: SqliteOptions(),
+    )
+    if tried.is_err() { refused += 1 } else { out.print_line("opened: ${path}") }
+  }
+  check(out, name: "open_in refuses what leads out", ok: refused == paths.len())
+  check(
+    out,
+    name: "and nothing was made outside",
+    ok: not sys.fs.exists(Path.from(dir + "/escaped.db")),
+  )
+  let loose = SqliteConnection.open_in(
+    ffi,
+    clock: clock,
+    fs: box,
+    path: "sub/in.db",
+    options: SqliteOptions(attach: true),
+  )
+  check(out, name: "no attach with open_in", ok: loose.is_err())
+  let pool = SqlitePool.new_in(
+    ffi,
+    clock: clock,
+    fs: box,
+    path: "sub/in.db",
+    options: SqliteOptions(),
+    size: 2,
+  )
+  {
+    var c = pool.acquire()?
+    check(out, name: "a pool opened in a directory", ok: count(inout c, table: "t")? >= 1)
+  }
+  pool.close()
   Ok(())
 }
 
@@ -436,6 +522,7 @@ fn run_checks(sys: System, dir: String) -> Result[Unit, SqlError] {
   transactions(sys, db: inout db)?
   opening(sys, dir: dir)?
   hostile(sys, dir: dir)?
+  confined(sys, dir: dir)?
   pooled(sys, dir: dir)
 }
 
@@ -526,7 +613,18 @@ fn main(sys: System) {
   let done = if args.is_empty() {
     // The files of the checks, under the current directory.
     let dir = "sqlite-test-files"
-    for name in ["open.db", "junk.db", "pool.db", "pool.db-wal", "pool.db-shm", "hostile.db", "stolen.db"] {
+    for name in [
+      "open.db",
+      "junk.db",
+      "pool.db",
+      "pool.db-wal",
+      "pool.db-shm",
+      "hostile.db",
+      "stolen.db",
+      "box/sub/in.db",
+      "box/sub/in.db-wal",
+      "box/sub/in.db-shm",
+    ] {
       let _ = sys.fs.remove_file(Path.from(dir + "/" + name))
     }
     let _ = sys.fs.create_dir_all(Path.from(dir))
