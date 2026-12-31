@@ -101,6 +101,7 @@ typedef struct {
     unsigned char *out;      /* records not yet sent; `sent` of `len` bytes have been */
     size_t sent, len, cap;
     int reading, writing, flushing; /* a task is in a read, a write, or sending `out` */
+    int closing;             /* `close()` found no task in it: no other one gets in */
 #ifdef MZ_THREADS
     pthread_mutex_t lk;
 #endif
@@ -444,7 +445,12 @@ static int mz_tls_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
     MzTlsConn *c = n->tls;
     if (!c) { *out = mz_net_closed(); return -1; }
     mz_tls_lk(c);
-    if (c->reading) { mz_tls_ulk(c); *out = mz_tls_busy_err(); return -1; }
+    if (c->reading || c->closing) {
+        int busy = c->reading;
+        mz_tls_ulk(c);
+        *out = busy ? mz_tls_busy_err() : mz_net_closed();
+        return -1;
+    }
     c->reading = 1;
     MzTlsIo x = {mz_fd(n), 0, p, site, "read from a TLS stream", MZ_UNIT, NULL, 0, 0};
     int result = -1, end = 0;
@@ -467,7 +473,9 @@ static int mz_tls_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
             if (f == 2) end = 2;
         }
         if (rc == 0) {
-            if (!end) { mz_buf_add(n, (const char *)d, (int64_t)len); result = (int)len; end = 1; }
+            /* kept for the next reader even when this one was cancelled while answering */
+            mz_buf_add(n, (const char *)d, (int64_t)len);
+            if (!end) { result = (int)len; end = 1; }
             mzt_bytes_free(d, len);
         } else if (end) {
             mz_drop(sio.err);
@@ -488,9 +496,11 @@ static int mz_tls_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
     if (end == 2) mz_tls_raise(&x);
     return result;
 }
-/* End a write: send, then let the next writer in. */
-static int mz_tls_sent(MzTlsConn *c, MzTlsIo *x) {
+/* End a write: send, close the write half of the socket `half` (none when negative), then let
+ * the next writer in. Until then `close()` leaves the socket alone. */
+static int mz_tls_sent(MzTlsConn *c, MzTlsIo *x, int half) {
     int f = mz_tls_flush(c, x, 1);
+    if (f != 2 && half >= 0) mz_sys_shutdown(half, SHUT_WR);
     mz_tls_lk(c);
     c->writing = 0;
     mz_tls_ulk(c);
@@ -501,7 +511,7 @@ static int mz_tls_write(MzNet *n, const char *data, int64_t len, const char *sit
     MzTlsConn *c = n->tls;
     if (!c) { *out = mz_net_closed(); return -1; }
     mz_tls_lk(c);
-    if (c->writing || !c->sess) {
+    if (c->writing || c->closing || !c->sess) {
         int busy = c->writing;
         mz_tls_ulk(c);
         *out = busy ? mz_tls_busy_err() : mz_net_closed();
@@ -521,7 +531,7 @@ static int mz_tls_write(MzNet *n, const char *data, int64_t len, const char *sit
         return -1;
     }
     mz_tls_ulk(c);
-    if (mz_tls_sent(c, &x)) { *out = x.err; return -1; }
+    if (mz_tls_sent(c, &x, -1)) { *out = x.err; return -1; }
     return 0;
 }
 /* `shutdown()`: close_notify, then the write half of the socket. Nothing happens while another
@@ -530,7 +540,7 @@ static void mz_tls_shutdown(MzNet *n, const char *site) {
     MzTlsConn *c = n->tls;
     if (!c) return;
     mz_tls_lk(c);
-    if (c->writing || !c->sess) { mz_tls_ulk(c); return; }
+    if (c->writing || c->closing || !c->sess) { mz_tls_ulk(c); return; }
     c->writing = 1;
     MzPoll p = mz_poll_for(n);
     MzTlsIo x = {mz_fd(n), 0, &p, site, "TLS close", MZ_UNIT, NULL, 0, 0};
@@ -538,8 +548,7 @@ static void mz_tls_shutdown(MzNet *n, const char *site) {
     MztIo io = mz_tls_sio(&sio);
     if (mzt_close(c->sess, &io) == 1) mz_drop(sio.err);
     mz_tls_ulk(c);
-    if (mz_tls_sent(c, &x)) mz_drop(x.err);
-    mz_sys_shutdown(mz_fd(n), SHUT_WR);
+    if (mz_tls_sent(c, &x, x.fd)) mz_drop(x.err);
 }
 /* Close: nothing while a task reads or writes. A stream sends close_notify if the socket takes
  * it at once. */
@@ -586,6 +595,9 @@ static int mz_tls_close_blocked(MzNet *n) {
     MzTlsConn *c = n->tls;
     mz_tls_lk(c);
     int busy = c->reading || c->writing || c->flushing;
+    /* decided under the lock: a task that comes now finds the stream closed, and does not use
+     * the socket that is about to be closed, whose number another connection may get */
+    if (!busy) c->closing = 1;
     mz_tls_ulk(c);
     return busy;
 }

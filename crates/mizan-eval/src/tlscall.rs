@@ -419,16 +419,17 @@ impl<'a> Interp<'a> {
                 let r = sess.read(&mut SessionIo { tcp, out, poll: p, values: Default::default() });
                 (r, iowait::fd(tcp), out.len() > *sent)
             };
+            if let Ok(d) = &r {
+                // Kept for the next reader even when this one is cancelled while answering.
+                buf.borrow_mut().extend_from_slice(d);
+            }
             // What the engine answered (a key update, an alert) goes out now; if it cannot,
             // the next write says why.
             if answer {
                 let _ = self.tls_flush(c, p, span, false)?;
             }
             match r {
-                Ok(d) => {
-                    buf.borrow_mut().extend_from_slice(&d);
-                    return Ok(Ok(d.len()));
-                }
+                Ok(d) => return Ok(Ok(d.len())),
                 Err(TErr::Io(None)) => {
                     if !self.io_pause("read from a TLS stream", fd, false, p, span)? {
                         return Ok(Err(timed_out("read from a TLS stream")));
