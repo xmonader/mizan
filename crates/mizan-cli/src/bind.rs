@@ -713,8 +713,9 @@ fn bind(header: &str, lib: Option<&str>, only: &[String]) -> Result<String, Stri
             types.typedefs.insert(k.clone(), "struct (unnamed)".into());
         }
     }
-    // Two structs may not have one Mizan name.
-    let mut taken = HashSet::new();
+    // Two structs may not have one Mizan name, nor a struct and a function: C keeps `struct stat`
+    // and `stat` apart, Mizan does not.
+    let mut taken: HashSet<String> = decls.iter().filter(|d| kind(d.node) == "FunctionDecl" && d.file == target).map(|d| name(d.node).to_string()).collect();
     for r in records.values_mut() {
         while !taken.insert(r.name.clone()) {
             r.name.push('_');
