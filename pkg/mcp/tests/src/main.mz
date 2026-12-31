@@ -789,6 +789,15 @@ fn raw_http(before: Checks, net: Net) -> Checks {
   )
   t.eq(status, want: 200, what: "initialize")
   t.eq(session.len(), want: 32, what: "a session id")
+  let (_, _, second) = posted(
+    net,
+    body: "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"initialize\",\"params\":{\"_meta\":{\"progressToken\":1}}}",
+    headers: [("accept", "text/event-stream")],
+  )
+  t.that(
+    second.len() == 32 and second != session,
+    what: "a session even when progress is asked for",
+  )
   let held = [("mcp-session-id", session), ("mcp-protocol-version", "2025-11-25")]
   t.eq(
     status_of(

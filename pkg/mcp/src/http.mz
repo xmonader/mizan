@@ -200,7 +200,9 @@ fn mh_request(
   }
 
   let accepts = exchange.request.header("accept").or("").contains("text/event-stream")
-  let talks = method == "tools/call" or about.token.is_some() or about.level.is_some()
+  // `initialize` is answered plainly: its response carries the session.
+  let asks = method == "tools/call" or about.token.is_some() or about.level.is_some()
+  let talks = method != "initialize" and asks
   let server = h.server
   if not (accepts and talks) {
     let answer = mcp_run(

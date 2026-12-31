@@ -92,6 +92,8 @@ the command or the connection.
 
 ## What is not here
 
+- **Rate limits.** The specification asks a server to limit tool calls; do that in the handler, for
+  example with pkg/ratelimit.
 - **Authorization.** There is none. Keep the server on standard input or on 127.0.0.1, or put a
   check in front of it.
 - Requests from a server to the client (sampling, elicitation, roots; `input_required` results):

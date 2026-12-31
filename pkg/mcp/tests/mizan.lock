@@ -12,5 +12,5 @@ dependencies = []
 name = "mcp"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:27fadfbb635ccae45617c60222d42da991cd34a103ba098afeac4753300194a0"
+hash = "sha256:24f489d24c1909fb6b128ab593e7d839b175bb85308ccc0c6592e70ddc2dccc4"
 dependencies = ["jsonrpc"]
