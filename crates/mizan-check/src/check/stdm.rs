@@ -189,6 +189,17 @@ impl<'a> Ck<'a> {
             }
             (List(t), "insert") => Some((vec![Int, (**t).clone()], Unit, true, n("list_insert"))),
             (List(t), "remove") => Some((vec![Int], (**t).clone(), true, n("list_remove"))),
+            (List(t), "partition") => pure(vec![f(vec![(**t).clone()], Bool)], Tuple(vec![List(t.clone()), List(t.clone())]), "partition"),
+            (List(t), "group_by" | "min_by" | "max_by") => {
+                let k = self.fresh();
+                self.need(&k, "Ord", &format!("the key of `.{name}()`"), e.span);
+                let ret = if name == "group_by" { Map(Box::new(k.clone()), Box::new(List(t.clone()))) } else { Ty::Option(t.clone()) };
+                pure(vec![f(vec![(**t).clone()], k)], ret, name)
+            }
+            (List(t), "permutations") => pure(vec![], Ty::list(List(t.clone())), "permutations"),
+            (List(t), "combinations") => pure(vec![Int], Ty::list(List(t.clone())), "combinations"),
+            (Map(k, v), "first" | "last") => pure(vec![], Ty::option(Tuple(vec![(**k).clone(), (**v).clone()])), name),
+            (Map(k, v), "range") => pure(vec![(**k).clone(), (**k).clone()], Map(k.clone(), v.clone()), "map_range"),
             (Map(k, v), "get_or") => pure(vec![(**k).clone(), (**v).clone()], (**v).clone(), "map_get_or"),
             (Map(k, v), "merge") => Some((vec![Map(k.clone(), v.clone())], Unit, true, n("map_merge"))),
             (Map(k, v), "merged") => pure(vec![Map(k.clone(), v.clone())], Map(k.clone(), v.clone()), "map_merged"),

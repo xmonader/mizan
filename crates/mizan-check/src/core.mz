@@ -872,6 +872,126 @@ fn list_checked_sum(xs: List[Int]) -> Option[Int] {
   Some(acc)
 }
 
+fn partition[T](xs: List[T], f: fn(T) -> Bool) -> (List[T], List[T]) {
+  var yes: List[T] = []
+  var no: List[T] = []
+  for x in xs {
+    if f(x) { yes.push(x) } else { no.push(x) }
+  }
+  (yes, no)
+}
+
+fn group_by[T, K: Ord](xs: List[T], key: fn(T) -> K) -> Map[K, List[T]] {
+  var out: Map[K, List[T]] = Map.empty()
+  for x in xs {
+    let k = key(x)
+    // Taking the group out leaves one owner, so pushing does not copy it.
+    var group = match out.remove(k) {
+      Some(g) => g
+      None => []
+    }
+    group.push(x)
+    out.insert(k, group)
+  }
+  out
+}
+
+fn min_by[T, K: Ord](xs: List[T], key: fn(T) -> K) -> Option[T] {
+  if xs.is_empty() { return None }
+  var best = xs[0]
+  var low = key(best)
+  for i in 1..<xs.len() {
+    let k = key(xs[i])
+    if k < low {
+      best = xs[i]
+      low = k
+    }
+  }
+  Some(best)
+}
+
+fn max_by[T, K: Ord](xs: List[T], key: fn(T) -> K) -> Option[T] {
+  if xs.is_empty() { return None }
+  var best = xs[0]
+  var high = key(best)
+  for i in 1..<xs.len() {
+    let k = key(xs[i])
+    if k > high {
+      best = xs[i]
+      high = k
+    }
+  }
+  Some(best)
+}
+
+// Every order of the elements, by position: the first is the list itself.
+fn permutations[T](xs: List[T]) -> List[List[T]] {
+  var out: List[List[T]] = []
+  var order: List[Int] = []
+  for i in 0..<xs.len() {
+    order.push(i)
+  }
+  while true {
+    var one: List[T] = []
+    for i in order {
+      one.push(xs[i])
+    }
+    out.push(one)
+    // The next order of the positions: the last place that can grow, grown by as little as
+    // possible, and what follows it in rising order.
+    var at = order.len() - 2
+    while at >= 0 and order[at] > order[at + 1] {
+      at -= 1
+    }
+    if at < 0 { break }
+    var with_ = order.len() - 1
+    while order[with_] < order[at] {
+      with_ -= 1
+    }
+    let held = order[at]
+    order[at] = order[with_]
+    order[with_] = held
+    var lo = at + 1
+    var hi = order.len() - 1
+    while lo < hi {
+      let v = order[lo]
+      order[lo] = order[hi]
+      order[hi] = v
+      lo += 1
+      hi -= 1
+    }
+  }
+  out
+}
+
+// Every choice of `k` of the elements, each in the order of the list.
+fn combinations[T](xs: List[T], k: Int) -> List[List[T]] {
+  if k < 0 { "combinations takes a count of 0 or more, found ${k}".core_panic() }
+  var out: List[List[T]] = []
+  if k > xs.len() { return out }
+  var chosen: List[Int] = []
+  for i in 0..<k {
+    chosen.push(i)
+  }
+  while true {
+    var one: List[T] = []
+    for i in chosen {
+      one.push(xs[i])
+    }
+    out.push(one)
+    var at = k - 1
+    while at >= 0 and chosen[at] == xs.len() - k + at {
+      at -= 1
+    }
+    if at < 0 { break }
+    chosen[at] = chosen[at] + 1
+    for i in (at + 1)..<k {
+      chosen[i] = chosen[i - 1] + 1
+    }
+  }
+  out
+}
+
 // ===== Map and Set =====
 
 fn map_get_or[K: Ord, V](m: Map[K, V], k: K, other: V) -> V {

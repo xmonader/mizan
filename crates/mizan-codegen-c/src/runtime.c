@@ -2343,8 +2343,27 @@ BI(map) {
     if (mz_good(r, "map", site)) { V args[1] = {mz_dup(mz_inner(r))}; V x = mz_call(a0, args, site); return mz_agg(T_VAR, mz_vd(r), &x); }
     return mz_dup(r);
 }
-BI(first) { UNUSED; if (r.t == T_LIST) return VEC(r)->len ? mz_some(mz_dup(VEC(r)->a[0])) : mz_none(); mz_nomethod("first", r, site); }
-BI(last) { UNUSED; if (r.t == T_LIST) return VEC(r)->len ? mz_some(mz_dup(VEC(r)->a[VEC(r)->len - 1])) : mz_none(); mz_nomethod("last", r, site); }
+/* The pair at the start or the end of a map. */
+static V mz_map_end(const MzMap *m, int last) {
+    if (!m->len) return mz_none();
+    const MzLeaf *l = m->t[last ? m->nl - 1 : 0].l;
+    int j = last ? l->n - 1 : 0;
+    return mz_some(mz_tuple2(mz_dup(l->a[j]), mz_dup(l->a[l->cap + j])));
+}
+BI(first) { UNUSED; if (r.t == T_LIST) return VEC(r)->len ? mz_some(mz_dup(VEC(r)->a[0])) : mz_none(); if (r.t == T_MAP) return mz_map_end(MAP(r), 0); mz_nomethod("first", r, site); }
+BI(last) { UNUSED; if (r.t == T_LIST) return VEC(r)->len ? mz_some(mz_dup(VEC(r)->a[VEC(r)->len - 1])) : mz_none(); if (r.t == T_MAP) return mz_map_end(MAP(r), 1); mz_nomethod("last", r, site); }
+BI(map_range) {
+    if (r.t != T_MAP) mz_nomethod("range", r, site);
+    const MzMap *m = MAP(r);
+    MzMap *out = mz_map_new();
+    int64_t i; int j;
+    mz_map_seek(m, a0, &i, &j);
+    MzCur c = {m, i, j};
+    if (m->nl && j == m->t[i].l->n) { c.i++; c.j = 0; }
+    V *k, *v;
+    while (mz_step(&c, &k, &v) && mz_order(*k, a1, site) < 0) mz_map_put(out, mz_dup(*k), mz_dup(*v));
+    return mz_obj(T_MAP, out);
+}
 BI(filter) {
     UNUSED;
     if (r.t != T_LIST) mz_nomethod("filter", r, site);

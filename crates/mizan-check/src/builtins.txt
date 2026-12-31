@@ -201,6 +201,12 @@ fold(start: U, f: fn(U, T) -> U) -> U | Combines the elements from left to right
 sum() -> Int for List[Int] | The sum, 0 when empty; panics on overflow. A `List[Float64]` has it too, and gives a `Float64`.
 min() -> Option[T] where T: Ord | The smallest element.
 max() -> Option[T] where T: Ord | The largest element.
+min_by(key: fn(T) -> U) -> Option[T] where U: Ord | The first element with the smallest key.
+max_by(key: fn(T) -> U) -> Option[T] where U: Ord | The first element with the largest key.
+group_by(key: fn(T) -> U) -> Map[U, List[T]] where U: Ord | The elements under their keys, each group in the order of the list.
+partition(f: fn(T) -> Bool) -> (List[T], List[T]) | The elements for which `f` holds, and the others.
+permutations() -> List[List[T]] | Every order of the elements: n! lists.
+combinations(k: Int) -> List[List[T]] | Every choice of `k` elements, in the order of the list.
 join(separator: String) -> String for List[String] | The strings with `separator` between them.
 checked_sum() -> Option[Int] for List[Int] | The sum, `None` on overflow.
 take(n: Int) -> List[T] | The first `n` elements, or all.
@@ -251,6 +257,9 @@ contains_key(key: K) -> Bool | Whether `key` has a value.
 keys() -> List[K] | The keys, in order.
 values() -> List[V] | The values, in the order of their keys.
 entries() -> List[(K, V)] | The pairs, in the order of the keys.
+first() -> Option[(K, V)] | The pair with the smallest key.
+last() -> Option[(K, V)] | The pair with the largest key.
+range(from: K, to: K) -> Map[K, V] | The pairs with keys from `from` up to, but not, `to`.
 fold(start: U, f: fn(U, K, V) -> U) -> U | Combines the pairs in key order, beginning with `start`.
 merged(other: Map[K, V]) -> Map[K, V] | A new map with both; where both have a key, `other` wins.
 mut insert(key: K, value: V) -> Unit | Sets the value of `key`.

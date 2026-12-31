@@ -2389,6 +2389,14 @@ impl<'a> Interp<'a> {
                 "is_empty" => Value::Bool(mp.is_empty()),
                 "get" => opt(mp.get(&self.key(a0, span)?).cloned()),
                 "contains_key" => Value::Bool(mp.contains_key(&self.key(a0, span)?)),
+                "first" => opt(mp.first_key_value().map(|(k, v)| Value::Tuple(Rc::new([k.0.clone(), v.clone()])))),
+                "last" => opt(mp.last_key_value().map(|(k, v)| Value::Tuple(Rc::new([k.0.clone(), v.clone()])))),
+                "map_range" => {
+                    let (from, to) = (self.key(a0, span)?, self.key(a1, span)?);
+                    // `BTreeMap::range` panics when the start is above the end.
+                    let part = (from < to).then(|| mp.range(from..to).map(|(k, v)| (k.clone(), v.clone())).collect());
+                    Value::Map(Rc::new(part.unwrap_or_default()))
+                }
                 "entries" => Value::List(Rc::new(mp.iter().map(|(k, v)| Value::Tuple(Rc::new([k.0.clone(), v.clone()]))).collect())),
                 "keys" => Value::List(Rc::new(mp.keys().map(|k| k.0.clone()).collect())),
                 "values" => Value::List(Rc::new(mp.values().cloned().collect())),

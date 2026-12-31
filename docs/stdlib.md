@@ -153,6 +153,9 @@ Rust uses the full Case_Ignorable property, so exotic punctuation next to a fina
 | `min()`, `max() -> Option[T]` | first smallest / largest; `None` when empty | both |
 | `xs.insert(i, x)`, `xs.remove(i) -> T` on a `var` | in place; panic outside `0..=len` / `0..<len` | both |
 | `to_set() -> Set[T]` | | both |
+| `group_by(key) -> Map[K, List[T]]`, `partition(f) -> (List[T], List[T])` | groups under their keys; those for which `f` holds and the rest; order is kept | all |
+| `min_by(key)`, `max_by(key) -> Option[T]` | the first element with the smallest / largest key | all |
+| `permutations()`, `combinations(k) -> List[List[T]]` | every order; every choice of `k`, by position. They are all built at once: n! and n-choose-k lists | all |
 
 ### Bytes
 
@@ -206,6 +209,8 @@ Limits:
 | `m.get_or(k, default)`, `m.merged(other)` | a new map; where both have a key, `other` wins | both |
 | `m.merge(other)` on a `var` | the same, in place | both |
 | `m.update(k, default, f)` on a `var` | `m[k] = f(m.get_or(k, default))` | both |
+| `m.first()`, `m.last() -> Option[(K, V)]` | the pair with the smallest / largest key | all |
+| `m.range(from, to)` | a map of the keys `from <= k < to`, found without looking at the others | all |
 | `get`, `insert`, `remove`, `contains_key`, `keys`, `values`, `entries`, `fold`, `len` | as before | both |
 | `Set.empty()`, `Set.from(xs)`; type `Set[T]` (`import std.collections.{Set}` optional) | ordered set | both |
 | `s.insert(x) -> Bool`, `s.remove(x) -> Bool` on a `var` | whether the set changed | both |

@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `List` has `group_by`, `partition`, `min_by`, `max_by`, `permutations` and `combinations`; `Map`
+  has `first`, `last` and `range`.
 - `Float64` has `log2`, `log1p` and `expm1`.
 - `std.crypto` encrypts (AES-256-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305, nonces made by
   `seal`), agrees on keys (X25519), makes, reads and writes RSA, ECDSA P-256 and Ed25519 keys and
