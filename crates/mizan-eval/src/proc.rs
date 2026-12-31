@@ -79,6 +79,21 @@ pub struct Proc {
     pub pipes: [Option<End>; 3],
 }
 
+/// Why `program` is not started on Windows although it might be there: a batch file is run by
+/// `cmd.exe`, which reads its arguments as commands of its own.
+pub fn batch_refused(program: &str) -> Option<&'static str> {
+    let name = program.trim_end_matches([' ', '.']).to_ascii_lowercase();
+    (cfg!(windows) && (name.ends_with(".bat") || name.ends_with(".cmd"))).then_some("batch files run through cmd.exe, which this program does not use")
+}
+
+/// The words of Unix on every system for a program that is not there.
+pub fn spawn_error(e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::NotFound if cfg!(windows) => io::Error::other("No such file or directory (os error 2)"),
+        _ => e,
+    }
+}
+
 #[cfg(unix)]
 mod sys {
     use super::*;
@@ -661,6 +676,9 @@ mod sys {
         if spec.program.is_empty() {
             return Err(io::Error::other("No such file or directory (os error 2)"));
         }
+        if let Some(e) = batch_refused(&spec.program) {
+            return Err(io::Error::other(e));
+        }
         let mut c = Command::new(&spec.program);
         c.args(&spec.args);
         if !spec.dir.is_empty() {
@@ -696,11 +714,7 @@ mod sys {
             (true, _) => stdio(spec.stdout),
             _ => stdio(spec.stderr),
         });
-        // the words of Unix on every system, as `process.run` has them
-        let mut child = c.spawn().map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => io::Error::other("No such file or directory (os error 2)"),
-            _ => e,
-        })?;
+        let mut child = c.spawn().map_err(spawn_error)?;
         let job = match spec.group {
             true => match Job::of(&child) {
                 Ok(job) => Some(job),
@@ -775,20 +789,22 @@ mod sys {
                 return;
             }
             let Some(child) = &mut self.child else { return };
-            // One that has already ended keeps its own status.
-            if !matches!(child.try_wait(), Ok(None)) {
-                return;
+            // One that has already ended keeps its own status, and what it started is ended.
+            let running = matches!(child.try_wait(), Ok(None));
+            if running {
+                self.killed = Some(n);
             }
-            self.killed = Some(n);
             match &self.job {
                 Some(job) => job.end(),
-                None => {
+                None if running => {
                     let _ = child.kill();
                 }
+                None => {}
             }
         }
         fn ended_with(&mut self, status: std::process::ExitStatus) -> i64 {
-            let n = self.killed.map_or_else(|| i64::from(status.code().unwrap_or(-9)), |signal| -signal);
+            // not negative: a status below zero is a signal (`std.process`)
+            let n = self.killed.map_or_else(|| i64::from(status.code().unwrap_or(-9) as u32), |signal| -signal);
             self.status = Some(n);
             n
         }

@@ -126,7 +126,7 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
   [stdlib.md](stdlib.md), "File systems".
 - TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
 - Native builds are complete on Linux and macOS. On Windows the C backend compiles a
-  program that uses neither `Process`, standard input nor Unix sockets; any of those is refused with `M1004` when the program is built. The differential test
+  program that uses neither standard input nor Unix sockets; either is refused with `M1004` when the program is built. The differential test
   skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
 - The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
   x86-64 or AAPCS64 convention): the bridge passes the 16-byte runtime value in two registers,
@@ -187,8 +187,7 @@ as UTF-8.
 
 The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in order:
 
-1. `proc.c` and the rest of `os.c`: `CreateProcessW` with argument quoting, job objects, and
-   standard input.
+1. Standard input (`os.c`).
 2. `crypto.c` and `std.c` are plain C and should not change.
 
 Separately, the interpreter's `iowait.rs` has no `poll` outside Unix and retries every millisecond;

@@ -837,7 +837,10 @@ static int64_t mz_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
 /* `write` that fails when the reader is gone, instead of ending the program with SIGPIPE. */
 static ssize_t mz_pipe_write(int fd, const char *data, size_t len) {
 #ifdef MZ_WIN
-    return mz_sys_write(fd, data, len);
+    ssize_t k = mz_sys_write(fd, data, len);
+    /* the socket behind the pipe to a child that reads no more (proc.c) */
+    if (k < 0 && (errno == WSAECONNRESET || errno == WSAECONNABORTED || errno == WSAESHUTDOWN)) errno = EPIPE;
+    return k;
 #else
     sigset_t pipe, old;
     sigemptyset(&pipe); sigaddset(&pipe, SIGPIPE);

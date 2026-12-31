@@ -81,13 +81,14 @@ it ends; with `echo` it first copies its input. A program that is not listed doe
 
 ## Targets
 
-Interpreter, C and LLVM on Linux and macOS. A native Windows or WebAssembly program that uses
-`sys.process` does not build.
+Interpreter and C on Linux, macOS and Windows; LLVM on Linux and macOS. A WebAssembly program
+that uses `sys.process` does not build.
 
-`mizan run` has `Command` on Windows too. The program is found and its arguments are quoted as
-Rust's standard library does: no `cmd.exe` comes between, and a batch file (`.bat`, `.cmd`) given
-an argument that `cmd.exe` would read as something else is refused. Windows has no signals:
-`signal(2)`, `signal(9)` and `signal(15)` end the program and it reports `Signaled` with that
-number, other numbers do nothing, and a Ctrl-C at the console reaches every program there. What a
-grouped program has started is ended with it by a job object; a program it starts in the instant
-before it is put in the job escapes that.
+On Windows the program is found and its arguments are quoted as Rust's standard library does.
+Nothing goes through `cmd.exe`, so a batch file (`.bat`, `.cmd`), which only `cmd.exe` runs, is
+refused, by `process.run` too. Windows has no signals: `signal(2)`, `signal(9)` and `signal(15)`
+end the program and it reports `Signaled` with that number, other numbers do nothing, and a
+Ctrl-C at the console reaches every program there. A grouped program is in a job object: what it
+has started is ended with it, and also when the `Child` is dropped or this program ends. Under
+`mizan run`, a program that it starts in the instant before it is put in the job escapes; a native
+build has no such instant.

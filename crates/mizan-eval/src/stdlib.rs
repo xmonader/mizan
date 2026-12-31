@@ -82,8 +82,17 @@ struct FakeRunner {
 /// that is narrowed does not let the lookup or the loading of a program be redirected.
 fn allows(runner: &Runner, program: &str, dir: &str, changed: &[String]) -> bool {
     let Some(only) = &runner.only else { return true };
-    let redirects = |n: &String| n == "PATH" || n.starts_with("LD_") || n.starts_with("DYLD_");
-    only.iter().any(|x| x == program) && !changed.iter().any(redirects) && (dir.is_empty() || !program.contains('/') || program.starts_with('/'))
+    // Windows does not tell names of variables apart by case.
+    let path = |n: &str| if cfg!(windows) { n.eq_ignore_ascii_case("PATH") } else { n == "PATH" };
+    let redirects = |n: &String| path(n) || n.starts_with("LD_") || n.starts_with("DYLD_");
+    let (sep, whole) = if cfg!(windows) {
+        let p = program.as_bytes();
+        let is_sep = |i: usize| matches!(p.get(i), Some(b'/' | b'\\'));
+        (program.contains(['/', '\\', ':']), is_sep(0) && is_sep(1) || p.get(1) == Some(&b':') && is_sep(2))
+    } else {
+        (program.contains('/'), program.starts_with('/'))
+    };
+    only.iter().any(|x| x == program) && !changed.iter().any(redirects) && (dir.is_empty() || !sep || whole)
 }
 
 fn fake_program(v: &Value) -> FakeProgram {
@@ -787,6 +796,9 @@ impl<'a> Interp<'a> {
                 let cmd = str_of(a0);
                 let args: Vec<String> = list_of(a1).iter().map(|x| str_of(x).to_string()).collect();
                 let _ = self.out.flush();
+                if let Some(e) = proc::batch_refused(&cmd) {
+                    return Ok(Some(err(io_error(format!("{cmd}: {e}")))));
+                }
                 match std::process::Command::new(&*cmd).args(&args).output() {
                     Ok(o) => ok(rec(
                         "ProcessOutput",
@@ -796,7 +808,7 @@ impl<'a> Interp<'a> {
                             ("stderr", string(String::from_utf8_lossy(&o.stderr).into_owned())),
                         ],
                     )),
-                    Err(e) => err(io_error(format!("{cmd}: {e}"))),
+                    Err(e) => err(io_error(format!("{cmd}: {}", proc::spawn_error(e)))),
                 }
             }
             ("process_exit", Cap::Process) => {

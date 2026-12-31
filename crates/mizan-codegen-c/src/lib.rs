@@ -4358,7 +4358,7 @@ impl<'a> Gen<'a> {
                 if self.wasm {
                     return self.wasm_unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
                 }
-                if cfg!(windows) && matches!(b.as_str(), "sys_stdin" | "sys_process") {
+                if cfg!(windows) && matches!(b.as_str(), "sys_stdin") {
                     return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
                 }
                 let t = self.tmp();

@@ -152,7 +152,7 @@ fn strip_warnings(stderr: &str) -> String {
     out
 }
 
-/// On Windows the C backend has tasks, networking and OS capabilities but no processes,
+/// On Windows the C backend has tasks, networking and OS capabilities but no
 /// standard input or Unix sockets (docs/platforms.md): a program without those builds and behaves as under `mizan run`, one that needs them is refused
 /// with one diagnostic when it is built.
 #[test]
@@ -176,6 +176,8 @@ fn windows_native_builds() {
         "tests/stdlib/503_tasks_sleep_yield.mz",
         "tests/stdlib/395_file_fake.mz",
         "tests/stdlib/511_own_temp_dir.mz",
+        "tests/stdlib/502_signals_fake.mz",
+        "tests/stdlib/551_process_fake.mz",
     ];
     // All of them run before the test fails: a run on Windows is far away for most who work on this.
     let mut failed = Vec::new();
