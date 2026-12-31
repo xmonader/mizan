@@ -104,13 +104,11 @@ fn listed(out: Out) {
 
 fn in_task(out: Out) {
   scope(deadline: 10.seconds) { s =>
-    let t = s.spawn(
-      fn() {
-        let (tx, rx) = channel[Guard](capacity: 1)
-        tx.send(Guard(name: "j", out: out))
-        out.print_line("task ends")
-      },
-    )
+    let t = s.spawn(fn() {
+      let (tx, rx) = channel[Guard](capacity: 1)
+      tx.send(Guard(name: "j", out: out))
+      out.print_line("task ends")
+    })
     t.join()
   }
 }
