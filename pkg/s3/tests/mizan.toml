@@ -1,0 +1,6 @@
+[package]
+name = "s3_tests"
+version = "0.1.0"
+
+[dependencies]
+s3 = { path = "..", allow = ["Clock", "Fs", "Net"] }

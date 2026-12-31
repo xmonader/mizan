@@ -1,0 +1,40 @@
+// Uploads a file, or prints a link to an object: `s3cp put FILE bucket key` and
+// `s3cp link bucket key`. `S3_ENDPOINT`, `S3_REGION`, `AWS_ACCESS_KEY_ID` and
+// `AWS_SECRET_ACCESS_KEY` say where and who.
+module main
+
+import s3.client.{S3Client, S3Config}
+import s3.error.{S3Error, S3Invalid}
+import std.fs.{Path}
+import std.secret.{Secret}
+
+fn client(sys: System) -> Result[S3Client, S3Error] {
+  let config = S3Config(
+    endpoint: sys.env.get("S3_ENDPOINT").or("http://127.0.0.1:9000"),
+    region: sys.env.get("S3_REGION").or("us-east-1"),
+    access_key: sys.env.get("AWS_ACCESS_KEY_ID").or(""),
+    secret_key: Secret.new(sys.env.get("AWS_SECRET_ACCESS_KEY").or("")),
+  )
+  S3Client.new(sys.net, clock: sys.clock, config: config)
+}
+
+fn run(sys: System, args: List[String]) -> Result[String, S3Error] {
+  if args.len() == 4 and args[0] == "put" {
+    let s3 = client(sys)?
+    return s3.put_file(args[2], key: args[3], fs: sys.fs.read_only(), path: Path.from(args[1]))
+  }
+  if args.len() == 3 and args[0] == "link" {
+    return client(sys)?.presign("GET", bucket: args[1], key: args[2], expires: 60.minutes)
+  }
+  Err(S3Invalid(message: "usage: put FILE bucket key | link bucket key"))
+}
+
+fn main(sys: System) {
+  match run(sys, args: sys.args.all()) {
+    Ok(line) => sys.out.print_line(line)
+    Err(e) => {
+      sys.err.print_line(e.message())
+      sys.process.exit(1)
+    }
+  }
+}

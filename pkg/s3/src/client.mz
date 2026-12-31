@@ -1,0 +1,618 @@
+// s3.client: objects of an S3 service or of one that speaks its protocol: put, get, head, delete,
+// list, multipart upload, streaming both ways and presigned URLs.
+module client
+
+import error.{S3Error, S3Invalid, S3Net, S3Refused, S3Response, S3File}
+import sign.{SigningKey, sha256_hex, encode_path, encode_query, amz_date, authorization, presigned_query}
+import std.encoding.{Base64}
+import std.file.{File}
+import std.fs.{FsError, Path}
+import std.http.{HttpClient, HttpCall, HttpDownload, HttpError, HttpHeaders, Response}
+import std.net.{Net}
+import std.secret.{Secret}
+import std.tls.{TlsClientConfig}
+import std.time.{Clock}
+import std.url.{Url}
+import xml.doc.{XmlElement}
+
+pub record S3Config {
+  // Such as `https://s3.eu-west-1.amazonaws.com` or `http://127.0.0.1:9000`.
+  pub endpoint: String
+  pub region: String
+  pub access_key: String
+  pub secret_key: Secret[String]
+  // Of temporary credentials.
+  pub session_token: Option[Secret[String]] = None
+  // `endpoint/bucket/key`; else `bucket.endpoint/key`.
+  pub path_style: Bool = true
+  // Plain http sends the data and the session token in the clear: allowed to this machine only,
+  // unless this is set.
+  pub allow_http: Bool = false
+  pub tls: Option[TlsClientConfig] = None
+  pub timeout: Duration = 60.seconds
+  // The largest object `get` returns; larger ones are read with `download`.
+  pub max_object: Int = 67_108_864
+}
+
+pub record S3Object {
+  pub key: String
+  pub size: Int
+  pub etag: String
+  // As the server writes it, ISO 8601 in a listing.
+  pub last_modified: String
+}
+
+pub record S3Info {
+  pub size: Int
+  pub etag: String
+  pub content_type: String
+  pub last_modified: String
+  // The `x-amz-meta-*` headers, without that prefix.
+  pub metadata: List[(String, String)]
+}
+
+// One page of a listing.
+pub record S3Page {
+  pub objects: List[S3Object]
+  // The "folders" when a delimiter was given.
+  pub prefixes: List[String]
+  // Give it as `token` for the next page; `None` on the last.
+  pub next: Option[String]
+}
+
+pub record S3Upload {
+  pub bucket: String
+  pub key: String
+  pub id: String
+}
+
+pub record S3Part {
+  pub number: Int
+  pub etag: String
+}
+
+// An object being received.
+pub record S3Download {
+  body: HttpDownload
+  pub size: Option[Int]
+}
+
+impl S3Download {
+  // The next piece, at most 64 KiB; `None` at the end.
+  pub fn read(inout self) -> Result[Option[Bytes], S3Error] {
+    match self.body.read() {
+      Ok(piece) => Ok(piece)
+      Err(e) => Err(S3Net(message: e.message()))
+    }
+  }
+}
+
+pub record S3Client {
+  net: Net
+  clock: Clock
+  config: S3Config
+  scheme: String
+  // Host, with the port when it is not the usual one.
+  authority: String
+}
+
+// The least a part other than the last may have, and what `put_file` sends at a time.
+const MIN_PART: Int = 5_242_880
+
+const PART: Int = 8_388_608
+
+const MAX_PARTS: Int = 10_000
+
+const EMPTY_HASH: String = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+fn check_bucket(bucket: String) -> Result[Unit, S3Error] {
+  let fits = bucket.codes().all(
+    fn(c) => c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 45 or c == 46 or c == 95,
+  )
+  if bucket.len() < 1 or bucket.len() > 255 or not fits or bucket.starts_with(".") {
+    return Err(S3Invalid(message: "not a bucket name"))
+  }
+  Ok(())
+}
+
+fn check_key(key: String) -> Result[Unit, S3Error] {
+  if key.is_empty() or Bytes.from_text(key).len() > 1024 {
+    return Err(S3Invalid(message: "a key has 1 to 1024 bytes"))
+  }
+  Ok(())
+}
+
+fn xml_of(response: Response) -> Result[XmlElement, S3Error] {
+  let text = match response.body.to_text() {
+    Ok(t) => t
+    Err(_) => return Err(S3Response(message: "the answer is not UTF-8"))
+  }
+  match XmlElement.parse(text) {
+    Ok(e) => Ok(e)
+    Err(e) => Err(S3Response(message: e.message_at()))
+  }
+}
+
+fn text_of(element: XmlElement, name: String) -> String = element.child(name).map(fn(e) => e.text()).or(
+  "",
+)
+
+fn short(text: String) -> String = if text.len() > 300 { text.slice(0, 300) } else { text }
+
+// The error of an answer, from its XML when there is some.
+fn refusal(status: Int, body: Bytes) -> S3Error {
+  var code = ""
+  var message = ""
+  match body.to_text() {
+    Ok(text) => match XmlElement.parse(text) {
+      Ok(root) => {
+        code = text_of(root, name: "Code")
+        message = text_of(root, name: "Message")
+      }
+      Err(_) => {}
+    }
+    Err(_) => {}
+  }
+  S3Refused(status: status, code: short(code), message: short(message))
+}
+
+impl S3Client {
+  pub fn new(net: Net, clock: Clock, config: S3Config) -> Result[S3Client, S3Error] {
+    let url = match Url.parse(config.endpoint) {
+      Ok(u) => u
+      Err(_) => return Err(S3Invalid(message: "the endpoint is not a URL"))
+    }
+    let host = url.host.or("")
+    let local = host == "127.0.0.1" or host == "localhost" or host == "::1"
+    if url.scheme != "https" and url.scheme != "http" {
+      return Err(S3Invalid(message: "the endpoint is not http or https"))
+    }
+    if url.scheme == "http" and not local and not config.allow_http {
+      return Err(S3Invalid(message: "plain http to another machine needs `allow_http: true`"))
+    }
+    if host.is_empty() or url.userinfo.is_some() or url.query.is_some() or url.fragment.is_some() or url.path != "" and url.path != "/" {
+      return Err(S3Invalid(message: "the endpoint is a scheme, a host and a port only"))
+    }
+    if config.region.is_empty() or config.access_key.is_empty() {
+      return Err(S3Invalid(message: "the region and the access key are needed"))
+    }
+    let usual = if url.scheme == "https" { 443 } else { 80 }
+    let name = if host.contains(":") and not host.starts_with("[") { "[${host}]" } else { host }
+    let port = url.port.or(usual)
+    let authority = if port == usual { name } else { "${name}:${port}" }
+    Ok(S3Client(net: net, clock: clock, config: config, scheme: url.scheme, authority: authority))
+  }
+
+  fn key(self) -> SigningKey = SigningKey(
+    access_key: self.config.access_key,
+    secret_key: self.config.secret_key,
+    region: self.config.region,
+  )
+
+  // The host and the encoded path of a bucket, or of an object in it when `object` is not empty.
+  fn place(self, bucket: String, object: String) -> Result[(String, String), S3Error] {
+    check_bucket(bucket)?
+    let rest = if object.is_empty() { "" } else { "/" + encode_path(object) }
+    if self.config.path_style { return Ok((self.authority, "/" + bucket + rest)) }
+    Ok((bucket + "." + self.authority, if rest.is_empty() { "/" } else { rest }))
+  }
+
+  // A signed request.
+  fn call(
+    self,
+    method: String,
+    bucket: String,
+    object: String,
+    query: List[(String, String)],
+    extra: List[(String, String)],
+    body: Bytes,
+  ) -> Result[HttpCall, S3Error] {
+    let (host, path) = self.place(bucket, object: object)?
+    let date = amz_date(self.clock.now())
+    let hash = if body.is_empty() { EMPTY_HASH } else { sha256_hex(body) }
+    var headers = [("host", host), ("x-amz-content-sha256", hash), ("x-amz-date", date)]
+    match self.config.session_token {
+      Some(t) => headers.push(("x-amz-security-token", t.expose()))
+      None => {}
+    }
+    for (name, value) in extra {
+      if not value.codes().all(fn(c) => c >= 32 and c < 127) {
+        return Err(S3Invalid(message: "the value of `${name}` is not printable ASCII"))
+      }
+      headers.push((name, value))
+    }
+    let signed = authorization(
+      self.key(),
+      method: method,
+      path: path,
+      query: query,
+      headers: headers,
+      payload_hash: hash,
+      date: date,
+    )
+    let sorted = encode_query(query)
+    let tail = if sorted.is_empty() { "" } else { "?" + sorted }
+    var call = HttpCall.new(method, url: "${self.scheme}://${host}${path}${tail}")
+    for (name, value) in headers {
+      if name != "host" { call = call.with_header(name, value: value) }
+    }
+    call = call.with_header("authorization", value: signed)
+    Ok(call with { body: body })
+  }
+
+  fn http(self) -> HttpClient {
+    var c = HttpClient.new().with_timeout(self.config.timeout).with_deadline(60.minutes).with_max_body(
+      self.config.max_object,
+    ).without_decompression()
+    match self.config.tls {
+      Some(t) => { c = c.with_tls(t) }
+      None => {}
+    }
+    c
+  }
+
+  // Sends and takes any 2xx answer.
+  fn send(self, call: HttpCall) -> Result[Response, S3Error] {
+    match self.http().send(self.net, call: call) {
+      Ok(r) => if r.status >= 200 and r.status < 300 {
+        Ok(r)
+      } else {
+        Err(refusal(r.status, body: r.body))
+      }
+      Err(e) => Err(S3Net(message: e.message()))
+    }
+  }
+
+  // Stores `data` and returns its ETag.
+  pub fn put(
+    self,
+    bucket: String,
+    key: String,
+    data: Bytes,
+    content_type: String = "application/octet-stream",
+    metadata: List[(String, String)] = [],
+  ) -> Result[String, S3Error] {
+    check_key(key)?
+    var extra = [("content-type", content_type)]
+    for (name, value) in metadata {
+      extra.push(("x-amz-meta-" + name.to_lower(), value))
+    }
+    let call = self.call("PUT", bucket: bucket, object: key, query: [], extra: extra, body: data)?
+    Ok(self.send(call)?.header("etag").or(""))
+  }
+
+  // The whole object, or with `bytes` of it, `first..=last`.
+  pub fn get(self, bucket: String, key: String, bytes: Option[(Int, Int)] = None) -> Result[Bytes, S3Error] {
+    check_key(key)?
+    var extra: List[(String, String)] = []
+    match bytes {
+      Some((first, last)) => {
+        if first < 0 or last < first { return Err(S3Invalid(message: "not a range")) }
+        extra.push(("range", "bytes=${first}-${last}"))
+      }
+      None => {}
+    }
+    let call = self.call(
+      "GET",
+      bucket: bucket,
+      object: key,
+      query: [],
+      extra: extra,
+      body: Bytes.empty(),
+    )?
+    Ok(self.send(call)?.body)
+  }
+
+  // Starts receiving an object of any size up to `limit` bytes.
+  pub fn download(self, bucket: String, key: String, limit: Int = 5_368_709_120) -> Result[S3Download, S3Error] {
+    check_key(key)?
+    let call = self.call(
+      "GET",
+      bucket: bucket,
+      object: key,
+      query: [],
+      extra: [],
+      body: Bytes.empty(),
+    )?
+    var body = match self.http().with_max_body(limit).open(self.net, call: call) {
+      Ok(d) => d
+      Err(e) => return Err(S3Net(message: e.message()))
+    }
+    if body.status != 200 {
+      let status = body.status
+      let text = match body.response() {
+        Ok(r) => r.body
+        Err(_) => Bytes.empty()
+      }
+      return Err(refusal(status, body: text))
+    }
+    let size = body.headers.get("content-length").and_then(
+      fn(n) => match Int.parse(n) {
+        Ok(v) => Some(v)
+        Err(_) => None
+      },
+    )
+    Ok(S3Download(body: body, size: size))
+  }
+
+  // What is known about an object without reading it.
+  pub fn head(self, bucket: String, key: String) -> Result[S3Info, S3Error] {
+    check_key(key)?
+    let call = self.call(
+      "HEAD",
+      bucket: bucket,
+      object: key,
+      query: [],
+      extra: [],
+      body: Bytes.empty(),
+    )?
+    let r = self.send(call)?
+    var metadata: List[(String, String)] = []
+    for (name, value) in r.headers.items {
+      let n = name.to_lower()
+      if n.starts_with("x-amz-meta-") { metadata.push((n.slice(11, n.len()), value)) }
+    }
+    let size = match Int.parse(r.header("content-length").or("")) {
+      Ok(n) => n
+      Err(_) => return Err(S3Response(message: "no content-length"))
+    }
+    Ok(
+      S3Info(
+        size: size,
+        etag: r.header("etag").or(""),
+        content_type: r.header("content-type").or(""),
+        last_modified: r.header("last-modified").or(""),
+        metadata: metadata,
+      ),
+    )
+  }
+
+  // Deletes an object; one that does not exist is no error.
+  pub fn delete(self, bucket: String, key: String) -> Result[Unit, S3Error] {
+    check_key(key)?
+    let call = self.call(
+      "DELETE",
+      bucket: bucket,
+      object: key,
+      query: [],
+      extra: [],
+      body: Bytes.empty(),
+    )?
+    let _ = self.send(call)?
+    Ok(())
+  }
+
+  // One page of the keys that start with `prefix`, at most `page_size` (up to 1000).
+  pub fn list_page(
+    self,
+    bucket: String,
+    prefix: String = "",
+    delimiter: String = "",
+    token: Option[String] = None,
+    page_size: Int = 1000,
+  ) -> Result[S3Page, S3Error] {
+    var query = [("list-type", "2"), ("max-keys", page_size.clamp(1, 1000).to_string())]
+    if not prefix.is_empty() { query.push(("prefix", prefix)) }
+    if not delimiter.is_empty() { query.push(("delimiter", delimiter)) }
+    match token {
+      Some(t) => query.push(("continuation-token", t))
+      None => {}
+    }
+    let call = self.call(
+      "GET",
+      bucket: bucket,
+      object: "",
+      query: query,
+      extra: [],
+      body: Bytes.empty(),
+    )?
+    let root = xml_of(self.send(call)?)?
+    if root.local_name() != "ListBucketResult" { return Err(S3Response(message: "not a listing")) }
+    var objects: List[S3Object] = []
+    var prefixes: List[String] = []
+    for e in root.elements() {
+      if e.name == "Contents" {
+        let size = match Int.parse(text_of(e, name: "Size")) {
+          Ok(n) => n
+          Err(_) => return Err(S3Response(message: "a size that is no number"))
+        }
+        objects.push(
+          S3Object(
+            key: text_of(e, name: "Key"),
+            size: size,
+            etag: text_of(e, name: "ETag"),
+            last_modified: text_of(e, name: "LastModified"),
+          ),
+        )
+      } else if e.name == "CommonPrefixes" {
+        prefixes.push(text_of(e, name: "Prefix"))
+      }
+    }
+    var next: Option[String] = None
+    if text_of(root, name: "IsTruncated") == "true" {
+      let t = text_of(root, name: "NextContinuationToken")
+      if t.is_empty() or token == Some(t) {
+        return Err(S3Response(message: "a truncated listing without a new token"))
+      }
+      next = Some(t)
+    }
+    Ok(S3Page(objects: objects, prefixes: prefixes, next: next))
+  }
+
+  // Every object under `prefix`, page after page; an error when there are more than `limit`.
+  pub fn list(self, bucket: String, prefix: String = "", limit: Int = 100_000) -> Result[List[S3Object], S3Error] {
+    var all: List[S3Object] = []
+    var token: Option[String] = None
+    var pages = 0
+    while true {
+      let page = self.list_page(bucket, prefix: prefix, token: token)?
+      for o in page.objects {
+        all.push(o)
+      }
+      pages += 1
+      if all.len() > limit or pages > limit {
+        return Err(S3Invalid(message: "more than ${limit} objects"))
+      }
+      match page.next {
+        Some(t) => { token = Some(t) }
+        None => break
+      }
+    }
+    Ok(all)
+  }
+
+  pub fn start_upload(
+    self,
+    bucket: String,
+    key: String,
+    content_type: String = "application/octet-stream",
+  ) -> Result[S3Upload, S3Error] {
+    check_key(key)?
+    let call = self.call(
+      "POST",
+      bucket: bucket,
+      object: key,
+      query: [("uploads", "")],
+      extra: [("content-type", content_type)],
+      body: Bytes.empty(),
+    )?
+    let id = text_of(xml_of(self.send(call)?)?, name: "UploadId")
+    if id.is_empty() { return Err(S3Response(message: "no UploadId")) }
+    Ok(S3Upload(bucket: bucket, key: key, id: id))
+  }
+
+  // Sends part `number` (from 1). All parts but the last have at least 5 MiB.
+  pub fn upload_part(self, upload: S3Upload, number: Int, data: Bytes) -> Result[S3Part, S3Error] {
+    if number < 1 or number > MAX_PARTS {
+      return Err(S3Invalid(message: "parts are numbered 1 to ${MAX_PARTS}"))
+    }
+    let call = self.call(
+      "PUT",
+      bucket: upload.bucket,
+      object: upload.key,
+      query: [("partNumber", number.to_string()), ("uploadId", upload.id)],
+      extra: [],
+      body: data,
+    )?
+    let etag = self.send(call)?.header("etag").or("")
+    if etag.is_empty() { return Err(S3Response(message: "a part without an ETag")) }
+    Ok(S3Part(number: number, etag: etag))
+  }
+
+  // Makes the object of the parts, given in order, and returns its ETag.
+  pub fn complete_upload(self, upload: S3Upload, parts: List[S3Part]) -> Result[String, S3Error] {
+    var root = XmlElement.new("CompleteMultipartUpload")
+    for p in parts {
+      var part = XmlElement.new("Part")
+      var number = XmlElement.new("PartNumber")
+      number.add_text(p.number.to_string())
+      var etag = XmlElement.new("ETag")
+      etag.add_text(p.etag)
+      part.add(number)
+      part.add(etag)
+      root.add(part)
+    }
+    let body = match root.stringify() {
+      Ok(t) => Bytes.from_text(t)
+      Err(e) => return Err(S3Invalid(message: e.message_at()))
+    }
+    let call = self.call(
+      "POST",
+      bucket: upload.bucket,
+      object: upload.key,
+      query: [("uploadId", upload.id)],
+      extra: [("content-type", "application/xml")],
+      body: body,
+    )?
+    let response = self.send(call)?
+    let answer = xml_of(response)?
+    // S3 may answer 200 and put the error in the body.
+    if answer.local_name() == "Error" { return Err(refusal(response.status, body: response.body)) }
+    Ok(text_of(answer, name: "ETag"))
+  }
+
+  // Gives up an upload and frees its parts.
+  pub fn abort_upload(self, upload: S3Upload) -> Result[Unit, S3Error] {
+    let call = self.call(
+      "DELETE",
+      bucket: upload.bucket,
+      object: upload.key,
+      query: [("uploadId", upload.id)],
+      extra: [],
+      body: Bytes.empty(),
+    )?
+    let _ = self.send(call)?
+    Ok(())
+  }
+
+  // Stores a file of any size, holding one part of it in memory at a time.
+  pub fn put_file(
+    self,
+    bucket: String,
+    key: String,
+    fs: FsRead,
+    path: Path,
+    content_type: String = "application/octet-stream",
+    part_size: Int = PART,
+  ) -> Result[String, S3Error] {
+    if part_size < MIN_PART or part_size > 536_870_912 {
+      return Err(S3Invalid(message: "a part has 5 MiB to 512 MiB"))
+    }
+    let file = match File.open_read(fs, path: path) {
+      Ok(f) => f
+      Err(e) => return Err(S3File(message: e.message()))
+    }
+    let first = read_part(file, offset: 0, size: part_size)?
+    if first.len() < part_size {
+      return self.put(bucket, key: key, data: first, content_type: content_type)
+    }
+    let upload = self.start_upload(bucket, key: key, content_type: content_type)?
+    let done = self.send_parts(upload, file: file, first: first, part_size: part_size)
+    if done.is_err() { let _ = self.abort_upload(upload) }
+    done
+  }
+
+  fn send_parts(self, upload: S3Upload, file: File, first: Bytes, part_size: Int) -> Result[String, S3Error] {
+    var parts = [self.upload_part(upload, number: 1, data: first)?]
+    var offset = first.len()
+    while true {
+      let data = read_part(file, offset: offset, size: part_size)?
+      if data.is_empty() { break }
+      offset += data.len()
+      parts.push(self.upload_part(upload, number: parts.len() + 1, data: data)?)
+    }
+    self.complete_upload(upload, parts: parts)
+  }
+
+  // A URL that lets whoever has it do one thing with one object for `expires`, without a key.
+  pub fn presign(self, method: String, bucket: String, key: String, expires: Duration) -> Result[String, S3Error] {
+    check_key(key)?
+    if method != "GET" and method != "PUT" and method != "HEAD" and method != "DELETE" {
+      return Err(S3Invalid(message: "GET, PUT, HEAD or DELETE"))
+    }
+    let seconds = expires.to_millis() / 1000
+    if seconds < 1 or seconds > 604_800 {
+      return Err(S3Invalid(message: "a presigned URL lasts 1 second to 7 days"))
+    }
+    let (host, path) = self.place(bucket, object: key)?
+    let query = presigned_query(
+      self.key(),
+      method: method,
+      host: host,
+      path: path,
+      query: [],
+      expires: seconds,
+      date: amz_date(self.clock.now()),
+      session_token: self.config.session_token,
+    )
+    Ok("${self.scheme}://${host}${path}?${query}")
+  }
+}
+
+// Up to `size` bytes from `offset`: fewer only at the end of the file.
+fn read_part(file: File, offset: Int, size: Int) -> Result[Bytes, S3Error] {
+  match file.read_at(offset, count: size) {
+    Ok(data) => Ok(data)
+    Err(e) => Err(S3File(message: e.message()))
+  }
+}

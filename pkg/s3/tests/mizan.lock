@@ -1,0 +1,16 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "s3"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:67ca5a5cc7d73f492b6dd3269a88d696e11e669396e4273294420d7a06f5de9b"
+dependencies = ["xml"]
+
+[[package]]
+name = "xml"
+version = "0.1.0"
+source = "path+../../xml"
+hash = "sha256:b17a130e8423384b1e61a24058e7500a1768daace0b0353ae0a20659c51eeb30"
+dependencies = []

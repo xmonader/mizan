@@ -1,0 +1,115 @@
+// s3.sign: AWS Signature Version 4, as S3 uses it: in the `Authorization` header or in the query
+// of a presigned URL.
+module sign
+
+import std.crypto.{Hmac, Sha256}
+import std.encoding.{Hex, Percent}
+import std.secret.{Secret}
+import std.time.{Instant}
+
+pub record SigningKey {
+  pub access_key: String
+  pub secret_key: Secret[String]
+  pub region: String
+  pub service: String = "s3"
+}
+
+// The payload hash of a presigned URL, whose body is not known when it is made.
+pub const UNSIGNED: String = "UNSIGNED-PAYLOAD"
+
+pub fn sha256_hex(data: Bytes) -> String = Hex.encode(Sha256.hash(data))
+
+// A path as it goes in the request line and is signed: every byte but the unreserved characters
+// and `/` as `%XX`.
+pub fn encode_path(path: String) -> String = path.split("/").map(fn(p) => Percent.encode(p)).join(
+  "/",
+)
+
+// Query parameters as they are sent and signed: encoded, sorted by name and then value.
+pub fn encode_query(query: List[(String, String)]) -> String {
+  var pairs = query.map(fn(p) => (Percent.encode(p.0), Percent.encode(p.1)))
+  // U+0001 is below every character of an encoded name, so this orders by name and then value.
+  pairs.sort_by(fn(p) => p.0 + "\u{1}" + p.1)
+  pairs.map(fn(p) => p.0 + "=" + p.1).join("&")
+}
+
+fn two(n: Int) -> String = n.to_string().pad_left(2, "0")
+
+// `20130524T000000Z`.
+pub fn amz_date(at: Instant) -> String {
+  let t = at.to_datetime()
+  "${t.year.to_string().pad_left(4, "0")}${two(t.month)}${two(t.day)}T${two(t.hour)}${two(
+    t.minute,
+  )}${two(t.second)}Z"
+}
+
+fn scope_of(key: SigningKey, date: String) -> String = "${date.slice(0, 8)}/${key.region}/${key.service}/aws4_request"
+
+fn mac(key: Bytes, text: String) -> Bytes = Hmac.sha256(key, data: Bytes.from_text(text))
+
+fn signature(key: SigningKey, date: String, canonical: String) -> String {
+  let to_sign = "AWS4-HMAC-SHA256\n${date}\n${scope_of(key, date: date)}\n${sha256_hex(
+    Bytes.from_text(canonical),
+  )}"
+  var k = mac(Bytes.from_text("AWS4" + key.secret_key.expose()), text: date.slice(0, 8))
+  k = mac(k, text: key.region)
+  k = mac(k, text: key.service)
+  k = mac(k, text: "aws4_request")
+  Hex.encode(mac(k, text: to_sign))
+}
+
+// Headers in the canonical form: lower-case names in order, values trimmed with runs of spaces
+// made one.
+fn canonical_headers(headers: List[(String, String)]) -> (String, String) {
+  var sorted = headers.map(fn(h) => (h.0.to_lower(), h.1.words().join(" ")))
+  sorted.sort_by(fn(h) => h.0)
+  let lines = sorted.map(fn(h) => h.0 + ":" + h.1 + "\n").join("")
+  (lines, sorted.map(fn(h) => h.0).join(";"))
+}
+
+// The `Authorization` header for a request. `path` is encoded already (`encode_path`), `query`
+// is not. `headers` are those to sign and must include `host`, `x-amz-date` (`date`) and
+// `x-amz-content-sha256` (`payload_hash`).
+pub fn authorization(
+  key: SigningKey,
+  method: String,
+  path: String,
+  query: List[(String, String)],
+  headers: List[(String, String)],
+  payload_hash: String,
+  date: String,
+) -> String {
+  let (lines, names) = canonical_headers(headers)
+  let canonical = "${method}\n${path}\n${encode_query(query)}\n${lines}\n${names}\n${payload_hash}"
+  "AWS4-HMAC-SHA256 Credential=${key.access_key}/${scope_of(key, date: date)},SignedHeaders=${names},Signature=${signature(
+    key,
+    date: date,
+    canonical: canonical,
+  )}"
+}
+
+// The query of a presigned URL, signature included. Only `host` is signed.
+pub fn presigned_query(
+  key: SigningKey,
+  method: String,
+  host: String,
+  path: String,
+  query: List[(String, String)],
+  expires: Int,
+  date: String,
+  session_token: Option[Secret[String]],
+) -> String {
+  var all = query
+  all.push(("X-Amz-Algorithm", "AWS4-HMAC-SHA256"))
+  all.push(("X-Amz-Credential", "${key.access_key}/${scope_of(key, date: date)}"))
+  all.push(("X-Amz-Date", date))
+  all.push(("X-Amz-Expires", expires.to_string()))
+  all.push(("X-Amz-SignedHeaders", "host"))
+  match session_token {
+    Some(t) => all.push(("X-Amz-Security-Token", t.expose()))
+    None => {}
+  }
+  let sorted = encode_query(all)
+  let canonical = "${method}\n${path}\n${sorted}\nhost:${host}\n\nhost\n${UNSIGNED}"
+  "${sorted}&X-Amz-Signature=${signature(key, date: date, canonical: canonical)}"
+}

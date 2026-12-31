@@ -1,0 +1,11 @@
+[package]
+name = "s3"
+version = "0.1.0"
+authors = ["xmonader"]
+license = "Apache-2.0"
+
+[capabilities]
+uses = ["Net", "Clock", "Fs"]
+
+[dependencies]
+xml = { path = "../xml" }

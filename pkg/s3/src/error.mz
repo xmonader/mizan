@@ -1,0 +1,30 @@
+// s3.error: what can go wrong. No message holds a key or a token.
+module error
+
+pub enum S3Error {
+  // The configuration or an argument cannot be used.
+  S3Invalid(message: String)
+  // The server could not be reached, or the connection broke.
+  S3Net(message: String)
+  // The server answered with an error, such as `NoSuchKey` or `AccessDenied`.
+  S3Refused(status: Int, code: String, message: String)
+  // An answer that is not what S3 says.
+  S3Response(message: String)
+  // A local file could not be read or written.
+  S3File(message: String)
+}
+
+impl S3Error {
+  pub fn message(self) -> String = match self {
+    S3Invalid(message: m) => "invalid: ${m}"
+    S3Net(message: m) => "connection failed: ${m}"
+    S3Refused(status: n, code: c, message: m) => "the server refused (${n} ${c}): ${m}"
+    S3Response(message: m) => "bad answer: ${m}"
+    S3File(message: m) => "file: ${m}"
+  }
+
+  pub fn is_not_found(self) -> Bool = match self {
+    S3Refused(status: n, ..) => n == 404
+    _ => false
+  }
+}
