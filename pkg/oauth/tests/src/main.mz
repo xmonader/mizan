@@ -5,12 +5,14 @@
 module main
 
 import jwt.token.{JwtKeySet, RS256, ES256, EdDSA}
-import oauth.client.{OAuthConfig, OAuthPending, OAuthTokens, ClientPost, pkce_challenge, authorization, callback_code, exchange_code, client_credentials, refresh}
+import oauth.client.{ClientBasic, OAuthConfig, OAuthPending, OAuthTokens, ClientPost, pkce_challenge, authorization, callback_code, exchange_code, client_credentials, refresh, ClientKeyJwt}
 import oauth.error.{OAuthError, OAuthState, OAuthDenied, OAuthServer, OAuthSetup, OAuthResponse, OAuthIdToken}
 import oauth.oidc.{IdTokenCheck, verify_id_token, discover, fetch_keys}
 import std.http.{HttpCall, HttpClient}
 import std.json.{Json}
 import std.net.{Net, TcpListener}
+import std.crypto.{PrivateKey}
+import std.fs.{Path}
 import std.secret.{Secret}
 import std.time.{Instant}
 
@@ -47,6 +49,7 @@ const HMAC: String = "eyJhbGciOiJIUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2
 const FORGED: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJldmUiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoifQ.EWh9X7u2HF7QNAFcBZh75THWE7U4NenDQ0ZWHGYha2bu_F3vRdHSWGUrPttUoz5qd9bkQ5gCbnHA-55Wn_46t1D8BtFZcf06TtRHxZCuBJfN30DtimJhlY0rdW2UM5mQw80EwcjdkNrMM8nKgwp3RCGA4XujZMqpcASsjCqHvZREWmB8fZAvslFpJXNb-mu5EDVx_m8qZiz-zVjUhXsoD41KeuH7exR_6XEuTs7XfZefacjuT18vUOnKX7xbAi-9eUX8YStJBBbnvoIn5lPs9ua7pCEQ9xieg4zE5cuDM-iWVfOM8xN3hYxzeO3hSUJe5I2MxvUEaWrW4xBOck0S6A"
 
 fn config() -> OAuthConfig = OAuthConfig(
+  auth: ClientBasic,
   client_id: "app",
   token_endpoint: "http://localhost:80/token",
   client_secret: Some(Secret.new("s3cr3t/+&=")),
@@ -298,10 +301,11 @@ fn tokens(sys: System) -> Result[Unit, OAuthError] {
 
 // The whole flow against a server: discovery, authorization, the callback, tokens, the ID
 // token, refresh and client credentials.
-fn tool(sys: System, issuer: String) -> Result[Unit, OAuthError] {
+fn tool(sys: System, issuer: String, keys_in: List[String]) -> Result[Unit, OAuthError] {
   let out = sys.out
   let provider = discover(sys.net, issuer: issuer, tls: None)?
   let config = OAuthConfig(
+    auth: ClientBasic,
     client_id: "app",
     token_endpoint: provider.token_endpoint,
     client_secret: Some(Secret.new("s3cr3t/+&=")),
@@ -357,12 +361,31 @@ fn tool(sys: System, issuer: String) -> Result[Unit, OAuthError] {
   }
   let own = client_credentials(sys.net, clock: sys.clock, config: config with { auth: ClientPost })?
   out.print_line("client: ${own.token_type}")
+  for file in keys_in {
+    let pem = Secret.new(sys.fs.read_text(Path.from(file)).or(""))
+    let key = match PrivateKey.from_pem(pem) {
+      Ok(k) => k
+      Err(e) => return Err(OAuthSetup(message: e.message()))
+    }
+    let signed = config with {
+      client_secret: None,
+      auth: ClientKeyJwt(key: key, random: sys.random, kid: Some("${key.kind()}")),
+    }
+    for turn in ["first", "second"] {
+      let tokens = client_credentials(sys.net, clock: sys.clock, config: signed)?
+      out.print_line("${key.kind()} ${turn}: ${tokens.token_type}")
+    }
+  }
   Ok(())
 }
 
 fn main(sys: System) {
   let args = sys.args.all()
-  let done = if args.is_empty() { checks(sys) } else { tool(sys, issuer: args[0]) }
+  let done = if args.is_empty() {
+    checks(sys)
+  } else {
+    tool(sys, issuer: args[0], keys_in: args.skip(1))
+  }
   match done {
     Ok(_) => {}
     Err(e) => sys.out.print_line("FAIL ${e.message()}")

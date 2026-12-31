@@ -4,7 +4,7 @@
 module main
 
 import jwt.token.{RS256}
-import oauth.client.{OAuthConfig, authorization, callback_code, exchange_code}
+import oauth.client.{ClientBasic, OAuthConfig, authorization, callback_code, exchange_code}
 import oauth.error.{OAuthError, OAuthNet}
 import oauth.oidc.{IdTokenCheck, discover, fetch_keys, verify_id_token}
 import std.net.{NetError}
@@ -33,6 +33,7 @@ fn wait_for_browser(sys: System, config: OAuthConfig) -> Result[String, OAuthErr
 fn login(sys: System, issuer: String, client_id: String) -> Result[String, OAuthError] {
   let provider = discover(sys.net, issuer: issuer, tls: None)?
   let config = OAuthConfig(
+    auth: ClientBasic,
     client_id: client_id,
     token_endpoint: provider.token_endpoint,
     client_secret: sys.env.get("CLIENT_SECRET").map(fn(s) => Secret.new(s)),

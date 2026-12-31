@@ -5,9 +5,11 @@ PKCE itself and signs ID tokens with the `cryptography` package (RS256, ES256, E
 usage: compare.py PROGRAM     (the built pkg/oauth/tests)
 Listens on localhost only."""
 
-import base64, hashlib, http.server, json, os, secrets, subprocess, sys, threading, time, urllib.parse
+import base64, hashlib, http.server, json, os, secrets, subprocess, sys, tempfile, threading, time, urllib.parse
 
-from cryptography.hazmat.primitives import hashes
+import jwt
+
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
@@ -54,6 +56,15 @@ CODES, REFRESH, PROBLEMS = {}, {}, []
 def expect(what, ok):
     if not ok:
         PROBLEMS.append(what)
+
+
+# The keys with which the client proves itself, by the `kid` it sends.
+CLIENT_KEYS = {
+    "RsaKey": ("rsa", "RS256", rsa.generate_private_key(public_exponent=65537, key_size=2048)),
+    "EcP256Key": ("p256", "ES256", ec.generate_private_key(ec.SECP256R1())),
+    "Ed25519Key": ("ed25519", "EdDSA", ed25519.Ed25519PrivateKey.generate()),
+}
+SEEN, USED = set(), set()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -103,7 +114,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             user, password = urllib.parse.unquote_plus(user), urllib.parse.unquote_plus(password)
         else:
             user, password = form.get("client_id"), form.get("client_secret")
-        if (user, password) != ("app", SECRET):
+        if "client_assertion" in form:
+            expect("no secret beside an assertion", not basic and "client_secret" not in form
+                   and form.get("client_id") == "app"
+                   and form["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+            try:
+                header = jwt.get_unverified_header(form["client_assertion"])
+                name, alg, key = CLIENT_KEYS[header["kid"]]
+                claims = jwt.decode(form["client_assertion"], key.public_key(), algorithms=[alg],
+                                    audience=self.issuer() + "/token", issuer="app")
+                expect("claims", claims["sub"] == "app" and claims["exp"] - claims["iat"] == 60
+                       and claims["jti"] not in SEEN)
+                SEEN.add(claims["jti"])
+                USED.add(name)
+            except Exception as e:
+                expect(f"assertion: {e!r}", False)
+                return self.send(401, {"error": "invalid_client"})
+        elif (user, password) != ("app", SECRET):
             return self.send(401, {"error": "invalid_client"})
         grant = form["grant_type"]
         answer = {"access_token": secrets.token_urlsafe(16), "token_type": "Bearer", "expires_in": 60}
@@ -128,14 +155,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    out = subprocess.run([os.path.abspath(sys.argv[1]), f"http://localhost:{server.server_port}"],
-                         capture_output=True, text=True, timeout=60)
+    with tempfile.TemporaryDirectory() as directory:
+        files = []
+        for name, _, key in CLIENT_KEYS.values():
+            files.append(os.path.join(directory, name + ".pem"))
+            with open(files[-1], "wb") as f:
+                f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+        out = subprocess.run([os.path.abspath(sys.argv[1]), f"http://localhost:{server.server_port}", *files],
+                             capture_output=True, text=True, timeout=60)
     server.shutdown()
     want = []
     for alg in ("RS256", "ES256", "EdDSA"):
         want += [f"{alg} signed in ada", f"{alg} code again: server 400 invalid_grant", f"{alg} refreshed: true"]
     want.append("client: Bearer")
-    ok = out.stdout.splitlines() == want and not PROBLEMS
+    for kind in CLIENT_KEYS:
+        want += [f"{kind} first: Bearer", f"{kind} second: Bearer"]
+    ok = out.stdout.splitlines() == want and not PROBLEMS and len(USED) == 3
     print("ok the flows agree" if ok else f"FAIL {PROBLEMS}\n{out.stdout}{out.stderr}")
     sys.exit(0 if ok else 1)
 

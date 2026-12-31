@@ -13,12 +13,13 @@ jwt = { git = "https://...", rev = "<commit>", dir = "pkg/jwt" }
 ```mizan
 module main
 
-import oauth.client.{OAuthConfig, client_credentials}
+import oauth.client.{ClientBasic, OAuthConfig, client_credentials}
 import oauth.error.{OAuthError}
 import std.secret.{Secret}
 
 fn token(sys: System, secret: Secret[String]) -> Result[Secret[String], OAuthError] {
   let config = OAuthConfig(
+    auth: ClientBasic,
     client_id: "reports",
     client_secret: Some(secret),
     token_endpoint: "https://id.example.com/token",
@@ -48,7 +49,7 @@ let claims = verify_id_token(config, id_token: id_token, check: IdTokenCheck(key
 
 | Call | Gives |
 | --- | --- |
-| `OAuthConfig(client_id:, token_endpoint:, client_secret: None, authorization_endpoint: "", redirect_uri: "", scopes: [], issuer: "", auth: ClientBasic, tls: None, timeout: 30.seconds)` | the client |
+| `OAuthConfig(client_id:, token_endpoint:, client_secret: None, authorization_endpoint: "", redirect_uri: "", scopes: [], issuer: "", auth:, tls: None, timeout: 30.seconds)` | the client |
 | `authorization(config, random:, extra:)` | `OAuthPending { url, state, nonce, verifier }` |
 | `callback_code(config, pending:, callback:)` | the code, once the callback matches |
 | `exchange_code(net, clock:, config:, pending:, code:)` | `OAuthTokens { access_token, token_type, expires_at, refresh_token, granted, id_token }` |
@@ -57,6 +58,13 @@ let claims = verify_id_token(config, id_token: id_token, check: IdTokenCheck(key
 | `verify_id_token(config, id_token:, check: IdTokenCheck(keys:, nonce:, alg: RS256, leeway: 60.seconds), now:)` | the claims |
 
 Secrets and tokens are `Secret[String]`. Errors are `oauth.error.OAuthError` with `message()`.
+
+## Client authentication
+
+`auth` is `ClientBasic`, `ClientPost` or `ClientKeyJwt(key:, random:, kid:)`. The last is
+`private_key_jwt` (RFC 7523): instead of a secret, a JWT signed with the client's
+`std.crypto.PrivateKey`, valid for a minute at the token endpoint (RSA signs RS256, P-256 ES256,
+Ed25519 EdDSA). A server that wants the issuer as its audience is not supported.
 
 ## What is checked
 
@@ -73,8 +81,7 @@ Secrets and tokens are `Secret[String]`. Errors are `oauth.error.OAuthError` wit
 ## Not supported
 
 Serving as an authorization server; the implicit and password grants; the device grant; token
-revocation and introspection; `private_key_jwt` (the standard library cannot sign with a private
-key); encrypted ID tokens; the userinfo endpoint. Public keys need native builds on Unix.
+revocation and introspection; encrypted ID tokens; the userinfo endpoint. Public keys need native builds on Unix.
 
 ## Tests
 

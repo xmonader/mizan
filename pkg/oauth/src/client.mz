@@ -4,7 +4,7 @@ module client
 
 import error.{OAuthError, OAuthSetup, OAuthState, OAuthDenied, OAuthServer, OAuthResponse}
 import http.{check_endpoint, form, fetch, json_object, text_field}
-import std.crypto.{Crypto, Sha256}
+import std.crypto.{Crypto, Sha256, PrivateKey, SignatureAlgorithm, KeyKind}
 import std.encoding.{Base64, Base64Url, Percent}
 import std.http.{HttpCall}
 import std.net.{Net}
@@ -15,12 +15,16 @@ import std.tls.{TlsClientConfig}
 import std.time.{Clock, Instant}
 import std.url.{Url}
 
-// How the client proves who it is at the token endpoint, when it has a secret.
+// How the client proves who it is at the token endpoint.
 pub enum ClientAuth {
   // The `Authorization: Basic` header, which every server must accept.
   ClientBasic
   // `client_id` and `client_secret` in the body.
   ClientPost
+  // `private_key_jwt` (RFC 7523): a short-lived JWT signed with the client's key, so that no
+  // secret is sent. RSA keys sign RS256, P-256 keys ES256, Ed25519 keys EdDSA. No
+  // `client_secret` is used. `kid` names the key among those registered.
+  ClientKeyJwt(key: PrivateKey, random: SecureRandom, kid: Option[String])
 }
 
 pub record OAuthConfig {
@@ -33,7 +37,8 @@ pub record OAuthConfig {
   pub scopes: List[String] = []
   // The server's issuer identifier, for ID tokens and the `iss` of a callback.
   pub issuer: String = ""
-  pub auth: ClientAuth = ClientBasic
+  // `ClientBasic` for most servers. It has no default, since `ClientKeyJwt` holds a capability.
+  pub auth: ClientAuth
   // Trusted authorities other than the system's.
   pub tls: Option[TlsClientConfig] = None
   pub timeout: Duration = 30.seconds
@@ -107,6 +112,44 @@ fn same(a: String, b: String) -> Bool = Crypto.constant_time_eq(
   b: Bytes.from_text(b),
 )
 
+fn encoded(json: Json) -> String = Base64Url.encode_nopad(Bytes.from_text(json.stringify()))
+
+// The `client_assertion` of `private_key_jwt`: valid for a minute, and only at `audience`.
+fn assertion(
+  client_id: String,
+  audience: String,
+  key: PrivateKey,
+  random: SecureRandom,
+  kid: Option[String],
+  at: Instant,
+) -> Result[String, OAuthError] {
+  let (name, algorithm) = match key.kind() {
+    RsaKey => ("RS256", RsaPkcs1Sha256)
+    EcP256Key => ("ES256", EcdsaP256Sha256Raw)
+    Ed25519Key => ("EdDSA", Ed25519Signature)
+    EcP384Key => return Err(OAuthSetup(message: "a P-384 key cannot sign the assertion"))
+  }
+  var header = [("alg", JsonStr(s: name)), ("typ", JsonStr(s: "JWT"))]
+  match kid {
+    Some(k) => header.push(("kid", JsonStr(s: k)))
+    None => {}
+  }
+  let now = at.unix_millis / 1000
+  let claims = [
+    ("iss", JsonStr(s: client_id)),
+    ("sub", JsonStr(s: client_id)),
+    ("aud", JsonStr(s: audience)),
+    ("jti", JsonStr(s: random_text(random))),
+    ("iat", JsonInt(n: now)),
+    ("exp", JsonInt(n: now + 60)),
+  ]
+  let signed = encoded(JsonObj(fields: header)) + "." + encoded(JsonObj(fields: claims))
+  match key.sign(algorithm, message: Bytes.from_text(signed)) {
+    Ok(signature) => Ok(signed + "." + Base64Url.encode_nopad(signature))
+    Err(e) => Err(OAuthSetup(message: e.message()))
+  }
+}
+
 // The text of a server's error, short and without control characters.
 fn plain(text: String) -> String {
   let kept = text.codes().take(200).map(fn(c) => if c >= 32 and c < 127 { c } else { 63 })
@@ -171,23 +214,41 @@ fn token_call(
   var body = fields
   var call = HttpCall.post(config.token_endpoint)
   var hidden = secrets
-  match config.client_secret {
-    Some(secret) => {
-      hidden.push(secret.expose())
-      match config.auth {
-        ClientBasic => {
-          let pair = Percent.encode(config.client_id) + ":" + Percent.encode(secret.expose())
-          let token = Base64.encode(Bytes.from_text(pair))
-          hidden.push(token)
-          call = call.with_header("authorization", value: "Basic " + token)
-        }
-        ClientPost => {
-          body.push(("client_id", config.client_id))
+  match config.auth {
+    ClientKeyJwt(key: key, random: random, kid: kid) => {
+      let proof = assertion(
+        config.client_id,
+        audience: config.token_endpoint,
+        key: key,
+        random: random,
+        kid: kid,
+        at: clock.now(),
+      )?
+      hidden.push(proof)
+      body.push(("client_id", config.client_id))
+      body.push(("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"))
+      body.push(("client_assertion", proof))
+    }
+    ClientBasic => match config.client_secret {
+      Some(secret) => {
+        hidden.push(secret.expose())
+        let pair = Percent.encode(config.client_id) + ":" + Percent.encode(secret.expose())
+        let token = Base64.encode(Bytes.from_text(pair))
+        hidden.push(token)
+        call = call.with_header("authorization", value: "Basic " + token)
+      }
+      None => body.push(("client_id", config.client_id))
+    }
+    ClientPost => {
+      body.push(("client_id", config.client_id))
+      match config.client_secret {
+        Some(secret) => {
+          hidden.push(secret.expose())
           body.push(("client_secret", secret.expose()))
         }
+        None => {}
       }
     }
-    None => body.push(("client_id", config.client_id))
   }
   call = call.with_body(
     Bytes.from_text(form(body)),
@@ -267,8 +328,12 @@ pub fn exchange_code(
 
 // A token for the client itself, for programs without a user.
 pub fn client_credentials(net: Net, clock: Clock, config: OAuthConfig) -> Result[OAuthTokens, OAuthError] {
-  if config.client_secret.is_none() {
-    return Err(OAuthSetup(message: "client credentials need a client secret"))
+  let proves = match config.auth {
+    ClientKeyJwt(..) => true
+    _ => config.client_secret.is_some()
+  }
+  if not proves {
+    return Err(OAuthSetup(message: "client credentials need a client secret or a key"))
   }
   var fields = [("grant_type", "client_credentials")]
   if not config.scopes.is_empty() { fields.push(("scope", config.scopes.join(" "))) }

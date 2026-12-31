@@ -5,7 +5,7 @@ use std::process::Command;
 
 #[test]
 fn oauth_agrees_with_python() {
-    let python = Command::new("python3").args(["-I", "-c", "import cryptography"]).output().is_ok_and(|o| o.status.success());
+    let python = Command::new("python3").args(["-I", "-c", "import cryptography, jwt"]).output().is_ok_and(|o| o.status.success());
     if !cfg!(unix) || !python {
         eprintln!("note: needs Unix and python3 with the cryptography package, skipped");
         return;
