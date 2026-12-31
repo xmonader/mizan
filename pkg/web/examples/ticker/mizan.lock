@@ -2,8 +2,15 @@
 version = 1
 
 [[package]]
+name = "brotli"
+version = "0.1.0"
+source = "path+../../../brotli"
+hash = "sha256:88dd0a06049c9fd6b3378379aacbf3754361688dcaeb0a154663666218b44006"
+dependencies = []
+
+[[package]]
 name = "web"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:ae3aecb97ed322e0fe80661ad1efa951a4f73da971eea8b010b01191a0d7d2a8"
-dependencies = []
+hash = "sha256:9d9978691535a400a9f43fa0ccd3df724c6e0772d0b6eb4f2bb6e00aba5b0ff3"
+dependencies = ["brotli"]

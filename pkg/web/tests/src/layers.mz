@@ -4,10 +4,11 @@ module layers
 import check.{Checks}
 import make.{request, get}
 import web.app.{Handler, Middleware, wrap, client_ip}
-import web.middleware.{request_id, logging, recover, security_headers, SecurityHeaders, cors, Cors, gzip, body_limit}
+import web.middleware.{request_id, logging, recover, security_headers, SecurityHeaders, cors, Cors, compress, body_limit}
 import web.params.{path_int, query_int, query_flag, query_string, bearer_token}
 import web.reply.{WebError, reply, read_json, json_string, see_other, is_local_path}
 import std.compress.{Gzip}
+import brotli.codec.{Brotli}
 import std.http.{Request, Response, HttpRouter}
 import std.json.{Json}
 import std.time.{Clock}
@@ -159,14 +160,20 @@ pub fn run_layers(out: Out) -> Unit {
   let long = "compress me ".repeat(100)
   let zipped = wrap(
     fn(req) => Response.text(200, body: long).with_header("etag", value: "\"a\""),
-    layers: [gzip(100)],
+    layers: [compress(100)],
   )
-  let z = zipped(get("/", headers: [("accept-encoding", "br, gzip;q=0.5")]))
+  let z = zipped(get("/", headers: [("accept-encoding", "br;q=0, gzip;q=0.5")]))
   t.eq(z.header("content-encoding"), want: Some("gzip"), what: "gzip")
   t.eq(z.header("etag"), want: Some("W/\"a\""), what: "weak tag")
   t.that(z.body.len() < 100, what: "smaller")
   match Gzip.decompress(z.body, max_size: 100000) {
     Ok(b) => t.that(b == Bytes.from_text(long), what: "round trip")
+    Err(e) => t.that(false, what: e.message)
+  }
+  let br = zipped(get("/", headers: [("accept-encoding", "gzip, deflate, br")]))
+  t.eq(br.header("content-encoding"), want: Some("br"), what: "brotli")
+  match Brotli.decompress(br.body, max_size: 100000) {
+    Ok(b) => t.that(b == Bytes.from_text(long), what: "brotli round trip")
     Err(e) => t.that(false, what: e.message)
   }
   t.eq(zipped(get("/", headers: [])).header("content-encoding"), want: None, what: "not asked")
@@ -176,7 +183,7 @@ pub fn run_layers(out: Out) -> Unit {
     what: "refused",
   )
   t.eq(
-    wrap(hello, layers: [gzip(100)])(get("/", headers: [("accept-encoding", "gzip")])).header(
+    wrap(hello, layers: [compress(100)])(get("/", headers: [("accept-encoding", "gzip")])).header(
       "content-encoding",
     ),
     want: None,

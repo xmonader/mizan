@@ -3,4 +3,5 @@ name = "web_tests"
 version = "0.1.0"
 
 [dependencies]
+brotli = { path = "../../brotli" }
 web = { path = "..", allow = ["Out", "Clock", "SecureRandom", "Fs"] }

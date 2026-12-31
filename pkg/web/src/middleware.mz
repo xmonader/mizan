@@ -4,9 +4,10 @@ module middleware
 
 import app.{Handler, Middleware, client_ip}
 import reply.{WebError, media_type}
-import std.compress.{Gzip}
+import std.compress.{Gzip, CompressFast}
 import std.http.{Request, Response, HttpHeaders}
 import std.time.{Clock, Instant}
+import brotli.codec.{Brotli}
 
 // ---- request ids ----
 
@@ -184,12 +185,13 @@ fn cors_answer(config: Cors, next: Handler, req: Request) -> Response {
 
 // ---- compression ----
 
-fn accepts_gzip(req: Request) -> Bool {
+// Whether the client takes this content coding.
+fn accepts(req: Request, coding: String) -> Bool {
   for value in req.headers.get_all("accept-encoding") {
     for item in value.split(",") {
       let parts = item.split(";")
       let name = parts[0].trim().to_lower()
-      if name == "gzip" {
+      if name == coding {
         var refused = false
         for p in parts.skip(1) {
           let q = p.trim().replace(" ", "")
@@ -209,11 +211,12 @@ fn compressible(content_type: String) -> Bool {
   ) or kind.ends_with("+xml")
 }
 
-// Compresses text-like answers of at least `min_size` bytes for clients that take gzip.
+// Compresses text-like answers of at least `min_size` bytes, with Brotli for clients that take
+// it and else with gzip.
 //
 // Do not compress answers that hold a secret next to text the client chose: the length of the
 // result tells the two apart (BREACH).
-pub fn gzip(min_size: Int) -> Middleware = fn(next) => fn(req) {
+pub fn compress(min_size: Int) -> Middleware = fn(next) => fn(req) {
   var r = next(req)
   if r.status != 200 or r.body.len() < min_size or r.headers.has("content-encoding") or not compressible(
     r.header("content-type").or(""),
@@ -221,9 +224,15 @@ pub fn gzip(min_size: Int) -> Middleware = fn(next) => fn(req) {
     return r
   }
   r.headers = r.headers.with_added("vary", value: "accept-encoding")
-  if not accepts_gzip(req) { return r }
-  r.body = Gzip.compress(r.body)
-  r.headers = r.headers.with_field("content-encoding", value: "gzip")
+  if accepts(req, coding: "br") {
+    r.body = Brotli.compress_with(r.body, level: CompressFast)
+    r.headers = r.headers.with_field("content-encoding", value: "br")
+  } else if accepts(req, coding: "gzip") {
+    r.body = Gzip.compress(r.body)
+    r.headers = r.headers.with_field("content-encoding", value: "gzip")
+  } else {
+    return r
+  }
   // The compressed bytes are another representation: the tag is only weakly the same.
   match r.header("etag") {
     Some(tag) => if not tag.starts_with("W/") {

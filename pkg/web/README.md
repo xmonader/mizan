@@ -12,7 +12,7 @@ web = { git = "https://...", rev = "<commit>", dir = "pkg/web", allow = ["Out", 
 module main
 
 import web.app.{App, Handler, wrap}
-import web.middleware.{request_id, logging, recover, security_headers, SecurityHeaders, gzip}
+import web.middleware.{request_id, logging, recover, security_headers, SecurityHeaders, compress}
 import web.params.{path_int, query_int}
 import web.reply.{WebError, reply}
 import web.session.{Sessions}
@@ -35,7 +35,7 @@ fn service(out: Out, clock: Clock, random: SecureRandom, sessions: Sessions) -> 
       logging(out, clock: clock),
       recover(),
       security_headers(SecurityHeaders.new()),
-      gzip(1024),
+      compress(1024),
       sessions.csrf(),
     ],
   )
@@ -76,7 +76,7 @@ and `examples/ticker`.
 | `recover()` | a panicking handler gives a 500 that the outer layers see (the server alone already answers 500). One task per request: about 40% fewer requests per second on a trivial route |
 | `security_headers(SecurityHeaders.new())` | `nosniff`, CSP `default-src 'self'`, `x-frame-options`, referrer and opener policy; HSTS when `hsts_seconds` is set |
 | `cors(Cors.new([origin, ...]))` | preflights and response headers; `credentials` with `*` is refused |
-| `gzip(min_size)` | text-like answers only; see the BREACH note in the source |
+| `compress(min_size)` | Brotli, else gzip, for text-like answers; see the BREACH note in the source |
 | `body_limit(max)` | 413 for a route that takes less than the server's `max_body` |
 
 ## Cookies and sessions
@@ -133,7 +133,7 @@ hashes the whole file (`max_bytes`, 16 MiB): for large files put a proxy or CDN 
 limits.
 
 In a C build of the example, a 12-core machine shared with other work (load about 10), two server
-threads and 32 kept connections: `/api/ping` through request id, metrics, security headers, gzip,
+threads and 32 kept connections: `/api/ping` through request id, metrics, security headers, compression,
 body limit and CSRF, about 12,000 requests a second, against about 40,000 for the bare
 `std.http` server with the same answer. Most of the difference is the middleware copying headers
 and the four messages per request to the metrics actor.

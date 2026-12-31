@@ -7,7 +7,7 @@ import metrics.registry.{Registry, Metric}
 import ratelimit.limiter.{RateLimiter, token_bucket, sliding_window}
 import web.app.{Handler, wrap, client_ip}
 import web.form.{parse_form, FormLimits}
-import web.middleware.{request_id, logging, security_headers, SecurityHeaders, gzip, body_limit}
+import web.middleware.{request_id, logging, security_headers, SecurityHeaders, compress, body_limit}
 import web.params.{query_int, bearer_token}
 import web.reply.{WebError, reply, read_json, json_string}
 import web.session.{Sessions, Session}
@@ -224,7 +224,7 @@ impl Service {
       request_id(random),
       http_metrics(self.registry, clock: self.clock),
       security_headers(SecurityHeaders.new()),
-      gzip(1024),
+      compress(1024),
       body_limit(16384),
       self.sessions.csrf(),
     ]

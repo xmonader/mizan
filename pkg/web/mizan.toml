@@ -6,3 +6,6 @@ license = "Apache-2.0"
 
 [capabilities]
 uses = ["Out", "Clock", "SecureRandom", "Fs"]
+
+[dependencies]
+brotli = { path = "../brotli" }
