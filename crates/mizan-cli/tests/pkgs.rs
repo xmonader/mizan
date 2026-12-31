@@ -148,6 +148,11 @@ fn run_job(job: &Job, root: &Path) -> Result<(), String> {
                         eprintln!("skipped {rel} ({backend}): libmagic is not installed (no libmagic.so to link)");
                         continue;
                     }
+                    let missing = d.err.contains("cannot find -lsqlite3") || d.err.contains("unable to find library -lsqlite3") || d.err.contains("library 'sqlite3' not found") || d.err.contains("library not found for -lsqlite3");
+                    if rel.starts_with("pkg/sqlite") && missing {
+                        eprintln!("skipped {rel} ({backend}): libsqlite3 is not installed (nothing to link)");
+                        continue;
+                    }
                     return Err(report(&format!("{rel}: {backend} build"), &d));
                 }
                 if matches!(job, Job::Tests(_)) {
