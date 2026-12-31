@@ -2360,7 +2360,7 @@ impl<'a> Gen<'a> {
                 let fix = match conv {
                     // `from` borrows its argument or takes it over.
                     Some((c, lent)) => {
-                        let after = if lent { "mz_drop(ex); " } else { "" };
+                        let after = if lent { "mz_drop(mz_ex); " } else { "" };
                         format!("{{ V mz_ex = mz_unwrap({0}); {0} = mz_err({1}); {after}}} ", v.c, self.call_expr(&c, &["mz_ex".into()], &site))
                     }
                     None => String::new(),
