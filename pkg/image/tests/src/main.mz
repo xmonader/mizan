@@ -4,9 +4,8 @@ module main
 
 import std.compress.{Zlib}
 import std.crypto.{Crc32}
-import std.fs.{FsError}
-import std.path.{Path}
 import std.rand.{Rng}
+import data.{test_file}
 import image.picture.{Image}
 import image.codec.{Pictures, Format}
 import image.png.{Png}
@@ -17,7 +16,6 @@ import image.resize.{resize, Filter}
 
 record Checks {
   out: Out
-  fs: FsRead
   passed: Int
   failed: Int
 }
@@ -32,17 +30,9 @@ impl Checks {
     }
   }
 
-  fn file(self, name: String) -> Bytes = match self.fs.read_bytes(Path.from("tests/data/" + name)) {
-    Ok(b) => b
-    Err(_) => match self.fs.read_bytes(Path.from("pkg/image/tests/data/" + name)) {
-      Ok(b) => b
-      Err(_) => Bytes.empty()
-    }
-  }
-
   // The pictures that a file of expected pixels holds, one after another.
   fn expected(self, name: String) -> List[Image] {
-    let data = self.file(name)
+    let data = test_file(name)
     var out: List[Image] = []
     var at = 0
     while at + 8 <= data.len() {
@@ -110,7 +100,7 @@ fn reading(inout t: Checks) -> Unit {
   ]
   for name in files {
     let want = t.expected(name + ".rgba")
-    match Pictures.decode(t.file(name)) {
+    match Pictures.decode(test_file(name)) {
       // The same pixels as Pillow, for JPEG too.
       Ok(got) => t.that(
         want.len() == 1 and difference(got, b: want[0]) == 0,
@@ -119,7 +109,7 @@ fn reading(inout t: Checks) -> Unit {
       Err(e) => t.that(false, what: "${name}: ${e.message}")
     }
   }
-  match Gif.frames(t.file("moving.gif"), max_pixels: 1000) {
+  match Gif.frames(test_file("moving.gif"), max_pixels: 1000) {
     Ok(frames) => {
       let want = t.expected("moving.gif.rgba")
       t.that(frames.len() == 3 and want.len() == 3, what: "three frames")
@@ -130,8 +120,11 @@ fn reading(inout t: Checks) -> Unit {
     }
     Err(e) => t.that(false, what: e.message)
   }
-  t.that(Pictures.format_of(t.file("rgb.png")) == Some(Format.PngFile), what: "PNG by its bytes")
-  t.that(Pictures.format_of(t.file("420.jpg")) == Some(Format.JpegFile), what: "JPEG by its bytes")
+  t.that(Pictures.format_of(test_file("rgb.png")) == Some(Format.PngFile), what: "PNG by its bytes")
+  t.that(
+    Pictures.format_of(test_file("420.jpg")) == Some(Format.JpegFile),
+    what: "JPEG by its bytes",
+  )
   t.that(Pictures.format_of(Bytes.from_text("<svg/>")) == None, what: "another format")
 }
 
@@ -286,12 +279,15 @@ fn hostile(inout t: Checks) -> Unit {
     refused(claims(4, height: 4, zeros: 19), max_pixels: 40000000, saying: "fewer"),
     what: "less data",
   )
-  t.that(refused(t.file("420.jpg"), max_pixels: 100, saying: "allowed"), what: "the limit for JPEG")
   t.that(
-    refused(t.file("plain.gif"), max_pixels: 100, saying: "allowed"),
+    refused(test_file("420.jpg"), max_pixels: 100, saying: "allowed"),
+    what: "the limit for JPEG",
+  )
+  t.that(
+    refused(test_file("plain.gif"), max_pixels: 100, saying: "allowed"),
     what: "the limit for GIF",
   )
-  t.that(Gif.frames(t.file("moving.gif"), max_pixels: 400).is_err(), what: "too many frames")
+  t.that(Gif.frames(test_file("moving.gif"), max_pixels: 400).is_err(), what: "too many frames")
 
   // Damaged files are an error or some picture, never a crash.
   var rng = Rng.seeded(5)
@@ -307,7 +303,7 @@ fn hostile(inout t: Checks) -> Unit {
     "plain.gif",
     "moving.gif",
   ] {
-    let good = t.file(name)
+    let good = test_file(name)
     for round in 0..<60 {
       var data = if round % 3 == 0 { good.take(rng.int_in(0, good.len() - 1)) } else { good }
       for i in 0..<rng.int_in(1, 4) {
@@ -323,7 +319,7 @@ fn hostile(inout t: Checks) -> Unit {
 }
 
 fn main(sys: System) -> Unit {
-  var t = Checks(out: sys.out, fs: sys.fs.read_only(), passed: 0, failed: 0)
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
   reading(inout t)
   writing(inout t)
   sizes(inout t)
