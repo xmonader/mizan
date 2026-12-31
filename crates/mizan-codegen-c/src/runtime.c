@@ -2710,6 +2710,11 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) mz_vec_push(a, mz_str_imm(argv[i], (int64_t)strlen(argv[i])));
     a->h.rc = -1;
     mz_args_v = mz_obj(T_ARGS, a);
+    /* The list lives as long as the program. The compiler drops `mz_args_v` when nothing reads
+     * it, and a leak checker would then report the list. */
+    static void *volatile args_root;
+    args_root = a;
+    (void)args_root;
 #ifdef MZ_THREADS
     pthread_attr_t at;
     pthread_t th;
