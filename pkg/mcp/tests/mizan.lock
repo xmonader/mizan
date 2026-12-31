@@ -14,3 +14,10 @@ version = "0.1.0"
 source = "path+.."
 hash = "sha256:22d11a910d3a5a4fae67d6aa541157b8742832376f69850701681238d4933a4a"
 dependencies = ["jsonrpc"]
+
+[[package]]
+name = "mcp_files"
+version = "0.1.0"
+source = "path+../examples/files"
+hash = "sha256:4e34a29785d2c78c6639d913801a489386885ee3d98daf472d906a3617ef5d75"
+dependencies = ["jsonrpc", "mcp"]

@@ -5,3 +5,4 @@ version = "0.1.0"
 [dependencies]
 jsonrpc = { path = "../../jsonrpc", allow = ["In", "Out", "Net", "Spawn"] }
 mcp = { path = "..", allow = ["In", "Out", "Net", "Spawn", "SecureRandom"] }
+mcp_files = { path = "../examples/files", allow = ["System", "In", "Out", "Net", "Spawn", "SecureRandom", "Fs", "Args"] }

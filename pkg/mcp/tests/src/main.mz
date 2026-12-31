@@ -18,6 +18,8 @@ import mcp.pipe.{serve_pipe}
 import mcp.http.{McpHttpOptions, serve_http, mcp_listen, mcp_header_text, mcp_header_value}
 import mcp.wire.{McpTransport, mcp_http_wire}
 import mcp.client.{McpClient, McpNotice, McpError}
+import mcp_files.files.{files_server}
+import std.fs.{Path}
 
 @mcp_input(text: "What to say", times: "How often")
 record Echo {
@@ -1062,6 +1064,78 @@ fn damaged_pipe(before: Checks) -> Checks {
   t
 }
 
+// The example server: what is hidden is served by none of its ways in.
+fn example_files(before: Checks) -> Checks {
+  let fs = Fs.fake()
+  for folder in ["root", "root/.git", "root/sub"] {
+    let _ = fs.create_dir(Path.from(folder))
+  }
+  for name in ["a.txt", "sub/b.txt", ".env", ".git/config", "sub/.env"] {
+    let _ = fs.write_text(Path.from("root/${name}"), "word in ${name}")
+  }
+  let server = files_server(fs.read_only().under(Path.from("root")))
+  let (input, reads) = channel[Bytes](capacity: 8)
+  let (writes, output) = channel[String](capacity: 8)
+  scope(deadline: 60.seconds) { tasks =>
+    let s = tasks.spawn(fn() {
+      serve_pipe(server, read: fn() => reads.recv(), write: fn(text) {
+        writes.send(text)
+        true
+      })
+      true
+    })
+    var t = before
+    say(input, line: request(1, method: "tools/call", rest: "\"name\":\"list_files\""))
+    t.eq(
+      result_of(hear(output), field: "content"),
+      want: "[{\"type\":\"text\",\"text\":\"a.txt\\nsub/b.txt\"}]",
+      what: "what is listed",
+    )
+    say(
+      input,
+      line: request(
+        2,
+        method: "tools/call",
+        rest: "\"name\":\"search\",\"arguments\":{\"text\":\"word\"}",
+      ),
+    )
+    t.eq(
+      result_of(hear(output), field: "content"),
+      want: "[{\"type\":\"text\",\"text\":\"a.txt:1: word in a.txt\\nsub/b.txt:1: word in sub/b.txt\"}]",
+      what: "what is searched",
+    )
+    var id = 3
+    for name in [".env", "sub/.env", ".git/config", "./.env", "sub/../.env"] {
+      for ask in [
+        ("resources/read", "\"uri\":\"files:///${name}\""),
+        ("prompts/get", "\"name\":\"summarize\",\"arguments\":{\"path\":\"${name}\"}"),
+      ] {
+        say(input, line: request(id, method: ask.0, rest: ask.1))
+        let got = hear(output)
+        t.that(
+          got.contains("is hidden") and not got.contains("word in"),
+          what: "${ask.0} ${name}: ${got}",
+        )
+        id += 1
+      }
+    }
+    say(
+      input,
+      line: request(
+        id,
+        method: "tools/call",
+        rest: "\"name\":\"list_files\",\"arguments\":{\"folder\":\".git\"}",
+      ),
+    )
+    t.that(hear(output).contains(".git is hidden"), what: "a hidden folder")
+    say(input, line: request(id + 1, method: "resources/read", rest: "\"uri\":\"files:///a.txt\""))
+    t.that(hear(output).contains("word in a.txt"), what: "a file that is served")
+    input.close()
+    t.that(s.join(), what: "the server ends")
+    t
+  }
+}
+
 fn main(sys: System) {
   var t = Checks(out: sys.out, passed: 0, failed: 0)
   schemas(inout t)
@@ -1071,5 +1145,6 @@ fn main(sys: System) {
   t = over_stream(t)
   t = over_http(t, random: sys.random)
   t = damaged_pipe(t)
+  t = example_files(t)
   t.done("mcp")
 }

@@ -123,5 +123,6 @@ standard input and HTTP.
 ## Examples
 
 - `examples/files`: a server with two tools, `list_files` and `search`, a resource and a prompt,
-  that can read one folder and nothing else. `mizan run pkg/mcp/examples/files -- <folder> [port]`.
+  that can read one folder and nothing else. None of them gives a hidden file (`.env`, anything
+  under `.git`), anything reached through a link, or what is not a regular file. `mizan run pkg/mcp/examples/files -- <folder> [port]`.
 - `examples/client`: lists what a server offers and calls one tool.

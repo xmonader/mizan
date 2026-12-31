@@ -1,0 +1,162 @@
+// The server of the example: two tools, a resource and a prompt over the files of one folder.
+module files
+
+import std.fs.{Path, FsRead}
+import std.file.{File}
+import mcp.schema.{McpInput, McpSchema, McpArgs, mcp_input}
+import mcp.types.{McpToolResult, McpData, McpPromptArg, McpPromptMessage}
+import mcp.context.{McpContext}
+import mcp.server.{McpServer}
+
+const MOST_BYTES: Int = 262144
+
+@mcp_input(folder: "Folder below the root; empty for the root")
+record ListFiles {
+  folder: String = ""
+}
+
+@mcp_input(text: "Text to look for, not a pattern", limit: "Most lines to give back")
+record Search {
+  text: String
+  limit: Int = 20
+}
+
+// The one rule of the list, the search, the resource and the prompt: nothing is served that is
+// hidden (a part of its path starts with `.`) or is reached through a link.
+fn served(files: FsRead, path: String) -> Result[Unit, String] {
+  var at = ""
+  for part in path.split("/") {
+    if part == "" or part == "." { continue }
+    if part.starts_with(".") { return Err("${path} is hidden") }
+    at = if at == "" { part } else { "${at}/${part}" }
+    match files.metadata(Path.from(at)) {
+      Ok(info) => if info.is_link { return Err("${path} goes through a link") }
+      Err(e) => return Err(e.message())
+    }
+  }
+  Ok(())
+}
+
+// Opening tells a regular file from a pipe or a socket, without waiting for one.
+fn is_regular(files: FsRead, path: String) -> Bool = match File.open_read(
+  files,
+  path: Path.from(path),
+) {
+  Ok(file) => true
+  Err(_) => false
+}
+
+// Every file under `folder` that is served, sorted.
+fn files_under(files: FsRead, folder: String, depth: Int = 0) -> List[String] {
+  var out: List[String] = []
+  if depth > 16 { return out }
+  let here = if folder == "" { "." } else { folder }
+  match files.list_dir(Path.from(here)) {
+    Ok(names) => {
+      for name in names {
+        let path = if folder == "" { name } else { "${folder}/${name}" }
+        if served(files, path: path).is_err() { continue }
+        match files.metadata(Path.from(path)) {
+          Ok(info) => {
+            if info.is_dir {
+              for inner in files_under(files, folder: path, depth: depth + 1) {
+                out.push(inner)
+              }
+            } else {
+              if is_regular(files, path: path) { out.push(path) }
+            }
+          }
+          Err(_) => ()
+        }
+        if out.len() >= 1000 { break }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn read_text(files: FsRead, path: String) -> Result[String, String] {
+  served(files, path: path)?
+  match files.metadata(Path.from(path)) {
+    Ok(info) => {
+      if info.is_dir { return Err("${path} is a folder") }
+      if info.size > MOST_BYTES { return Err("${path} is larger than ${MOST_BYTES} bytes") }
+    }
+    Err(e) => return Err(e.message())
+  }
+  match files.read_text(Path.from(path)) {
+    Ok(text) => Ok(text)
+    Err(e) => Err(e.message())
+  }
+}
+
+fn list_files(files: FsRead, input: ListFiles) -> McpToolResult {
+  if input.folder != "" {
+    match served(files, path: input.folder) {
+      Ok(_) => ()
+      Err(e) => return McpToolResult.error(e)
+    }
+    match files.list_dir(Path.from(input.folder)) {
+      Ok(_) => ()
+      Err(e) => return McpToolResult.error(e.message())
+    }
+  }
+  McpToolResult.text(files_under(files, folder: input.folder).join("\n"))
+}
+
+fn search(files: FsRead, input: Search, ctx: McpContext) -> McpToolResult {
+  if input.text == "" { return McpToolResult.error("`text` is empty") }
+  if input.limit < 1 or input.limit > 200 { return McpToolResult.error("`limit` is 1 to 200") }
+  let all = files_under(files, folder: "")
+  var found: List[String] = []
+  for i in 0..<all.len() {
+    if found.len() >= input.limit or ctx.cancelled() { break }
+    ctx.progress(i + 1, total: Some(all.len()), message: all[i])
+    match read_text(files, path: all[i]) {
+      Ok(text) => {
+        var line = 0
+        for l in text.split("\n") {
+          line += 1
+          if l.contains(input.text) and found.len() < input.limit {
+            found.push("${all[i]}:${line}: ${l.trim()}")
+          }
+        }
+      }
+      Err(e) => ctx.log("warning", text: e)
+    }
+  }
+  if found.is_empty() { return McpToolResult.text("no line contains it") }
+  McpToolResult.text(found.join("\n"))
+}
+
+// `files` reaches the one folder, and can only read it.
+pub fn files_server(files: FsRead) -> McpServer = McpServer.new(
+  "files",
+  version: "1.0.0",
+  instructions: "Reads the text files of one folder.",
+).tool(
+  "list_files",
+  description: "The files under the root or under one of its folders",
+  handler: fn(input: ListFiles, ctx: McpContext) => list_files(files, input: input),
+  read_only: true,
+).tool(
+  "search",
+  description: "The lines of the files that contain a text, as path:line: text",
+  handler: fn(input: Search, ctx: McpContext) => search(files, input: input, ctx: ctx),
+  read_only: true,
+).resource_template(
+  "files:///{path}",
+  name: "file",
+  read: fn(path: String, ctx: McpContext) => match read_text(files, path: path) {
+    Ok(text) => Ok(McpData.McpTextData(text: text))
+    Err(e) => Err(e)
+  },
+  description: "One file under the root",
+).prompt("summarize", description: "Asks for a summary of one file", arguments: [McpPromptArg(name: "path", description: "The file, below the root")], get: fn(
+  given: Map[String, String],
+) {
+  let path = given.get("path").or("")
+  let text = read_text(files, path: path)?
+  Ok([McpPromptMessage(text: "Summarize ${path}:\n\n${text}")])
+})
