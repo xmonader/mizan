@@ -9,6 +9,7 @@ assets are relative (so the site works from a subpath such as /mizan/), scripts,
 and images come from the site itself, and images have alt text. Exits 1 on any problem.
 """
 
+import posixpath
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -83,25 +84,26 @@ class Page(HTMLParser):
 def check():
     problems = []
     pages = {}
-    for path in sorted(SITE.glob("*.html")):
-        p = Page(path.name)
+    # The library pages (site/api) are generated; they are checked when they are there.
+    for path in sorted([*SITE.glob("*.html"), *SITE.glob("api/*.html")]):
+        p = Page(path.relative_to(SITE).as_posix())
         p.feed(path.read_text())
         p.close()
         for tag, line in p.stack:
-            p.errors.append(f"{path.name}:{line}: <{tag}> is never closed")
+            p.errors.append(f"{p.name}:{line}: <{tag}> is never closed")
         if p.lang is None:
-            p.errors.append(f"{path.name}: <html> has no lang")
+            p.errors.append(f"{p.name}: <html> has no lang")
         if not p.title:
-            p.errors.append(f"{path.name}: no <title>")
+            p.errors.append(f"{p.name}: no <title>")
         h1 = [h for h in p.headings if h[0] == 1]
         if len(h1) != 1:
-            p.errors.append(f"{path.name}: {len(h1)} <h1> elements, expected 1")
+            p.errors.append(f"{p.name}: {len(h1)} <h1> elements, expected 1")
         prev = 0
         for level, line in p.headings:
             if level > prev + 1:
-                p.errors.append(f"{path.name}:{line}: <h{level}> after <h{prev}> skips a level")
+                p.errors.append(f"{p.name}:{line}: <h{level}> after <h{prev}> skips a level")
             prev = level
-        pages[path.name] = p
+        pages[p.name] = p
         problems += p.errors
 
     checked = 0
@@ -121,7 +123,8 @@ def check():
             if value.startswith("/"):
                 problems.append(f"{where}: absolute path {value} breaks under a subpath; use a relative link")
                 continue
-            target = name if not u.path else unquote(u.path)
+            # A link is relative to the folder of its page.
+            target = name if not u.path else posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(u.path)))
             tpath = SITE / target
             if not tpath.is_file():
                 problems.append(f"{where}: {value} points to a missing file")

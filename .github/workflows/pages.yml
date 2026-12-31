@@ -5,7 +5,8 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    # The library pages are made from the standard library, the packages and `mizan doc`.
+    paths: ["site/**", ".github/workflows/pages.yml", "crates/mizan-check/src/std/**", "pkg/**", "crates/mizan-cli/src/doc/**"]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Library documentation
+        run: |
+          cargo build --release -p mizan-cli
+          target/release/mizan doc --std pkg/*/ -o site/api --home ../index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

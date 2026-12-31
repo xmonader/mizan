@@ -50,7 +50,16 @@
   color: var(--muted);
 }
 
-.toc h3 {
+.toc .title {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  margin: 0 0 0.6rem;
+}
+
+.toc .part {
+  font-weight: 650;
   font-size: 0.9rem;
   margin: 0.8rem 0 0.2rem;
 }

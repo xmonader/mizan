@@ -10,6 +10,7 @@ tour.html           a guided tour of the language
 start.html          building from source, commands, editors, REPL, packages
 proof.html          the Lean 4 proof of Mizan Core
 assets/             style.css, site.js, favicon.svg
+api/                the library pages, made by `mizan doc` in the Pages workflow (not committed)
 samples/            every program the pages show, with its expected output in samples/out/
 tools/              highlight.py, check_samples.sh, check_site.py
 .nojekyll           tells GitHub Pages to serve the files as they are
@@ -24,6 +25,12 @@ python3 -m http.server -d site
 ```
 
 and open http://localhost:8000/. The pages also work opened straight from disk.
+
+The library pages are not committed. Make them before previewing or checking links:
+
+```sh
+mizan doc --std pkg/*/ -o site/api --home ../index.html
+```
 
 ## The samples are real
 

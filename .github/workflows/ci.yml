@@ -116,6 +116,10 @@ jobs:
         run: cargo build --release
       - name: Samples
         run: STRICT=1 bash site/tools/check_samples.sh
+      - name: Library documentation and the samples in its doc comments
+        run: |
+          target/release/mizan doc --std pkg/*/ -o site/api --home ../index.html
+          target/release/mizan doc --std pkg/*/ --check
       - name: HTML structure and links
         run: python3 site/tools/check_site.py
 

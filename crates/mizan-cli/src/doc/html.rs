@@ -220,13 +220,13 @@ fn module_page(m: &ModuleDoc, home: Option<&str>, docs: &Docs) -> String {
     body.push_str(&format!("<pre class=\"code sig\"><code><span class=\"c-kw\">import</span> {}.{{...}}</code></pre>\n", esc(&m.name)));
     body.push_str(&prose(&m.doc, m, docs));
     let groups: [(&str, &[Kind]); 4] = [("Types", &[Kind::Type, Kind::Record, Kind::Enum, Kind::Actor]), ("Traits", &[Kind::Trait]), ("Functions", &[Kind::Fn]), ("Implementations", &[Kind::Impl])];
-    let mut side = String::from("<h2>On this page</h2>\n");
+    let mut side = String::from("<p class=\"title\">On this page</p>\n");
     for (title, kinds) in groups {
         let ds: Vec<&Decl> = m.decls.iter().filter(|d| kinds.contains(&d.kind)).collect();
         if ds.is_empty() {
             continue;
         }
-        side.push_str(&format!("<h3>{title}</h3>\n<ul>\n"));
+        side.push_str(&format!("<p class=\"part\">{title}</p>\n<ul>\n"));
         body.push_str(&format!("<h2 class=\"group\">{title}</h2>\n"));
         for d in ds {
             side.push_str(&format!("<li><a href=\"#{}\">{}</a></li>\n", esc(&d.anchor), esc(&d.name)));
@@ -235,7 +235,7 @@ fn module_page(m: &ModuleDoc, home: Option<&str>, docs: &Docs) -> String {
         side.push_str("</ul>\n");
     }
     let others: Vec<&ModuleDoc> = docs.modules.iter().filter(|o| o.package == m.package).collect();
-    side.push_str(&format!("<h3>Modules of {}</h3>\n<ul>\n", esc(&m.package)));
+    side.push_str(&format!("<p class=\"part\">Modules of {}</p>\n<ul>\n", esc(&m.package)));
     for o in others {
         let current = if o.name == m.name { " aria-current=\"page\"" } else { "" };
         side.push_str(&format!("<li><a href=\"{}\"{current}>{}</a></li>\n", page(&o.name), esc(&o.local)));
@@ -246,7 +246,7 @@ fn module_page(m: &ModuleDoc, home: Option<&str>, docs: &Docs) -> String {
 
 fn index_page(packages: &BTreeMap<&str, Vec<&ModuleDoc>>, about: &BTreeMap<String, String>, home: Option<&str>) -> String {
     let mut body = String::from("<h1>Modules</h1>\n");
-    let mut side = String::from("<h2>Packages</h2>\n<ul>\n");
+    let mut side = String::from("<p class=\"title\">Packages</p>\n<ul>\n");
     for (p, ms) in packages {
         side.push_str(&format!("<li><a href=\"#{0}\">{0}</a></li>\n", esc(p)));
         body.push_str(&format!("<section id=\"{0}\">\n<h2>{0}</h2>\n", esc(p)));
