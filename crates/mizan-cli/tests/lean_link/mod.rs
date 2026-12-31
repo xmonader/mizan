@@ -142,7 +142,7 @@ pub fn show(v: &Value, cp: &CoreProgram) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Unit => "unit".into(),
         Value::Record(r) => {
-            let (tag, fields) = &cp.records[&*r.name];
+            let (tag, fields) = &cp.records[r.name];
             let mut s = format!("(record {tag}");
             for f in fields {
                 let fv = &r.fields.iter().find(|(n, _)| &**n == f.as_str()).expect("field").1;
@@ -151,12 +151,12 @@ pub fn show(v: &Value, cp: &CoreProgram) -> String {
             }
             s + ")"
         }
-        Value::Variant(x) if &*x.enum_name == "Result" => match &*x.name {
+        Value::Variant(x) if x.enum_name == "Result" => match x.name {
             "Ok" => format!("(inj 0 {})", show(&x.fields[0].1, cp)),
             _ => "(inj 1 unit)".into(),
         },
         Value::Variant(x) => {
-            let (_, variants) = &cp.enums[&*x.enum_name];
+            let (_, variants) = &cp.enums[x.enum_name];
             let i = variants.iter().position(|(n, _)| n.as_str() == &*x.name).expect("variant");
             let fields = &variants[i].1;
             if fields.is_empty() {
