@@ -93,7 +93,12 @@ impl Http2Client {
     let (cmds_in, cmds) = channel[H2Cmd](capacity: 1024)
     let handle = h2_handle(tasks, cmds: cmds_in, clock: clock)
     let limits = self.limits
-    let side = H2Side(server: false, stopping: fn() => false, start: fn(_, _) => ())
+    let side = H2Side(
+      server: false,
+      greeted: false,
+      stopping: fn(_) => false,
+      start: fn(_, _) => (),
+    )
     let _task = tasks.spawn_isolated(
       fn() => h2_drive(io, limits: limits, clock: clock, cmds: cmds, handle: handle, side: side),
     )

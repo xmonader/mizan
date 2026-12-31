@@ -67,8 +67,11 @@ fn h2_take(io: H2Io, n: Int) -> Result[Bytes, String] {
   Ok(Bytes.empty())
 }
 
-fn h2_reading(io: H2Io, server: Bool, events: Sender[H2Event]) {
-  if server {
+// `greeted`: the client's preface has been taken off the connection already.
+fn h2_reading(io: H2Io, server: Bool, greeted: Bool, events: Sender[H2Event]) {
+  if greeted {
+    events.send(H2Preface(ok: true))
+  } else if server {
     match h2_take(io, n: 24) {
       Ok(got) => {
         let ok = got == Bytes.from_text(H2_PREFACE)
@@ -136,8 +139,10 @@ fn h2_writing(io: H2Io, chunks: Receiver[Bytes], events: Sender[H2Event]) {
 // What a side does with a connection, besides running the protocol.
 pub record H2Side {
   pub server: Bool
+  // See `h2_reading`.
+  pub greeted: Bool
   // Whether no new streams are wanted any more.
-  pub stopping: fn() -> Bool
+  pub stopping: fn(Bool) -> Bool
   // Start the handler of a request.
   pub start: fn(Scope, H2Ready) -> Unit
 }
@@ -191,7 +196,10 @@ pub fn h2_drive(
     let (events_in, events) = channel[H2Event](capacity: 16)
     let (chunks, chunks_out) = channel[Bytes](capacity: 1)
     let server = side.server
-    let _read = t.spawn_isolated(fn() => h2_reading(io, server: server, events: events_in))
+    let greeted = side.greeted
+    let _read = t.spawn_isolated(
+      fn() => h2_reading(io, server: server, greeted: greeted, events: events_in),
+    )
     let _write = t.spawn_isolated(fn() => h2_writing(io, chunks: chunks_out, events: events_in))
     let stopping = side.stopping
     let start = side.start
@@ -236,7 +244,7 @@ pub fn h2_drive(
         more -= 1
       }
       core.now = clock.now().unix_millis
-      if stopping() { core.drain() }
+      if stopping(core.idle()) { core.drain() }
       core.tick()
       core.advance()
       while not core.ready.is_empty() {

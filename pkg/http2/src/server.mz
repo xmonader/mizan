@@ -1,7 +1,8 @@
 // The server side: a handler's view of a stream, and the loop that accepts connections.
 module server
 
-import std.http.{Request, Response, HttpHeaders}
+import std.http.{Request, Response, HttpHeaders, HttpServer, HttpAccepted, HttpStreamHandler}
+import frame.{H2_PREFACE}
 import std.net.{TcpListener, TcpStream, NetError}
 import std.tls.{TlsListener}
 import types.{Http2Error, Http2Limits, H2Io, H2Reply, H2Cmd, H2Ready}
@@ -214,23 +215,47 @@ pub fn http2_server() -> Http2Server = Http2Server(
   grace: 10.seconds,
 )
 
-// Whether the server has been told to stop.
+// Which connections are to close: all when the server stops, and, while it is full, as many idle
+// ones as there are others waiting.
 actor SvStop {
   var stopped: Bool = false
+  var wanted: Int = 0
+  var chosen: Set[Int] = Set.empty()
+  var ids: Int = 0
 
   on sv_stop() {
     stopped = true
   }
 
-  on sv_stopped() -> Bool {
-    stopped
+  on sv_id() -> Int {
+    ids += 1
+    ids
+  }
+
+  on sv_close(id: Int, idle: Bool) -> Bool {
+    if stopped { return true }
+    if chosen.contains(id) { return true }
+    if not idle or wanted <= 0 { return false }
+    wanted -= 1
+    chosen.insert(id)
+    true
+  }
+
+  on sv_want(n: Int) {
+    wanted = (n - chosen.len()).max(0)
+  }
+
+  on sv_gone(id: Int) {
+    let _ = chosen.remove(id)
   }
 }
 
 // Tells the accept loop that a connection's task is over, however it ends.
 resource record SvGuard {
   gone: Sender[Bool]
+  left: fn() -> Unit
   drop {
+    left()
     let _told = gone.try_send(true)
   }
 }
@@ -321,18 +346,115 @@ impl Http2Server {
     handler: handler,
   )
 
+  // HTTP/2 and HTTP/1.1 on one port in clear text. A connection that begins with the preface of
+  // HTTP/2 is served by this server, any other by `http1`, with its limits. Both stop as
+  // `with_stop` of this server says, and count against its `max_connections`; the `with_stop`,
+  // `with_max_connections` and `with_max_requests` of `http1` are not read.
+  pub fn serve_with_http1(
+    self,
+    l: TcpListener,
+    clock: Clock,
+    handler: fn(Request) -> Response,
+    http1: HttpServer,
+  ) -> Result[Unit, Http2Error] = sv_both(
+    self,
+    l: SvPlain(l: l),
+    clock: clock,
+    handler: SvWhole(f: handler),
+    other: fn(accepted, closing, read) => http1.serve_connection(
+      accepted,
+      handler: handler,
+      closing: closing,
+      read: read,
+    ),
+  )
+
+  // The same over TLS: the client's choice by ALPN decides, and a client that makes none speaks
+  // HTTP/1.1. The listener offers both: `TlsServerConfig.with_alpn(["h2", "http/1.1"])`.
+  pub fn serve_tls_with_http1(
+    self,
+    l: TlsListener,
+    clock: Clock,
+    handler: fn(Request) -> Response,
+    http1: HttpServer,
+  ) -> Result[Unit, Http2Error] = sv_both(
+    self,
+    l: SvSecure(l: l),
+    clock: clock,
+    handler: SvWhole(f: handler),
+    other: fn(accepted, closing, read) => http1.serve_connection(
+      accepted,
+      handler: handler,
+      closing: closing,
+      read: read,
+    ),
+  )
+
+  // Like `serve_with_http1`, with handlers that stream.
+  pub fn serve_stream_with_http1[H: Http2Handler, G: HttpStreamHandler](
+    self,
+    l: TcpListener,
+    clock: Clock,
+    handler: H,
+    http1: HttpServer,
+    http1_handler: G,
+  ) -> Result[Unit, Http2Error] = sv_both(
+    self,
+    l: SvPlain(l: l),
+    clock: clock,
+    handler: handler,
+    other: fn(accepted, closing, read) => http1.serve_stream_connection(
+      accepted,
+      handler: http1_handler,
+      closing: closing,
+      read: read,
+    ),
+  )
+
+  // Like `serve_tls_with_http1`, with handlers that stream.
+  pub fn serve_stream_tls_with_http1[H: Http2Handler, G: HttpStreamHandler](
+    self,
+    l: TlsListener,
+    clock: Clock,
+    handler: H,
+    http1: HttpServer,
+    http1_handler: G,
+  ) -> Result[Unit, Http2Error] = sv_both(
+    self,
+    l: SvSecure(l: l),
+    clock: clock,
+    handler: handler,
+    other: fn(accepted, closing, read) => http1.serve_stream_connection(
+      accepted,
+      handler: http1_handler,
+      closing: closing,
+      read: read,
+    ),
+  )
+
   // Serve one connection that is already open, until it ends.
   pub fn serve_connection[H: Http2Handler](self, io: H2Io, clock: Clock, handler: H) -> Unit {
-    sv_connection(self.limits, io: io, clock: clock, handler: handler, stopping: fn() => false)
+    sv_connection(
+      self.limits,
+      io: io,
+      greeted: false,
+      clock: clock,
+      handler: handler,
+      stopping: fn(_) => false,
+    )
   }
 }
+
+// What serves a connection that does not speak HTTP/2.
+type SvOther = fn(HttpAccepted, fn() -> Bool, Bytes) -> Unit
 
 fn sv_connection[H: Http2Handler](
   limits: Http2Limits,
   io: H2Io,
+  greeted: Bool,
   clock: Clock,
   handler: H,
-  stopping: fn() -> Bool,
+  stopping: fn(Bool) -> Bool,
 ) {
   let peer = io.peer_addr()
   let scheme = match io {
@@ -345,6 +467,7 @@ fn sv_connection[H: Http2Handler](
     let max_body = limits.max_body
     let side = H2Side(
       server: true,
+      greeted: greeted,
       stopping: stopping,
       start: fn(t, ready) => sv_start(
         t,
@@ -408,15 +531,107 @@ fn sv_refuse(handle: H2Handle, id: Int) {
 }
 
 fn sv_run[H: Http2Handler](server: Http2Server, l: SvListener, clock: Clock, handler: H) -> Result[Unit, Http2Error] {
-  l.set_timeout(20.millis)
   let limits = server.limits
+  sv_accepting(server, l: l, connection: fn(tcp, stopping) {
+    match l.open(tcp, limit: limits.header_timeout) {
+      Some(io) => sv_connection(
+        limits,
+        io: io,
+        greeted: false,
+        clock: clock,
+        handler: handler,
+        stopping: stopping,
+      )
+      None => ()
+    }
+  })
+}
+
+fn sv_both[H: Http2Handler](
+  server: Http2Server,
+  l: SvListener,
+  clock: Clock,
+  handler: H,
+  other: SvOther,
+) -> Result[Unit, Http2Error] {
+  let limits = server.limits
+  sv_accepting(server, l: l, connection: fn(tcp, stopping) {
+    // HTTP/1.1 is closed only while it waits for a request, which is its own to know.
+    let closing = fn() => stopping(true)
+    let h2 = fn(io, greeted) => sv_connection(
+      limits,
+      io: io,
+      greeted: greeted,
+      clock: clock,
+      handler: handler,
+      stopping: stopping,
+    )
+    match l {
+      SvSecure(l: secure) => {
+        tcp.set_deadline(limits.header_timeout)
+        match secure.upgrade(tcp) {
+          Ok(t) => if t.alpn() == Some("h2") {
+            h2(H2Secure(t: t), false)
+          } else {
+            other(HttpOverTls(t: t), closing, Bytes.empty())
+          }
+          Err(_) => ()
+        }
+      }
+      SvPlain(l: _) => match sv_sniff(tcp, limit: limits.header_timeout, closing: closing) {
+        Some((preface, read)) => if preface {
+          h2(H2Tcp(c: tcp), true)
+        } else {
+          other(HttpClear(c: tcp), closing, read)
+        }
+        None => tcp.close()
+      }
+    }
+  })
+}
+
+// Read from a connection until it is clear whether it begins with the preface of HTTP/2: the
+// answer and what was read, never more than the preface is long. `None` when there is nothing.
+fn sv_sniff(c: TcpStream, limit: Duration, closing: fn() -> Bool) -> Option[(Bool, Bytes)] {
+  let preface = Bytes.from_text(H2_PREFACE)
+  c.set_timeout(100.millis)
+  var read = Bytes.empty()
+  var waited = 0.millis
+  while read.len() < preface.len() {
+    match c.read(preface.len() - read.len()) {
+      Ok(chunk) => {
+        if chunk.is_empty() { break }
+        read.append(chunk)
+        if read != preface.take(read.len()) { return Some((false, read)) }
+      }
+      Err(e) => {
+        if e.code() != "net.timeout" or closing() { return None }
+        waited = waited.add(100.millis)
+        if waited >= limit { return None }
+      }
+    }
+  }
+  if read.is_empty() { return None }
+  Some((read == preface, read))
+}
+
+// Accept connections and run `connection` for each in an isolated task, until told to stop.
+// `connection` is given the question whether to close, with whether it has nothing in progress.
+fn sv_accepting(
+  server: Http2Server,
+  l: SvListener,
+  connection: fn(TcpStream, fn(Bool) -> Bool) -> Unit,
+) -> Result[Unit, Http2Error] {
+  l.set_timeout(20.millis)
   let failure = scope(deadline: none) { s =>
-    let flag = s.start(SvStop())
-    let stopping = fn() => flag.ask(sv_stopped()).or(true)
+    let state = s.start(SvStop())
     let (gone_in, gone) = channel[Bool](capacity: server.max_connections)
     var failed: Option[NetError] = None
     var open = 0
     var running = true
+    // Accepted while the server was full; each asks an idle connection to make room.
+    var queued: List[TcpStream] = []
+    let spare = server.max_connections.min(SV_SPARE)
     while running {
       match server.stop {
         Some(signal) => select {
@@ -427,23 +642,20 @@ fn sv_run[H: Http2Handler](server: Http2Server, l: SvListener, clock: Clock, han
         None => ()
       }
       if not running { break }
-      if open < server.max_connections {
+      while open < server.max_connections and not queued.is_empty() {
+        let tcp = queued[0]
+        queued = queued.skip(1)
+        open += 1
+        let id = state.ask(sv_id()).or(0)
+        let guard = SvGuard(gone: gone_in, left: fn() => state.send(sv_gone(id)))
+        let stopping = fn(idle) => state.ask(sv_close(id, idle: idle)).or(true)
+        let _task = s.spawn_isolated(
+          fn() => sv_accepted(guard, tcp: tcp, connection: connection, stopping: stopping),
+        )
+      }
+      if queued.len() < spare {
         match l.accept() {
-          Ok(tcp) => {
-            open += 1
-            let guard = SvGuard(gone: gone_in)
-            let _task = s.spawn_isolated(
-              fn() => sv_accepted(
-                guard,
-                limits: limits,
-                l: l,
-                tcp: tcp,
-                clock: clock,
-                handler: handler,
-                stopping: stopping,
-              ),
-            )
-          }
+          Ok(tcp) => queued.push(tcp)
           Err(e) => if e.code() != "net.timeout" {
             failed = Some(e)
             running = false
@@ -462,8 +674,12 @@ fn sv_run[H: Http2Handler](server: Http2Server, l: SvListener, clock: Clock, han
           after 0.millis => { more = false }
         }
       }
+      state.send(sv_want(queued.len() - (server.max_connections - open)))
     }
-    flag.send(sv_stop())
+    for tcp in queued {
+      tcp.close()
+    }
+    state.send(sv_stop())
     var waited = 0.millis
     while open > 0 and waited < server.grace {
       select {
@@ -480,17 +696,14 @@ fn sv_run[H: Http2Handler](server: Http2Server, l: SvListener, clock: Clock, han
   }
 }
 
-fn sv_accepted[H: Http2Handler](
+// The most connections accepted while the server is full.
+const SV_SPARE: Int = 32
+
+fn sv_accepted(
   guard: SvGuard,
-  limits: Http2Limits,
-  l: SvListener,
   tcp: TcpStream,
-  clock: Clock,
-  handler: H,
-  stopping: fn() -> Bool,
+  connection: fn(TcpStream, fn(Bool) -> Bool) -> Unit,
+  stopping: fn(Bool) -> Bool,
 ) {
-  match l.open(tcp, limit: limits.header_timeout) {
-    Some(io) => sv_connection(limits, io: io, clock: clock, handler: handler, stopping: stopping)
-    None => ()
-  }
+  connection(tcp, stopping)
 }

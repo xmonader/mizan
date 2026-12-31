@@ -1237,6 +1237,9 @@ impl H2Core {
     }
   }
 
+  // Whether no request is in progress or waiting to be sent.
+  pub fn idle(self) -> Bool = self.streams.is_empty() and self.waiting.is_empty()
+
   // Whether there is nothing left to do.
   pub fn done(self) -> Bool {
     if self.dead != None { return true }

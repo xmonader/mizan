@@ -42,6 +42,23 @@ fn main(sys: System) -> Result[Unit, String] {
 `Net` and `Clock` are passed in; everything works over `Net.fake()`. The manifest of a program
 that uses the package approves both: `http2 = { path = "...", allow = ["Net", "Clock"] }`.
 
+## One port for HTTP/2 and HTTP/1.1
+
+```mizan fragment
+let server = http2_server()
+let tls = TlsServerConfig.new(cert_pem, key_pem: key_pem).with_alpn(["h2", "http/1.1"])
+let listener = net.tls_listen("0.0.0.0:443", tls)?
+server.serve_tls_with_http1(listener, clock: clock, handler: hello, http1: HttpServer.new())?
+```
+
+A client that chooses `h2` by ALPN, or in clear text (`serve_with_http1`) begins with the preface
+of HTTP/2, is served here; any other by `std.http`, with the limits of the `HttpServer` given.
+`serve_stream_with_http1` and `serve_stream_tls_with_http1` take a streaming handler for each.
+Connections of both count against `max_connections`, and `with_stop` of this server stops both.
+When the server is full, a connection with nothing in progress is closed for one that arrives.
+For a `pkg/web` App there is `pkg/webh2`. `HttpClient` of `std.http` speaks HTTP/1.1 only:
+use `http2_client()` for HTTP/2.
+
 ## Server
 
 | Call | Serves |
@@ -139,8 +156,7 @@ blocks again.
 
 ## Not there
 
-- One port for HTTP/2 and HTTP/1.1: a listener is one or the other. `HttpClient` of `std.http`
-  does not choose HTTP/2 by itself.
+- `HttpClient` of `std.http` does not choose HTTP/2 by itself.
 - Server push, `CONNECT` and extended `CONNECT`, the `h2c` upgrade from HTTP/1.1, priorities.
 - Header values that are not UTF-8 end the connection.
 - The encoder keeps no dynamic table, so headers that repeat are sent again each time.
