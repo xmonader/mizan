@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- Fixed: in `std.regex` a repeated part that prefers to match nothing, such as `(a*?)+`, no longer
+  lets a longer way win.
 - `Bytes.slice_text` and `Bytes.append_text`.
 - `std.json` is two to three times as fast again in both directions; a float with few digits is
   turned into text much faster in compiled programs.

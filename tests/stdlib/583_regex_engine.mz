@@ -9,6 +9,7 @@
 // expect-output: true false true
 // expect-output: 0-1001 ab 1
 // expect-output: ø=1;ß=22 [k, ø, ß, 1, 22]
+// expect-output: [] [2] [] [] [aa|aa] [|]
 
 import std.regex.{Regex}
 
@@ -65,4 +66,19 @@ fn main(sys: System) -> Unit {
     parts.push(m.text)
   }
   sys.out.print_line("${text.slice(2, text.len())} [${parts.join(", ")}]")
+  // A round that matches nothing ends the loop with the priority it was reached with.
+  var loops: List[String] = []
+  for case in [
+    (r"(\d*?)+", "2ab"),
+    (r"(\d*)+", "2ab"),
+    (r"(([a-c])*?)*", "ab"),
+    (r"(?:(?:ab)*?){2,}c?|(?:ab)*", "abab"),
+  ] {
+    loops.push("[${re(case.0).find(case.1).map(fn(m) => m.text).or("-")}]")
+  }
+  for pattern in [r"(a*)*", r"((a)*?){2,}b{0,2}"] {
+    let g = re(pattern).captures("aa").or([])
+    loops.push("[${g[0].or("~")}|${g[1].or("~")}]")
+  }
+  sys.out.print_line(loops.join(" "))
 }

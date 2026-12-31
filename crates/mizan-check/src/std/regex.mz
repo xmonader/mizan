@@ -315,6 +315,18 @@ fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
   Err(RegexError(message: "missing `]`", offset: open))
 }
 
+// Whether the node can match without reading anything.
+fn rx_nullable(node: RxNode) -> Bool {
+  match node {
+    RxStart | RxEnd | RxWordEdge(negated: _) => true
+    RxGroup(body: b, index: _) => rx_nullable(b[0])
+    RxCat(items: xs) => xs.all(fn(x) => rx_nullable(x))
+    RxAlt(items: xs) => xs.any(fn(x) => rx_nullable(x))
+    RxRepeat(body: b, lo: lo, hi: _, greedy: _) => lo == 0 or rx_nullable(b[0])
+    _ => false
+  }
+}
+
 fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
   if prog.len() > 100000 {
     return Err(RegexError(message: "pattern compiles to too many instructions", offset: 0))
@@ -354,12 +366,29 @@ fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
       }
     }
     RxRepeat(body: b, lo: lo, hi: hi, greedy: g) => {
+      // A body that can match nothing is not looped back to before it was gone through once:
+      // an empty round then ends the loop with the priority the round was reached with. So
+      // `x*` is `(x+)?` for it, as in RE2 and Go.
+      let empty = hi < 0 and rx_nullable(b[0])
+      // With no upper bound, the last required copy is where such a loop starts.
+      let copies = if hi >= 0 or not empty { lo } else if lo > 0 { lo - 1 } else { 0 }
       var k = 0
-      while k < lo {
+      while k < copies {
         rx_emit(inout prog, node: b[0])?
         k += 1
       }
-      if hi < 0 {
+      if empty {
+        let skip = prog.len()
+        if lo == 0 { prog.push(RxSplit(x: 0, y: 0)) }
+        let body = prog.len()
+        rx_emit(inout prog, node: b[0])?
+        let again = prog.len()
+        let out = again + 1
+        prog.push(if g { RxSplit(x: body, y: out) } else { RxSplit(x: out, y: body) })
+        if lo == 0 {
+          prog[skip] = if g { RxSplit(x: body, y: out) } else { RxSplit(x: out, y: body) }
+        }
+      } else if hi < 0 {
         let top = prog.len()
         prog.push(RxSplit(x: 0, y: 0))
         rx_emit(inout prog, node: b[0])?
