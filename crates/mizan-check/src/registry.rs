@@ -753,11 +753,8 @@ mod tests {
         (r, body)
     }
 
-    fn tmp(name: &str) -> PathBuf {
-        let t = std::env::temp_dir().join(format!("mizan-registry-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
-        std::fs::create_dir_all(&t).unwrap();
-        t
+    fn tmp(name: &str) -> crate::testdir::TempDir {
+        crate::testdir::dir(&format!("registry-{name}"))
     }
 
     #[test]

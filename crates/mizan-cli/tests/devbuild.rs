@@ -1,6 +1,9 @@
 //! Development builds (`mizan build` without `--release`): the cache of compiled objects never
 //! changes what is built, survives builds that run at the same time and damage to its files, and
 //! another C compiler than the default one can be named. Skipped without a C compiler.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,9 +32,8 @@ fn with_compiler(cc: &str) -> bool {
     !cfg!(windows) && Command::new(cc).arg("--version").output().is_ok()
 }
 
-fn project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("mizan-devbuild-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn project(name: &str) -> tmp::TempDir {
+    let dir = tmp::dir(&format!("devbuild-{name}"));
     let src = "fn double(x: Int) -> Int = x * 2\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${double(6)} ${[1, 2]}\")\n}\n";
     std::fs::write(dir.join("p.mz"), src).unwrap();
     dir
@@ -81,7 +83,6 @@ fn the_cache_does_not_change_the_output() {
     let new = build_printing(&dir, "off", &[], "out", "18 [1, 2]\n");
     assert!(new != without);
     assert!(build_printing(&dir, path, &[], "out", "18 [1, 2]\n") == new, "after a change");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A development build renames the names of the runtime and compiles it in pieces: what tasks,
@@ -112,7 +113,6 @@ fn main(sys: System) -> Unit {
             build_printing(&dir, "off", &["--cc", cc], "out", "13 true\n");
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -124,5 +124,4 @@ fn another_compiler_can_be_named() {
             build(&dir, "off", &["--cc", cc, "-O2"], "out");
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -3,7 +3,7 @@
 pub use mizan_lsp::{serve, Json};
 use std::cell::RefCell;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 #[derive(Clone, Default)]
@@ -100,11 +100,8 @@ pub fn num(j: &Json, path: &[&str]) -> i64 {
     j.at(path).and_then(Json::as_i64).unwrap_or_else(|| panic!("no {path:?} in {j}"))
 }
 
-pub fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("mizan-lsp-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+pub fn tmp(name: &str) -> crate::tmp::TempDir {
+    crate::tmp::dir(&format!("lsp-{name}"))
 }
 
 pub fn uri_of(p: &Path) -> String {
@@ -116,7 +113,7 @@ pub fn uri_of(p: &Path) -> String {
 pub const MAIN: &str = "pub fn main(sys: System) -> Unit {\n  sys.out.print_line(\"hi\")\n}\n";
 
 
-pub fn project(name: &str) -> (PathBuf, String, String, String, String) {
+pub fn project(name: &str) -> (crate::tmp::TempDir, String, String, String, String) {
     let d = tmp(name);
     std::fs::create_dir_all(d.join("src")).unwrap();
     std::fs::write(d.join("mizan.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nauthors = [\"xmonader <xmonader@gmail.com>\"]\nlicense = \"Apache-2.0\"\n").unwrap();

@@ -17,6 +17,9 @@
 //!   tamper <dir>                append a byte to every file in a directory
 //! `$T` is the copy's absolute path, with `/`. Lines starting with `#` are comments; what follows
 //! the line `# only: unix below` runs on Unix only.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -91,8 +94,7 @@ fn finish(last: &mut Option<Run>) -> Result<(), String> {
 }
 
 fn run_script(name: &str, src: &Path) -> Result<(), String> {
-    let t: PathBuf = std::env::temp_dir().join(format!("mizan-pkg-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&t);
+    let t = tmp::dir(&format!("pkg-{name}"));
     copy_dir(src, &t);
     let script = std::fs::read_to_string(src.join("script.txt")).map_err(|e| format!("no script.txt: {e}"))?;
 
@@ -201,7 +203,6 @@ fn run_script(name: &str, src: &Path) -> Result<(), String> {
         }
     }
     finish(&mut last)?;
-    let _ = std::fs::remove_dir_all(&t);
     Ok(())
 }
 

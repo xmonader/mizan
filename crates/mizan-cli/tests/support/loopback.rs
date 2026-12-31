@@ -3,14 +3,12 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub fn write_prog(name: &str, src: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mizan-net-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join(format!("{name}.mz"));
+pub fn write_prog(name: &str, src: &str) -> crate::tmp::TempDir {
+    let p = crate::tmp::dir_in(Path::new(env!("CARGO_TARGET_TMPDIR")), &format!("net-{name}")).file(&format!("{name}.mz"));
     std::fs::write(&p, src).unwrap();
     p
 }
@@ -101,9 +99,11 @@ pub fn check(name: &str, src: &str) -> (i32, String) {
     (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 
-pub fn spawn(b: Backend, name: &str, src: &str) -> Child {
+/// Start the program. It is there for as long as the second value is kept.
+pub fn spawn(b: Backend, name: &str, src: &str) -> (Child, crate::tmp::TempDir) {
     let p = write_prog(name, src);
-    command(b, &p).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run program")
+    let child = command(b, &p).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run program");
+    (child, p)
 }
 
 pub fn free_port() -> u16 {

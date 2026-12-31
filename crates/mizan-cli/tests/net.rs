@@ -2,6 +2,9 @@
 //! 127.0.0.1 port 0 or a port picked by the test, so tests can run in parallel. Each program
 //! runs in the interpreter and, when the tools are installed, as a native executable from the
 //! C backend and from the LLVM backend; all of them must print the same thing.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/loopback.rs"]
 mod loopback;
 
@@ -239,7 +242,7 @@ fn http_server_rejects_malformed_and_oversize_requests() {
 
 fn limits_on(b: Backend) {
     let port = free_port();
-    let child = spawn(b, &format!("limits_{b:?}"), &server_src(port, 5));
+    let (child, _program) = spawn(b, &format!("limits_{b:?}"), &server_src(port, 5));
     let bad = exchange(port, b"GARBAGE\r\n\r\n");
     assert!(bad.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{bad}");
     let bad_header = exchange(port, b"GET / HTTP/1.1\r\nno colon here\r\n\r\n");

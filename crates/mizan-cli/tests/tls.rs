@@ -2,6 +2,9 @@
 //! `openssl s_server` and as servers for `openssl s_client`, with a throw-away CA, plus the
 //! negative cases (wrong host, untrusted CA, expired certificate, a record tampered with in
 //! transit). Offline, on 127.0.0.1. Each test returns early when `openssl` is not installed.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "../../mizan-tls/tests/support/pki.rs"]
 mod pki;
 

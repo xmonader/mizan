@@ -5,6 +5,9 @@
 //!   expect-error: M0xxx                 `mizan check --format json` reports exactly these codes
 //!   expect-stderr: <text>               stderr contains text
 //!   expect-exit: <n>                    exit code (default 0, or 1 with expect-error)
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -91,9 +94,7 @@ fn projects() {
 
 #[test]
 fn new_scaffolds_a_runnable_project() {
-    let base = std::env::temp_dir().join(format!("mizan-new-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
+    let base = tmp::dir("new");
     let (code, so, se) = mizan(&["new", "hello_app"], &base);
     assert_eq!(code, 0, "{so}{se}");
     let manifest = std::fs::read_to_string(base.join("hello_app/mizan.toml")).unwrap();
@@ -102,5 +103,4 @@ fn new_scaffolds_a_runnable_project() {
     assert_eq!((code, so.as_str()), (0, "hello from hello_app\n"), "{se}");
     let (code, _, _) = mizan(&["new", "hello_app"], &base);
     assert_eq!(code, 1, "refuses to overwrite");
-    let _ = std::fs::remove_dir_all(&base);
 }

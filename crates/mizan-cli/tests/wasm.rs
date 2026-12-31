@@ -4,6 +4,9 @@
 //! status). Programs the target rejects must be rejected with an `M1000`/`M1200`-range
 //! diagnostic, never miscompiled. Skipped (with a note) when clang cannot target wasm32; the
 //! run step is skipped (with a note) when there is no `wasmtime`.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/only.rs"]
 mod only;
 
@@ -36,10 +39,9 @@ const NEEDS_SWITCHING: &str = "when stack switching is disabled";
 fn stack_switching() -> bool {
     static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CAN.get_or_init(|| {
-        let empty = std::env::temp_dir().join(format!("mizan-empty-{}.wasm", std::process::id()));
+        let empty = tmp::dir("empty").file("empty.wasm");
         std::fs::write(&empty, b"\0asm\x01\0\0\0").unwrap();
         let (_, _, err) = out(Command::new("wasmtime").args(["run", "-W", "stack-switching=y"]).arg(&empty));
-        let _ = std::fs::remove_file(&empty);
         let can = !err.contains("not supported on this compiler configuration");
         if !can {
             eprintln!("note: this `wasmtime` cannot switch stacks here: programs with tasks are built but not run");
@@ -101,7 +103,7 @@ fn check(path: &Path, tmp: &Path, wasmtime: Option<&str>) -> Outcome {
 
 #[test]
 fn wasm_matches_interpreter() {
-    let probe = std::env::temp_dir().join(format!("mizan-wasm-probe-{}.c", std::process::id()));
+    let probe = tmp::dir("probe").file("probe.c");
     std::fs::write(&probe, "int f(int x) { return x + 1; }\n").unwrap();
     // Compile and link, so a clang without the wasm32 target or without `wasm-ld` is a skip.
     let ok = Command::new("clang")
@@ -120,8 +122,7 @@ fn wasm_matches_interpreter() {
     if wasmtime.is_none() {
         eprintln!("note: no `wasmtime` on PATH: building every accepted program but not running them");
     }
-    let tmp = std::env::temp_dir().join(format!("mizan-wasm-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = tmp::dir("wasm");
     let mut files = Vec::new();
     for d in ["tests/conformance", "tests/stdlib", "examples", "crates/mizan-codegen-c/tests/programs"] {
         let mut fs: Vec<PathBuf> = std::fs::read_dir(root().join(d))
@@ -138,7 +139,6 @@ fn wasm_matches_interpreter() {
         let hs: Vec<_> = chunks.iter().map(|c| s.spawn(|| c.iter().map(|p| (p.clone(), check(p, &tmp, wasmtime))).collect::<Vec<_>>())).collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
-    let _ = std::fs::remove_dir_all(&tmp);
     results.sort_by(|a, b| a.0.cmp(&b.0));
     let name = |p: &Path| p.strip_prefix(root()).unwrap_or(p).display().to_string();
     let (mut matched, mut built, mut unsupported, mut not_run, mut fails, mut sizes) = (0, 0, Vec::new(), 0, Vec::new(), Vec::new());
@@ -203,7 +203,7 @@ fn a_deadline_ends_waits() {
         return;
     }
     let dir = root().join("tests/conformance");
-    let exe = std::env::temp_dir().join(format!("mizan-wasm-deadline-{}.wasm", std::process::id()));
+    let exe = tmp::dir("deadline").file("deadline.wasm");
     let (code, _, err) = out(Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "--target", "wasm32-wasi", "402_deadline_order.mz", "-o"]).arg(&exe).current_dir(&dir));
     assert_eq!(code, 0, "{err}");
     let start = std::time::Instant::now();
@@ -219,7 +219,7 @@ fn a_deadline_ends_waits() {
 fn wasm_rejections_are_coded() {
     let mizan = env!("CARGO_BIN_EXE_mizan");
     let dir = root().join("crates/mizan-codegen-c/tests/programs");
-    let tmp = std::env::temp_dir().join(format!("mizan-wasm-rej-{}.wasm", std::process::id()));
+    let tmp = tmp::dir("rejected").file("rejected.wasm");
     let ex = root().join("examples");
     let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "wasm32-wasi", "http_hello.mz", "-o"]).arg(&tmp).current_dir(&ex));
     assert_eq!(code, 1);

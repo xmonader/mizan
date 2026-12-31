@@ -7,6 +7,9 @@
 //!   // expect-run-panic: <text>         `mizan run` panics with a message containing text
 //!   // args: ...                        extra arguments for `mizan prove`
 //! Skipped, with a note, when no SMT solver is installed.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -136,9 +139,7 @@ fn proof_cache_is_reused() {
         eprintln!("note: no SMT solver found; skipping");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("mizan-cache-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tmp::dir("cache-test");
     std::fs::copy(root().join("tests/verify/07_gcd.mz"), dir.join("gcd.mz")).unwrap();
     let (c1, o1, e1) = mizan(&["prove", "gcd.mz"], &dir, &[]);
     assert_eq!(c1, 0, "{o1}{e1}");
@@ -150,7 +151,6 @@ fn proof_cache_is_reused() {
     assert!(dir.join(".mizan-cache/proofs").read_dir().unwrap().count() >= n);
     let (_, o3, _) = mizan(&["prove", "gcd.mz", "--no-cache"], &dir, &[]);
     assert!(o3.contains(" 0 cached"), "{o3}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -180,21 +180,18 @@ fn check_is_unaffected_by_levels() {
     let (code, out, _) = mizan(&["check", f.to_str().unwrap()], &root(), &[]);
     assert_eq!(code, 0, "{out}");
     let dir = std::env::temp_dir();
-    let p = dir.join(format!("mizan-narrow-{}.mz", std::process::id()));
+    let p = tmp::dir("narrow").file("narrow.mz");
     std::fs::write(&p, "type Percent = Int range 0..=100\nfn f(x: Int) -> Percent {\n  if x >= 0 and x <= 100 { x } else { 0 }\n}\n").unwrap();
     let (code, _, err) = mizan(&["check", p.to_str().unwrap()], &dir, &[]);
     assert_eq!(code, 1);
     assert!(err.contains("error[M0302]"), "{err}");
-    let _ = std::fs::remove_file(&p);
 }
 
 /// `--trust-proofs` drops the `ensures` checks of functions that `mizan prove` has proved (all
 /// queries in the proof cache of the current directory), and nothing before they are proved.
 #[test]
 fn trust_proofs_uses_the_proof_cache() {
-    let dir = std::env::temp_dir().join(format!("mizan-trust-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tmp::dir("trust");
     std::fs::copy(root().join("tests/verify/42_runtime_erasure.mz"), dir.join("e.mz")).unwrap();
     let (code, out, err) = mizan(&["run", "e.mz", "--trust-proofs"], &dir, &[]);
     assert_eq!(code, 0, "{err}");
@@ -212,7 +209,6 @@ fn trust_proofs_uses_the_proof_cache() {
     assert!(err.contains("dropped for 2 proved"), "{err}");
     let (_, _, err) = mizan(&["run", "e.mz"], &dir, &[]);
     assert!(!err.contains("--trust-proofs"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The body of the C function generated for Mizan function `name` in `c` (from `--emit-c`).
@@ -246,10 +242,8 @@ fn ll_body<'c>(ll: &'c str, name: &str) -> &'c str {
     &rest[..end]
 }
 
-fn elide_dir(tag: &str, program: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("mizan-elide-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn elide_dir(tag: &str, program: &str) -> tmp::TempDir {
+    let dir = tmp::dir(&format!("elide-{tag}"));
     std::fs::copy(root().join("tests/verify/elide").join(program), dir.join("e.mz")).unwrap();
     dir
 }
@@ -315,7 +309,6 @@ fn elide_proved_checks_in_emitted_code() {
         let o = Command::new(dir.join("e.bin")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "6 8 5\n");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A cache entry counts only if it records the SHA-256 of the exact query: entries without it
@@ -345,7 +338,6 @@ fn elide_proved_checks_needs_hash_checked_proofs_of_this_source() {
     assert!(err.contains("omitted in 0 proved function(s)"), "{err}");
     let (code, out, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
     assert_eq!((code, out.as_str()), (0, "6 8 5\n"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The refinement check after an in-place change goes only where it was proved, and a function
@@ -389,5 +381,4 @@ fn elide_keeps_checks_that_drop_blocks_run() {
         let o = Command::new(dir.join("e.bin")).output().unwrap();
         check(be, o.status.code().unwrap_or(-1), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

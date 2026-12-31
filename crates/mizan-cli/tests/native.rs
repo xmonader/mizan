@@ -2,6 +2,9 @@
 //! `mizan build` accepts must behave exactly like `mizan run` (same stdout, same stderr, same
 //! exit status), as a development build and as a `--release` build. Programs the backend rejects must be rejected with an `M1000`-range
 //! diagnostic, never miscompiled. Skipped (with a note) when no C compiler is installed.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/only.rs"]
 mod only;
 
@@ -87,8 +90,7 @@ fn native_matches_interpreter() {
         eprintln!("note: skipping the native differential test: no C compiler `{cc}`");
         return;
     }
-    let tmp = std::env::temp_dir().join(format!("mizan-native-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = tmp::dir("native");
     let mut files = Vec::new();
     for d in ["tests/conformance", "tests/stdlib", "examples", "crates/mizan-codegen-c/tests/programs"] {
         let mut fs: Vec<PathBuf> = std::fs::read_dir(root().join(d))
@@ -105,7 +107,6 @@ fn native_matches_interpreter() {
         let hs: Vec<_> = chunks.iter().map(|c| s.spawn(|| c.iter().map(|p| (p.clone(), check(p, &tmp))).collect::<Vec<_>>())).collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
-    let _ = std::fs::remove_dir_all(&tmp);
     results.sort_by(|a, b| a.0.cmp(&b.0));
     let name = |p: &Path| p.strip_prefix(root()).unwrap_or(p).display().to_string();
     let (mut matched, mut unsupported, mut not_run, mut fails) = (0, Vec::new(), 0, Vec::new());
@@ -160,8 +161,7 @@ fn windows_native_builds() {
         eprintln!("note: skipping the Windows native test: not Windows, or no C compiler `cc`");
         return;
     }
-    let tmp = std::env::temp_dir().join(format!("mizan-native-windows-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = tmp::dir("native-windows");
     let programs = [
         "tests/conformance/01_hello.mz",
         "tests/conformance/02_bindings.mz",
@@ -197,5 +197,4 @@ fn windows_native_builds() {
         let (code, _, err) = out(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(&file).arg("-o").arg(tmp.join(name)));
         assert_eq!((code, err.matches("error[M1004]").count()), (1, 1), "{name}: {err}");
     }
-    let _ = std::fs::remove_dir_all(&tmp);
 }

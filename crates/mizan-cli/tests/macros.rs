@@ -5,6 +5,9 @@
 //!   // expect-stderr: <text>      stderr (of `run`, or of `check` for error programs) contains text
 //! Programs that run are also expanded with `mizan expand`, and the expansion must run alone
 //! with the same output: expansion is faithful and its output is valid Mizan.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -68,10 +71,9 @@ fn check_file(path: &Path) -> Result<(), String> {
     if ec != 0 {
         return Err(format!("`mizan expand` failed:\n{ee}"));
     }
-    let tmp = std::env::temp_dir().join(format!("mizan-expanded-{}-{file}", std::process::id()));
+    let tmp = tmp::dir("expanded").file(file);
     std::fs::write(&tmp, &eo).unwrap();
     let (rc, ro, re) = mizan(&["run", tmp.to_str().unwrap()], dir);
-    let _ = std::fs::remove_file(&tmp);
     if panics.is_empty() && (rc != 0 || ro != want) {
         return Err(format!("the expansion does not run the same (exit {rc}):\n{ro}{re}\n--- expansion\n{eo}"));
     }
@@ -144,8 +146,7 @@ fn shared_macros_project() {
     // Every backend agrees with the interpreter on the project.
     let (code, want, err) = mizan(&["run", target], &root());
     assert_eq!(code, 0, "{err}");
-    let tmp = std::env::temp_dir().join(format!("mizan-shared-macros-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = tmp::dir("shared-macros");
     let mut builds: Vec<(&str, Vec<&str>, PathBuf)> = Vec::new();
     let cc = std::env::var("CC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cc".into());
     if !cfg!(windows) && Command::new(&cc).arg("--version").output().is_ok() {
@@ -166,5 +167,4 @@ fn shared_macros_project() {
         let o = if *name == "wasm" { Command::new("wasmtime").arg(exe).output() } else { Command::new(exe).env("MIZAN_SCHEDULE", "deterministic").output() }.unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{name} differs from the interpreter");
     }
-    let _ = std::fs::remove_dir_all(&tmp);
 }

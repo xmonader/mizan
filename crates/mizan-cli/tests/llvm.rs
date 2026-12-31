@@ -4,6 +4,9 @@
 //! rejected with an `M1300`-range diagnostic, never miscompiled, and the C backend must reject
 //! it too. Skipped (with a note) when
 //! clang, opt or llvm-link is missing.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/only.rs"]
 mod only;
 
@@ -97,8 +100,7 @@ fn llvm_matches_interpreter() {
         eprintln!("note: skipping the LLVM differential test: clang, opt or llvm-link is missing");
         return;
     }
-    let tmp = std::env::temp_dir().join(format!("mizan-llvm-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = tmp::dir("llvm");
     let mut files = Vec::new();
     for d in ["tests/conformance", "tests/stdlib", "examples", "crates/mizan-codegen-c/tests/programs"] {
         let mut fs: Vec<PathBuf> = std::fs::read_dir(root().join(d))
@@ -115,7 +117,6 @@ fn llvm_matches_interpreter() {
         let hs: Vec<_> = chunks.iter().map(|c| s.spawn(|| c.iter().map(|p| (p.clone(), check(p, &tmp))).collect::<Vec<_>>())).collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
-    let _ = std::fs::remove_dir_all(&tmp);
     results.sort_by(|a, b| a.0.cmp(&b.0));
     let name = |p: &Path| p.strip_prefix(root()).unwrap_or(p).display().to_string();
     let (mut matched, mut unsupported, mut not_run, mut fails) = (0, Vec::new(), 0, Vec::new());

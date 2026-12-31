@@ -2,6 +2,9 @@
 //! refinement literal checks, purity of contracts, and actor rules. It runs before any code
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
+#[cfg(test)]
+#[path = "../../mizan-cli/tests/support/tmp.rs"]
+mod testdir;
 pub mod builtins;
 mod affine;
 mod exclusive;

@@ -1,6 +1,9 @@
 //! `mizan build` programs under gdb (docs/debugging.md): breakpoints at Mizan lines, a backtrace
 //! with Mizan names and the values printed by `tools/mizan_gdb.py`, the same on both backends.
 //! Skipped, with a note, without gdb.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -40,8 +43,7 @@ fn a_panic_has_a_backtrace_when_asked_for_the_same_on_both_backends() {
         eprintln!("note: skipping the backtrace test: it needs a C compiler");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("mizan-backtrace-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tmp::dir("backtrace");
     std::fs::write(dir.join("p.mz"), PANIC).unwrap();
     let mut modes = vec![vec![], vec!["--release"]];
     if mizan_codegen_llvm::tools_available() {
@@ -56,7 +58,6 @@ fn a_panic_has_a_backtrace_when_asked_for_the_same_on_both_backends() {
         assert!(with.starts_with(&without) && !without.contains("backtrace"), "{mode:?}:\n{without}");
         assert!(with.ends_with(want), "{mode:?}:\n{with}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn runs(tool: &str) -> bool {
@@ -70,8 +71,7 @@ fn gdb_shows_mizan_lines_names_and_values() {
         return;
     }
     let printer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/mizan_gdb.py");
-    let dir = std::env::temp_dir().join(format!("mizan-gdb-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tmp::dir("gdb");
     std::fs::write(dir.join("p.mz"), PROGRAM).unwrap();
     let mut backends = vec!["c"];
     if mizan_codegen_llvm::tools_available() {
@@ -105,7 +105,6 @@ fn gdb_shows_mizan_lines_names_and_values() {
             assert!(said.contains(want), "{backend}: no {want:?} in\n{said}");
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -114,9 +113,7 @@ fn mizan_debug_starts_gdb_with_mizan_names_only() {
         eprintln!("note: skipping the `mizan debug` test: it needs gdb and a C compiler");
         return;
     }
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mizan-debug");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tmp::dir_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "debug");
     std::fs::write(dir.join("p.mz"), "fn scale(price: Float64, inout total: Int) -> Float64 {\n  total += 1\n  price * 2.0\n}\n\nfn main(sys: System) -> Unit {\n  var total = 0\n  let got = scale(2.5, total: inout total)\n  sys.out.print_line(\"${got} ${total} ${sys.args.all()}\")\n}\n").unwrap();
     let mut mizan = Command::new(env!("CARGO_BIN_EXE_mizan"))
         .args(["debug", "p.mz", "--", "one"])
@@ -143,5 +140,4 @@ fn mizan_debug_starts_gdb_with_mizan_names_only() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let launch = std::fs::read_to_string(dir.join(".vscode/launch.json")).unwrap();
     assert!(launch.contains("${workspaceFolder}/.mizan-cache/debug/p") && dir.join(".vscode/tasks.json").is_file(), "{launch}");
-    let _ = std::fs::remove_dir_all(&dir);
 }

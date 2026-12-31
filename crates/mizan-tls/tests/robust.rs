@@ -1,5 +1,8 @@
 //! Malformed input never panics: mutated certificates, mutated and truncated handshake flights
 //! replayed to a client and to a server, and random bytes.
+#[path = "../../mizan-cli/tests/support/tmp.rs"]
+mod tmp;
+
 #[path = "support/pki.rs"]
 mod pki;
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct Pki {
-    pub dir: PathBuf,
+    pub dir: crate::tmp::TempDir,
 }
 
 pub fn openssl_bin() -> Option<PathBuf> {
@@ -66,8 +66,7 @@ impl Pki {
     /// Build the hierarchy in a fresh directory named after `tag`.
     pub fn new(tag: &str) -> Option<Pki> {
         openssl_bin()?;
-        let dir = std::env::temp_dir().join(format!("mizan-tls-pki-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::tmp::dir(&format!("tls-pki-{tag}"));
         std::fs::create_dir_all(dir.join("db")).ok()?;
         std::fs::write(dir.join("db/index.txt"), "").ok()?;
         std::fs::write(dir.join("db/serial"), "1000\n").ok()?;
@@ -145,11 +144,5 @@ impl Pki {
 
     pub fn read(&self, f: &str) -> String {
         std::fs::read_to_string(self.dir.join(f)).expect("read pki file")
-    }
-}
-
-impl Drop for Pki {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

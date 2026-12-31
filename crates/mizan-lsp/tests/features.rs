@@ -1,4 +1,7 @@
 //! Hover, definition, references, symbols, completion, formatting and rename.
+#[path = "../../mizan-cli/tests/support/tmp.rs"]
+mod tmp;
+
 mod common;
 use common::*;
 

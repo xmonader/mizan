@@ -1,6 +1,9 @@
 //! Signature verification of `std.crypto` (docs/stdlib.md) in the interpreter and both native
 //! backends. Keys and signatures were made with Python's `cryptography` 51 (OpenSSL); the last
 //! two lines are RFC 8032, 7.1.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/loopback.rs"]
 mod loopback;
 

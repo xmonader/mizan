@@ -5,6 +5,9 @@
 //! gives the interpreter's output on every run; ThreadSanitizer finds no race. Speed-ups on
 //! CPU-bound workloads are ignored by default, run with
 //! `cargo test -p mizan-cli --release --test parallel -- --ignored --nocapture`.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -37,10 +40,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("mizan-parallel-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(name: &str) -> tmp::TempDir {
+    tmp::dir(&format!("parallel-{name}"))
 }
 
 fn has_cc() -> bool {
@@ -543,7 +544,7 @@ fn par_map_speedup() {
     };
     let mut lines = Vec::new();
     if has_cc() {
-        let exe = tmp("bench").join("par_map");
+        let exe = tmp("bench").file("par_map");
         build(&src, &exe);
         let (t1, o1) = time(&mut Command::new(&exe), "1");
         let (tn, on) = time(&mut Command::new(&exe), &cores.to_string());
@@ -571,7 +572,7 @@ fn spawned_tasks_speedup() {
     let mut lines = Vec::new();
     let backends: &[&str] = if has_llvm() { &["c", "llvm"] } else { &["c"] };
     for be in backends {
-        let exe = tmp("bench").join(format!("tasks-{be}"));
+        let exe = tmp("bench").file(&format!("tasks-{be}"));
         build_with(&src, &exe, &["--backend", be]);
         let time = |sched: &str, t: &str| {
             let s = Instant::now();

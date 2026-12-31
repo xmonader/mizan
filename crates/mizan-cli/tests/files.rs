@@ -2,12 +2,15 @@
 //! interpreter, C and LLVM, locks between processes, and the confinement of `under`.
 #![cfg(unix)]
 
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/loopback.rs"]
 mod loopback;
 
 use loopback::{backends, command, out, write_prog};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 
 const PROGRAM: &str = r#"
@@ -123,9 +126,8 @@ Ok(FileInfo(size: 6, is_dir: false, is_link: false)) Ok(FileInfo(size: 6, is_dir
 "#;
 
 /// A fresh folder with links that lead out of `root`, and a named pipe.
-fn folder(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mizan-files-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn folder(name: &str) -> tmp::TempDir {
+    let dir = tmp::dir_in(Path::new(env!("CARGO_TARGET_TMPDIR")), name);
     std::fs::create_dir_all(dir.join("root/sub")).unwrap();
     std::fs::write(dir.join("outside"), "secret").unwrap();
     for (target, link) in [("../outside", "root/escape"), ("../nothing", "root/dangling"), ("..", "root/up")] {
@@ -146,7 +148,6 @@ fn open_files_behave_the_same_on_every_backend() {
         assert_eq!((code, stdout.as_str()), (0, EXPECTED), "{b:?}: {stderr}");
         assert_eq!(std::fs::read_to_string(dir.join("outside")).unwrap(), "secret", "{b:?}");
         assert!(!dir.join("nothing").exists(), "{b:?}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -237,7 +238,6 @@ fn a_lock_holds_between_processes_and_cancellation_ends_the_wait() {
         let (code, _, stderr) = out(c);
         assert!(code != 0 && stderr.contains("out of bounds"), "{b:?}: {code} {stderr}");
         assert!(start.elapsed().as_secs() < 30, "{b:?}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -322,6 +322,5 @@ fn a_narrowed_file_system_takes_regular_files_only() {
         }
         let o = child.wait_with_output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{b:?}: {}", String::from_utf8_lossy(&o.stderr));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

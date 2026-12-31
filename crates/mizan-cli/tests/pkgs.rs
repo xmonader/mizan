@@ -12,7 +12,10 @@
 //! `cargo test --release -p mizan-cli --test pkgs -- --nocapture`.
 //! `MIZAN_PKGS_JOBS` sets the number of jobs (default 4).
 
-use std::path::{Path, PathBuf};
+#[path = "support/tmp.rs"]
+mod tmp;
+
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -223,7 +226,7 @@ fn jobs(root: &Path) -> Vec<Job> {
 #[cfg_attr(debug_assertions, ignore = "needs a release build: cargo test --release -p mizan-cli --test pkgs")]
 fn packages_and_examples() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pkgs-{}", std::process::id()));
+    let root = tmp::dir_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "pkgs");
     let _ = std::fs::remove_dir_all(&root);
     copy_tree(&repo.join("pkg"), &root.join("pkg"));
     copy_tree(&repo.join("examples"), &root.join("examples"));

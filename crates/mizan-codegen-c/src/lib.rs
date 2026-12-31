@@ -985,6 +985,9 @@ pub use cffi::once_only;
 mod dynobj;
 mod native;
 pub mod names;
+#[cfg(test)]
+#[path = "../../mizan-cli/tests/support/tmp.rs"]
+mod testdir;
 mod split;
 pub use native::{build_dev, dev_compiler, BuildDir};
 mod wasm_ss;

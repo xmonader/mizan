@@ -2,6 +2,9 @@
 //! The interpreter runs the memory-filling loop in Rust and the native builds run the Mizan one,
 //! so each vector checks both. Vectors: RFC 9106, 5.3, and argon2-cffi 25.1.0 (the reference C
 //! implementation of Argon2), which also wrote the stored hashes.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/loopback.rs"]
 mod loopback;
 

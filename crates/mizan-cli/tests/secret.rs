@@ -1,5 +1,8 @@
 //! `std.secret` (docs/stdlib.md): a `Secret` shows as `***` in every place values are displayed,
 //! the same in the interpreter and both native backends.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/loopback.rs"]
 mod loopback;
 

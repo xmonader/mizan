@@ -197,15 +197,16 @@ impl Cache {
 mod tests {
     use super::*;
 
-    fn fresh() -> Cache {
-        let dir = std::env::temp_dir().join(unique_name("mizan-cache-test"));
+    fn fresh() -> (crate::testdir::TempDir, Cache) {
+        let folder = crate::testdir::dir("object-cache");
+        let dir = folder.join("cache");
         create_private_dir(&dir, false).unwrap();
-        Cache { dir }
+        (folder, Cache { dir })
     }
 
     #[test]
     fn a_damaged_or_outdated_entry_is_absent() {
-        let c = fresh();
+        let (_folder, c) = fresh();
         let header = c.dir.join("h.h");
         fs::write(&header, "int x;").unwrap();
         let k = key(&["a", "b"]);
@@ -225,17 +226,15 @@ mod tests {
         fs::write(&path, &whole).unwrap();
         fs::write(&header, "int longer;").unwrap();
         assert_eq!(c.get(&k), None, "the header changed");
-        let _ = fs::remove_dir_all(&c.dir);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_folder_others_can_write_is_not_used() {
         use std::os::unix::fs::PermissionsExt;
-        let c = fresh();
+        let (_folder, c) = fresh();
         assert!(trusted(&c.dir));
         fs::set_permissions(&c.dir, fs::Permissions::from_mode(0o770)).unwrap();
         assert!(!trusted(&c.dir));
-        let _ = fs::remove_dir_all(&c.dir);
     }
 }

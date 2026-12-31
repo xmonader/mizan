@@ -2,6 +2,9 @@
 //! against the Mizan server, and the negative cases (wrong host, untrusted CA, expired
 //! certificate, wrong key usage, tampered record). Offline, on 127.0.0.1. Every test returns
 //! early when `openssl` is not installed.
+#[path = "../../mizan-cli/tests/support/tmp.rs"]
+mod tmp;
+
 #[path = "support/pki.rs"]
 mod pki;
 

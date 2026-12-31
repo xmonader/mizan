@@ -1,4 +1,7 @@
 //! Lifecycle, framing, robustness, diagnostics (single files, projects, verification).
+#[path = "../../mizan-cli/tests/support/tmp.rs"]
+mod tmp;
+
 mod common;
 use common::*;
 

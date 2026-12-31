@@ -2,6 +2,9 @@
 //! and, when the tools are installed, as a native executable from the C and LLVM backends; all
 //! of them must print the same thing. The peers are Mizan itself, hand-written bytes from this
 //! file, and Python and curl when they are installed.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 #[path = "support/loopback.rs"]
 mod loopback;
 
@@ -516,7 +519,7 @@ fn server_refuses_ambiguous_requests() {
     for b in backends() {
         let port = free_port();
         let n = cases.len() + good.len();
-        let child = spawn(b, &format!("smuggle_{b:?}"), &server_src(port, n));
+        let (child, _program) = spawn(b, &format!("smuggle_{b:?}"), &server_src(port, n));
         for (status, raw) in &cases {
             // A second request on the same connection, which must not be served.
             let got = exchange(port, format!("{raw}GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes());
@@ -588,7 +591,7 @@ fn server_keeps_connections_and_sends_no_body_where_none_belongs() {
     for b in backends() {
         let port = free_port();
         let src = KEEP.replace("PORT", &port.to_string()).replace("COUNT", "19");
-        let child = spawn(b, &format!("keep_{b:?}"), &src);
+        let (child, _program) = spawn(b, &format!("keep_{b:?}"), &src);
         // Five requests written at once on one connection, answered in order.
         let all = [
             get("/a", ""),
@@ -637,7 +640,7 @@ fn a_held_connection_does_not_block_another() {
     for b in backends() {
         let port = free_port();
         let src = KEEP.replace("PORT", &port.to_string()).replace("COUNT", "2").replace("idle_timeout(300.millis)", "idle_timeout(20.seconds)");
-        let child = spawn(b, &format!("held_{b:?}"), &src);
+        let (child, _program) = spawn(b, &format!("held_{b:?}"), &src);
         // The first connection sends half a request and waits while the second is answered.
         let mut held = connect(port);
         held.write_all(b"GET /held HTTP/1.1\r\n").unwrap();
@@ -978,7 +981,7 @@ fn binary_bodies_from_python_and_curl_clients() {
     for b in backends() {
         let port = free_port();
         let src = BINARY_SERVER.replace("PORT", &port.to_string()).replace("COUNT", &requests.to_string());
-        let child = spawn(b, &format!("binary_server_{b:?}"), &src);
+        let (child, _program) = spawn(b, &format!("binary_server_{b:?}"), &src);
         drop(connect(port));
         if python {
             let o = Command::new("python3").args(["-I", "-c", PY_CLIENT, &port.to_string()]).output().unwrap();
@@ -987,7 +990,7 @@ fn binary_bodies_from_python_and_curl_clients() {
         }
         if curl {
             let data = pattern(BIG);
-            let heads = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("curl-heads-{}-{b:?}", std::process::id()));
+            let heads = tmp::dir_in(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), "curl").file("heads");
             let mut c = Command::new("curl")
                 .args(["-sS", "--noproxy", "*", "--max-time", "60", "--data-binary", "@-", "-D"])
                 .arg(&heads)
@@ -1569,7 +1572,7 @@ fn streamed_bodies_work_with_python_and_curl_and_http10() {
         let port = free_port();
         let src = STREAM.replace("ADDR", &format!("127.0.0.1:{port}")).replace("COUNT", "6").replace("      CLIENT\n", "");
         let src = if installed("curl") { src } else { src.replace("with_max_requests(6)", "with_max_requests(4)") };
-        let child = spawn(b, &format!("stream_peers_{b:?}"), &src);
+        let (child, _program) = spawn(b, &format!("stream_peers_{b:?}"), &src);
         // HEAD has the head of the streamed answer and no body.
         let head = exchange(port, b"HEAD /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
         assert!(head.contains("transfer-encoding: chunked\r\n") && head.ends_with("\r\n\r\n"), "{b:?}: {head}");
@@ -1591,8 +1594,7 @@ fn streamed_bodies_work_with_python_and_curl_and_http10() {
         assert!(rest.ends_with("\r\n\r\n2\r\nok\r\n0\r\n\r\n"), "{b:?}: {rest}");
         if installed("curl") {
             // curl reads while it sends, so it can take an echo of any size.
-            let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mizan-stream-{}-{b:?}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = tmp::dir_in(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), &format!("stream-{b:?}"));
             std::fs::write(dir.join("data"), &data).unwrap();
             for chunked in [true, false] {
                 let mut c = Command::new("curl");

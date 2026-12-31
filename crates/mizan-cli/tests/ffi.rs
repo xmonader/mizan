@@ -1,5 +1,8 @@
 //! FFI: foreign calls into libc and libm in both backends, run-time checks of foreign
 //! contracts, the trust and capability rules, `@export("C")` libraries and `mizan audit`.
+#[path = "support/tmp.rs"]
+mod tmp;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,10 +19,8 @@ fn mizan(args: &[&str]) -> (i32, String, String) {
     (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
 }
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("mizan-ffi-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(name: &str) -> tmp::TempDir {
+    tmp::dir(&format!("ffi-{name}"))
 }
 
 /// Foreign calls need `dlopen` and the SysV/AAPCS64 conventions (docs/ffi.md); native builds
@@ -50,7 +51,7 @@ fn native(project: &str) -> (i32, String, String) {
 
 /// Build the project with `mizan build <flags>` and run it.
 fn native_with(project: &str, flags: &[&str]) -> (i32, String, String) {
-    let exe = tmp(&format!("{project}{}", flags.join(""))).join(project);
+    let exe = tmp(&format!("{project}{}", flags.join(""))).file(project);
     let mut args = vec!["build"];
     args.extend_from_slice(flags);
     let (c, _, e) = mizan(&[&args[..], &[ffi(project).to_str().unwrap(), "-o", exe.to_str().unwrap()]].concat());
@@ -174,7 +175,7 @@ fn exported_functions_link_into_a_c_program() {
     }
     // A C caller could not lend a Mizan variable.
     for b in ["c", "llvm"] {
-        let (c, _, err) = mizan(&["build", "--lib", "--backend", b, ffi("export_inout.mz").to_str().unwrap(), "-o", tmp("export_inout").join("x").to_str().unwrap()]);
+        let (c, _, err) = mizan(&["build", "--lib", "--backend", b, ffi("export_inout.mz").to_str().unwrap(), "-o", tmp("export_inout").file("x").to_str().unwrap()]);
         assert!(c != 0 && err.contains("error[M1010]") && err.contains("`inout` parameters (`n`) of exported functions"), "{b}: {err}");
     }
     // The interpreter ignores `@export`.

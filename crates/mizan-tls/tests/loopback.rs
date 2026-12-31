@@ -1,5 +1,8 @@
 //! The Mizan client against the Mizan server over loopback TCP: large transfers, key updates,
 //! ALPN, alerts and tampering in both directions.
+#[path = "../../mizan-cli/tests/support/tmp.rs"]
+mod tmp;
+
 #[path = "support/pki.rs"]
 mod pki;
 
