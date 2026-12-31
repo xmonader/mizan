@@ -73,7 +73,7 @@ fn main(sys: System) -> Unit {
         let _ = i.spawn(fn() {
           select {
             v from rx => 1
-            after 20.seconds => 2
+            after 1.seconds => 2
           }
         })
         3
