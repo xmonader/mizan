@@ -1,4 +1,6 @@
 // `Command`: arguments, directory, environment, input, output, pipelines and how a program ends.
+// only: unix
+// (runs `sh` and sends signals, and `Command` starts programs on Unix only)
 // expect-output: hello world 0 true
 // expect-output: [a b] ['c'] $HOME
 // expect-output: / yes []

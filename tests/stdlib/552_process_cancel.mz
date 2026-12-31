@@ -1,4 +1,6 @@
 // A cancelled scope ends a child and what the child has started: the marker file is never made.
+// only: unix
+// (runs `sh`, and `Command` starts programs on Unix only)
 // expect-output: started
 // expect-panic: scope deadline of 200ms exceeded
 import std.process.{Process, Command, ProcessError}
