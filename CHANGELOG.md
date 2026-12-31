@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `fn(inout n) => n += 1`: the body of a function value may be one assignment or `assert`, like an arm.
 - `mizan fmt` keeps a comment between the elements of a list or tuple, the arguments of a call, parameters,
   `with` updates and `|>` stages where it was written; such a list has one element per line.
 - Two `inout` places of one call may be different fields of one variable: `swap(inout p.a, b: inout p.b)`,

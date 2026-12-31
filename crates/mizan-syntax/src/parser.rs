@@ -1261,9 +1261,14 @@ impl Parser {
         }
     }
 
-    /// The body of a `match` or `select` arm: an expression, or one assignment.
+    /// The body of a `match` or `select` arm or of `fn(x) =>`: an expression, or one assignment or
+    /// `assert`.
     fn arm_body(&mut self) -> P<Expr> {
         let start = self.span();
+        if self.at(&Tok::Assert) {
+            let stmt = self.stmt()?;
+            return Ok(self.mk(ExprKind::Block(vec![stmt]), start.to(self.prev_span())));
+        }
         let e = self.expr()?;
         let Some(op) = self.assign_op() else { return Ok(e) };
         self.bump();
@@ -1914,7 +1919,7 @@ impl Parser {
                 let ret = if self.eat(&Tok::Arrow) { Some(self.ty()?) } else { None };
                 let body = if self.eat(&Tok::FatArrow) {
                     self.skip_nl();
-                    self.expr()?
+                    self.arm_body()?
                 } else if self.at(&Tok::LBrace) {
                     self.block()?
                 } else {

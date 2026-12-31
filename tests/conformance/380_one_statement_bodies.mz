@@ -1,0 +1,19 @@
+// A function value or an arm whose body is one assignment or `assert` needs no braces.
+// expect-output: 2 [2, 3]
+module main
+
+fn twice(f: fn(inout Int) -> Unit) -> Int {
+  var x = 0
+  f(inout x)
+  f(inout x)
+  x
+}
+
+fn main(sys: System) -> Unit {
+  let ys = [1, 2].map(fn(x) => x + 1)
+  match ys.first() {
+    Some(y) => { assert y == 2 }
+    None => { assert false }
+  }
+  sys.out.print_line("${twice(fn(inout n) => n += 1)} ${ys}")
+}
