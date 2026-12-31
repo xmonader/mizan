@@ -1,0 +1,278 @@
+// Written by pkg/proto from `library.proto`. Do not edit.
+module pb.library_pb
+
+import proto.message.{ProtoEnum, ProtoJson, ProtoJsonIn, ProtoMessage, ProtoTypes, proto_from_enum, proto_from_int32, proto_from_int64, proto_from_string, proto_from_uint32, proto_json_array, proto_json_enum, proto_json_int32, proto_json_int64, proto_json_map, proto_json_string, proto_json_uint32, proto_read, proto_write}
+import proto.wire.{ProtoError, ProtoReader, ProtoTag, ProtoWriter}
+import proto.wkt.{ProtoTimestamp}
+import std.json.{Json}
+
+// library.v1.Book.State
+pub enum Book_State {
+  Book_State_UNSPECIFIED
+  Book_State_LENT
+  Book_State_Unrecognized(n: Int32)
+}
+
+impl ProtoEnum for Book_State {
+  fn number(self) -> Int32 {
+    match self {
+      Book_State_UNSPECIFIED => 0
+      Book_State_LENT => 1
+      Book_State_Unrecognized(n: n) => n
+    }
+  }
+
+  fn name(self) -> Option[String] {
+    match self {
+      Book_State_UNSPECIFIED => Some("STATE_UNSPECIFIED")
+      Book_State_LENT => Some("STATE_LENT")
+      Book_State_Unrecognized(n: _) => None
+    }
+  }
+
+  fn of_number(n: Int32) -> Option[Self] {
+    match n {
+      0 => Some(Book_State_UNSPECIFIED)
+      1 => Some(Book_State_LENT)
+      _ => Some(Book_State_Unrecognized(n: n))
+    }
+  }
+
+  fn of_name(name: String) -> Option[Self] {
+    match name {
+      "STATE_UNSPECIFIED" => Some(Book_State_UNSPECIFIED)
+      "STATE_LENT" => Some(Book_State_LENT)
+      _ => None
+    }
+  }
+}
+
+// library.v1.Book
+pub record Book {
+  pub title: String = ""
+  pub authors: List[String] = []
+  pub isbn: Int64 = 0
+  pub state: Book_State = Book_State_UNSPECIFIED
+  pub shelves: Map[String, Int32] = Map.empty()
+  pub borrower: Option[Book_borrower] = None
+  pub due: Option[ProtoTimestamp] = None
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+pub enum Book_borrower {
+  Book_borrower_member(value: String)
+  Book_borrower_branch(value: UInt32)
+}
+
+impl ProtoMessage for Book {
+  fn proto_name() -> String = "library.v1.Book"
+
+  fn proto_new() -> Self = Book()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    if self.title != "" { out.string(1, value: self.title) }
+    for v in self.authors {
+      out.string(2, value: v)
+    }
+    if self.isbn != 0 { out.int64(3, value: self.isbn) }
+    if self.state.number() != 0 { out.int32(4, value: self.state.number()) }
+    for pair in self.shelves.entries() {
+      var entry = ProtoWriter.new()
+      entry.string(1, value: pair.0)
+      entry.int32(2, value: pair.1)
+      out.bytes(5, value: entry.data)
+    }
+    match self.borrower {
+      Some(Book_borrower_member(value: v)) => out.string(6, value: v)
+      _ => ()
+    }
+    match self.borrower {
+      Some(Book_borrower_branch(value: v)) => out.uint32(7, value: v)
+      _ => ()
+    }
+    match self.due {
+      Some(v) => proto_write(v, out: inout out, number: 8)
+      None => ()
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.title = input.string()? }
+      18 => self.authors.push(input.string()?)
+      24 => { self.isbn = input.int64()? }
+      32 => {
+        let number = input.int32()?
+        let found: Option[Book_State] = Book_State.of_number(number)
+        match found {
+          Some(v) => { self.state = v }
+          None => ()
+        }
+      }
+      42 => {
+        let start = input.at
+        let outer = input.enter()?
+        var key: String = ""
+        var item: Int32 = 0
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            10 => { key = input.string()? }
+            16 => { item = input.int32()? }
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        self.shelves.insert(key, item)
+      }
+      50 => { self.borrower = Some(Book_borrower_member(value: input.string()?)) }
+      56 => { self.borrower = Some(Book_borrower_branch(value: input.uint32()?)) }
+      66 => {
+        var item = self.due.or(ProtoTimestamp())
+        self.due = None
+        proto_read(inout item, input: inout input)?
+        self.due = Some(item)
+      }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or self.title != "" {
+      out.put("title", json_name: "title", value: proto_json_string(self.title))
+    }
+    if out.options.emit_defaults or not self.authors.is_empty() {
+      var items: List[Json] = []
+      for v in self.authors {
+        items.push(proto_json_string(v))
+      }
+      out.put("authors", json_name: "authors", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or self.isbn != 0 {
+      out.put("isbn", json_name: "isbn", value: proto_json_int64(self.isbn))
+    }
+    if out.options.emit_defaults or self.state.number() != 0 {
+      out.put("state", json_name: "state", value: proto_json_enum(self.state, options: out.options))
+    }
+    if out.options.emit_defaults or not self.shelves.is_empty() {
+      var members: List[(String, Json)] = []
+      for pair in self.shelves.entries() {
+        members.push((pair.0, proto_json_int32(pair.1)))
+      }
+      out.put("shelves", json_name: "shelves", value: JsonObj(fields: members))
+    }
+    match self.borrower {
+      Some(Book_borrower_member(value: v)) => out.put(
+        "member",
+        json_name: "member",
+        value: proto_json_string(v),
+      )
+      _ => ()
+    }
+    match self.borrower {
+      Some(Book_borrower_branch(value: v)) => out.put(
+        "branch",
+        json_name: "branch",
+        value: proto_json_uint32(v),
+      )
+      _ => ()
+    }
+    match self.due {
+      Some(v) => out.put("due", json_name: "due", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "title" => 1
+      "authors" => 2
+      "isbn" => 3
+      "state" => 4
+      "shelves" => 5
+      "member" => 6
+      "branch" => 7
+      "due" => 8
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.title = v
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_string(element)?
+            self.authors.push(v)
+          }
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          let v = proto_from_int64(value)?
+          self.isbn = v
+        }
+      }
+      4 => {
+        if not value.is_null() {
+          let found: Option[Book_State] = proto_from_enum(value, input: input)?
+          match found {
+            Some(v) => { self.state = v }
+            None => ()
+          }
+        }
+      }
+      5 => {
+        if not value.is_null() {
+          for member in proto_json_map(value)? {
+            let key = member.0
+            let v = proto_from_int32(member.1)?
+            self.shelves.insert(key, v)
+          }
+        }
+      }
+      6 => {
+        if not value.is_null() {
+          if self.borrower.is_some() { return Err("another member of the oneof is set") }
+          let v = proto_from_string(value)?
+          self.borrower = Some(Book_borrower_member(value: v))
+        }
+      }
+      7 => {
+        if not value.is_null() {
+          if self.borrower.is_some() { return Err("another member of the oneof is set") }
+          let v = proto_from_uint32(value)?
+          self.borrower = Some(Book_borrower_branch(value: v))
+        }
+      }
+      8 => {
+        if not value.is_null() {
+          var v = ProtoTimestamp()
+          v.from_json_value(value, input: inout input)?
+          self.due = Some(v)
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// Makes the messages of this file known, so that an `Any` may hold them.
+pub fn add_library_pb_types(inout types: ProtoTypes) -> Unit {
+  types.add(Book())
+}

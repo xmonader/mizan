@@ -1,0 +1,454 @@
+// Written by pkg/proto from `old.proto`. Do not edit.
+module pb.old_pb
+
+import proto.message.{ProtoEnum, ProtoJson, ProtoJsonIn, ProtoMessage, ProtoTypes, proto_from_double, proto_from_enum, proto_from_int32, proto_from_string, proto_json_array, proto_json_double, proto_json_enum, proto_json_int32, proto_json_map, proto_json_string, proto_read, proto_unknown_entry, proto_unknown_varint, proto_write}
+import proto.wire.{ProtoError, ProtoReader, ProtoTag, ProtoWriter}
+import std.json.{Json}
+
+// old.Level
+pub enum Level {
+  Level_LOW
+  Level_HIGH
+}
+
+impl ProtoEnum for Level {
+  fn number(self) -> Int32 {
+    match self {
+      Level_LOW => 1
+      Level_HIGH => 5
+    }
+  }
+
+  fn name(self) -> Option[String] {
+    match self {
+      Level_LOW => Some("LOW")
+      Level_HIGH => Some("HIGH")
+    }
+  }
+
+  fn of_number(n: Int32) -> Option[Self] {
+    match n {
+      1 => Some(Level_LOW)
+      5 => Some(Level_HIGH)
+      _ => None
+    }
+  }
+
+  fn of_name(name: String) -> Option[Self] {
+    match name {
+      "LOW" => Some(Level_LOW)
+      "HIGH" => Some(Level_HIGH)
+      _ => None
+    }
+  }
+}
+
+// old.Grade
+pub enum Grade {
+  Grade_NONE
+  Grade_A
+}
+
+impl ProtoEnum for Grade {
+  fn number(self) -> Int32 {
+    match self {
+      Grade_NONE => 0
+      Grade_A => 1
+    }
+  }
+
+  fn name(self) -> Option[String] {
+    match self {
+      Grade_NONE => Some("GRADE_NONE")
+      Grade_A => Some("GRADE_A")
+    }
+  }
+
+  fn of_number(n: Int32) -> Option[Self] {
+    match n {
+      0 => Some(Grade_NONE)
+      1 => Some(Grade_A)
+      _ => None
+    }
+  }
+
+  fn of_name(name: String) -> Option[Self] {
+    match name {
+      "GRADE_NONE" => Some(Grade_NONE)
+      "GRADE_A" => Some(Grade_A)
+      _ => None
+    }
+  }
+}
+
+// old.Item
+pub record Item {
+  pub id: Option[Int32] = None
+  pub name: Option[String] = None
+  pub level: Option[Level] = None
+  pub loose: List[Int32] = []
+  pub tight: List[Int32] = []
+  pub levels: List[Level] = []
+  pub named: Map[String, Grade] = Map.empty()
+  pub next: Option[Item] = None
+  pub ratio: Option[Float64] = None
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Item {
+  fn proto_name() -> String = "old.Item"
+
+  fn proto_new() -> Self = Item()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    match self.id {
+      Some(v) => out.int32(1, value: v)
+      None => ()
+    }
+    match self.name {
+      Some(v) => out.string(2, value: v)
+      None => ()
+    }
+    match self.level {
+      Some(v) => out.int32(3, value: v.number())
+      None => ()
+    }
+    for v in self.loose {
+      out.int32(4, value: v)
+    }
+    out.packed_int32(5, values: self.tight)
+    for v in self.levels {
+      out.int32(8, value: v.number())
+    }
+    for pair in self.named.entries() {
+      var entry = ProtoWriter.new()
+      entry.string(1, value: pair.0)
+      entry.int32(2, value: pair.1.number())
+      out.bytes(9, value: entry.data)
+    }
+    match self.next {
+      Some(v) => proto_write(v, out: inout out, number: 10)
+      None => ()
+    }
+    match self.ratio {
+      Some(v) => out.double(11, value: v)
+      None => ()
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.id = Some(input.int32()?) }
+      18 => { self.name = Some(input.string()?) }
+      24 => {
+        let number = input.int32()?
+        let found: Option[Level] = Level.of_number(number)
+        match found {
+          Some(v) => { self.level = Some(v) }
+          None => proto_unknown_varint(inout self.unknown_fields, number: 3, value: number)
+        }
+      }
+      32 => self.loose.push(input.int32()?)
+      34 => input.packed_int32(inout self.loose)?
+      40 => self.tight.push(input.int32()?)
+      42 => input.packed_int32(inout self.tight)?
+      64 => {
+        let number = input.int32()?
+        let found: Option[Level] = Level.of_number(number)
+        match found {
+          Some(v) => self.levels.push(v)
+          None => proto_unknown_varint(inout self.unknown_fields, number: 8, value: number)
+        }
+      }
+      66 => {
+        let outer = input.enter()?
+        while not input.done() {
+          let number = input.int32()?
+          let found: Option[Level] = Level.of_number(number)
+          match found {
+            Some(v) => self.levels.push(v)
+            None => proto_unknown_varint(inout self.unknown_fields, number: 8, value: number)
+          }
+        }
+        input.leave(outer)
+      }
+      74 => {
+        let start = input.at
+        let outer = input.enter()?
+        var key: String = ""
+        var number: Int32 = 0
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            10 => { key = input.string()? }
+            16 => { number = input.int32()? }
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        let found: Option[Grade] = Grade.of_number(number)
+        match found {
+          Some(v) => self.named.insert(key, v)
+          None => proto_unknown_entry(
+            inout self.unknown_fields,
+            number: 9,
+            data: input.data,
+            lo: start,
+            hi: input.at,
+          )
+        }
+      }
+      82 => {
+        var item = self.next.or(Item())
+        self.next = None
+        proto_read(inout item, input: inout input)?
+        self.next = Some(item)
+      }
+      89 => { self.ratio = Some(input.double()?) }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn missing_required(self) -> Option[String] {
+    if self.id.is_none() { return Some("id") }
+    match self.next {
+      Some(v) => if v.missing_required().is_some() { return v.missing_required() }
+      None => ()
+    }
+    None
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    match self.id {
+      Some(v) => out.put("id", json_name: "id", value: proto_json_int32(v))
+      None => ()
+    }
+    match self.name {
+      Some(v) => out.put("name", json_name: "name", value: proto_json_string(v))
+      None => ()
+    }
+    match self.level {
+      Some(v) => out.put(
+        "level",
+        json_name: "level",
+        value: proto_json_enum(v, options: out.options),
+      )
+      None => ()
+    }
+    if out.options.emit_defaults or not self.loose.is_empty() {
+      var items: List[Json] = []
+      for v in self.loose {
+        items.push(proto_json_int32(v))
+      }
+      out.put("loose", json_name: "loose", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.tight.is_empty() {
+      var items: List[Json] = []
+      for v in self.tight {
+        items.push(proto_json_int32(v))
+      }
+      out.put("tight", json_name: "tight", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.levels.is_empty() {
+      var items: List[Json] = []
+      for v in self.levels {
+        items.push(proto_json_enum(v, options: out.options))
+      }
+      out.put("levels", json_name: "levels", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.named.is_empty() {
+      var members: List[(String, Json)] = []
+      for pair in self.named.entries() {
+        members.push((pair.0, proto_json_enum(pair.1, options: out.options)))
+      }
+      out.put("named", json_name: "named", value: JsonObj(fields: members))
+    }
+    match self.next {
+      Some(v) => out.put("next", json_name: "next", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.ratio {
+      Some(v) => out.put("ratio", json_name: "ratio", value: proto_json_double(v))
+      None => ()
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "id" => 1
+      "name" => 2
+      "level" => 3
+      "loose" => 4
+      "tight" => 5
+      "levels" => 8
+      "named" => 9
+      "next" => 10
+      "ratio" => 11
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.id = Some(v)
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.name = Some(v)
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          let found: Option[Level] = proto_from_enum(value, input: input)?
+          match found {
+            Some(v) => { self.level = Some(v) }
+            None => ()
+          }
+        }
+      }
+      4 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.loose.push(v)
+          }
+        }
+      }
+      5 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.tight.push(v)
+          }
+        }
+      }
+      8 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let found: Option[Level] = proto_from_enum(element, input: input)?
+            match found {
+              Some(v) => self.levels.push(v)
+              None => ()
+            }
+          }
+        }
+      }
+      9 => {
+        if not value.is_null() {
+          for member in proto_json_map(value)? {
+            let key = member.0
+            let found: Option[Grade] = proto_from_enum(member.1, input: input)?
+            match found {
+              Some(v) => self.named.insert(key, v)
+              None => ()
+            }
+          }
+        }
+      }
+      10 => {
+        if not value.is_null() {
+          var v = Item()
+          v.from_json_value(value, input: inout input)?
+          self.next = Some(v)
+        }
+      }
+      11 => {
+        if not value.is_null() {
+          let v = proto_from_double(value)?
+          self.ratio = Some(v)
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+impl Item {
+  // `name`, or its default.
+  pub fn name_or_default(self) -> String = self.name.or("unnamed \"item\"")
+  // `level`, or its default.
+  pub fn level_or_default(self) -> Level = self.level.or(Level_HIGH)
+  // `ratio`, or its default.
+  pub fn ratio_or_default(self) -> Float64 = self.ratio.or(-1.0 / 0.0)
+}
+
+// old.Item.Extra
+pub record Item_Extra {
+  pub a: Option[Int32] = None
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Item_Extra {
+  fn proto_name() -> String = "old.Item.Extra"
+
+  fn proto_new() -> Self = Item_Extra()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    match self.a {
+      Some(v) => out.int32(7, value: v)
+      None => ()
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      56 => { self.a = Some(input.int32()?) }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    match self.a {
+      Some(v) => out.put("a", json_name: "a", value: proto_json_int32(v))
+      None => ()
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "a" => 7
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      7 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.a = Some(v)
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// Makes the messages of this file known, so that an `Any` may hold them.
+pub fn add_old_pb_types(inout types: ProtoTypes) -> Unit {
+  types.add(Item())
+  types.add(Item_Extra())
+}

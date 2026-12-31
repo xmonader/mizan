@@ -1,0 +1,140 @@
+// Written by pkg/proto from `common.proto`. Do not edit.
+module pb.common_pb
+
+import proto.message.{ProtoEnum, ProtoJson, ProtoJsonIn, ProtoMessage, ProtoTypes, proto_from_int32, proto_from_int64, proto_from_string, proto_json_int32, proto_json_int64, proto_json_string}
+import proto.wire.{ProtoError, ProtoReader, ProtoTag, ProtoWriter}
+import std.json.{Json}
+
+// shop.common.Color
+pub enum Color {
+  Color_UNSPECIFIED
+  Color_RED
+  Color_GREEN
+  Color_Unrecognized(n: Int32)
+}
+
+impl ProtoEnum for Color {
+  fn number(self) -> Int32 {
+    match self {
+      Color_UNSPECIFIED => 0
+      Color_RED => 1
+      Color_GREEN => 2
+      Color_Unrecognized(n: n) => n
+    }
+  }
+
+  fn name(self) -> Option[String] {
+    match self {
+      Color_UNSPECIFIED => Some("COLOR_UNSPECIFIED")
+      Color_RED => Some("COLOR_RED")
+      Color_GREEN => Some("COLOR_GREEN")
+      Color_Unrecognized(n: _) => None
+    }
+  }
+
+  fn of_number(n: Int32) -> Option[Self] {
+    match n {
+      0 => Some(Color_UNSPECIFIED)
+      1 => Some(Color_RED)
+      2 => Some(Color_GREEN)
+      _ => Some(Color_Unrecognized(n: n))
+    }
+  }
+
+  fn of_name(name: String) -> Option[Self] {
+    match name {
+      "COLOR_UNSPECIFIED" => Some(Color_UNSPECIFIED)
+      "COLOR_RED" => Some(Color_RED)
+      "COLOR_GREEN" => Some(Color_GREEN)
+      _ => None
+    }
+  }
+}
+
+// shop.common.Money
+pub record Money {
+  pub currency: String = ""
+  pub units: Int64 = 0
+  pub nanos: Int32 = 0
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Money {
+  fn proto_name() -> String = "shop.common.Money"
+
+  fn proto_new() -> Self = Money()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    if self.currency != "" { out.string(1, value: self.currency) }
+    if self.units != 0 { out.int64(2, value: self.units) }
+    if self.nanos != 0 { out.int32(3, value: self.nanos) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.currency = input.string()? }
+      16 => { self.units = input.int64()? }
+      24 => { self.nanos = input.int32()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or self.currency != "" {
+      out.put("currency", json_name: "currency", value: proto_json_string(self.currency))
+    }
+    if out.options.emit_defaults or self.units != 0 {
+      out.put("units", json_name: "units", value: proto_json_int64(self.units))
+    }
+    if out.options.emit_defaults or self.nanos != 0 {
+      out.put("nanos", json_name: "nanos", value: proto_json_int32(self.nanos))
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "currency" => 1
+      "units" => 2
+      "nanos" => 3
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.currency = v
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          let v = proto_from_int64(value)?
+          self.units = v
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.nanos = v
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// Makes the messages of this file known, so that an `Any` may hold them.
+pub fn add_common_pb_types(inout types: ProtoTypes) -> Unit {
+  types.add(Money())
+}

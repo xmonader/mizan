@@ -1,0 +1,162 @@
+// The tests of pkg/proto: what the Python protobuf library writes must be read and written back
+// byte for byte, in both forms; the rules of the format; and damaged input.
+//
+//   mizan pkg lock pkg/proto/tests && mizan run pkg/proto/tests
+module main
+
+import check.{Checks}
+import proto.message.{ProtoJsonOptions, ProtoMessage, ProtoTypes}
+import proto.wkt.{proto_add_well_known}
+import proto.wire.{pw_float_bits}
+import pb.shop_pb.{Known, Order, Repeated, Scalars, add_shop_pb_types}
+import pb.common_pb.{add_common_pb_types}
+import pb.old_pb.{Item}
+import vectors.{items, knowns, orders, repeated, scalars}
+import rules.{rules}
+import damage.{damage}
+import std.encoding.{Hex}
+import std.json.{Json}
+
+fn sorted_members(fields: List[(String, Json)]) -> List[(String, Json)] {
+  var out = fields
+  out.sort_by(fn(f) => f.0)
+  out
+}
+
+fn number(j: Json) -> Option[Float64] = match j {
+  JsonInt(n: n) => Some(n.to_float())
+  JsonNum(n: x) => Some(x)
+  _ => None
+}
+
+// Equal, or the same `float`: Python writes six digits of one at least, we as few as tell it.
+fn near(a: Json, b: Json) -> Bool = match (number(a), number(b)) {
+  (Some(x), Some(y)) => x == y or pw_float_bits(x) == pw_float_bits(y)
+  _ => false
+}
+
+// Equal but for the order of members and how a number is written.
+fn same_json(a: Json, b: Json) -> Bool {
+  match a {
+    JsonObj(fields: left) => match b {
+      JsonObj(fields: right) => {
+        if left.len() != right.len() { return false }
+        let x = sorted_members(left)
+        let y = sorted_members(right)
+        for i in 0..<x.len() {
+          if x[i].0 != y[i].0 or not same_json(x[i].1, b: y[i].1) { return false }
+        }
+        true
+      }
+      _ => false
+    }
+    JsonArr(items: left) => match b {
+      JsonArr(items: right) => {
+        if left.len() != right.len() { return false }
+        for i in 0..<left.len() {
+          if not same_json(left[i], b: right[i]) { return false }
+        }
+        true
+      }
+      _ => false
+    }
+    JsonInt(n: _) => near(a, b: b)
+    JsonNum(n: _) => near(a, b: b)
+    _ => a == b
+  }
+}
+
+fn same_text(a: String, b: String) -> Bool = match (Json.parse(a), Json.parse(b)) {
+  (Ok(x), Ok(y)) => same_json(x, b: y)
+  _ => false
+}
+
+fn known_types() -> ProtoTypes {
+  var types = ProtoTypes()
+  proto_add_well_known(inout types)
+  add_common_pb_types(inout types)
+  add_shop_pb_types(inout types)
+  types
+}
+
+// The same bytes, or for a message with maps the same message in as many bytes: the order of the
+// entries of a map is open, and Python has one of its own.
+fn same_wire[T: ProtoMessage + Eq](got: Bytes, want: Bytes, witness: T) -> Bool {
+  if got == want { return true }
+  if got.len() != want.len() { return false }
+  match (T.decode(got), T.decode(want)) {
+    (Ok(a), Ok(b)) => a == b
+    _ => false
+  }
+}
+
+fn against_python[T: ProtoMessage + Eq](
+  inout t: Checks,
+  what: String,
+  list: List[(String, String)],
+  witness: T,
+  whole: Bool = true,
+) {
+  let options = ProtoJsonOptions(types: known_types())
+  var wire = 0
+  var written = 0
+  var read = 0
+  for i in 0..<list.len() {
+    let want = list[i].0
+    let data = match Hex.decode(want) {
+      Ok(d) => d
+      Err(_) => Bytes.empty()
+    }
+    match T.decode(data) {
+      Ok(message) => {
+        if same_wire(message.encode(), want: data, witness: witness) {
+          wire += 1
+        } else {
+          t.that(false, what: "${what} ${i}: written as ${Hex.encode(message.encode())}")
+        }
+        match message.to_json(options: options) {
+          Ok(text) => match (Json.parse(text), Json.parse(list[i].1)) {
+            (Ok(a), Ok(b)) => if same_json(a, b: b) {
+              written += 1
+            } else {
+              t.that(false, what: "${what} ${i}: JSON ${text}, Python ${list[i].1}")
+            }
+            _ => t.that(false, what: "${what} ${i}: not JSON: ${text}")
+          }
+          Err(e) => t.that(false, what: "${what} ${i}: to_json: ${e}")
+        }
+      }
+      Err(e) => t.that(false, what: "${what} ${i}: byte ${e.offset}: ${e.message}")
+    }
+    match T.from_json(list[i].1, options: options) {
+      // What JSON cannot hold, a group or an extension, is missing from the bytes read from it.
+      Ok(message) => if same_wire(message.encode(), want: data, witness: witness) or not whole and message.to_json().is_ok() and same_text(
+        message.to_json().or(""),
+        b: list[i].1,
+      ) {
+        read += 1
+      } else {
+        t.that(
+          false,
+          what: "${what} ${i}: from JSON ${list[i].1} comes ${Hex.encode(message.encode())}, want ${want}",
+        )
+      }
+      Err(e) => t.that(false, what: "${what} ${i}: from_json: ${e} in ${list[i].1}")
+    }
+  }
+  t.eq(wire, want: list.len(), what: "${what}: the same bytes")
+  t.eq(written, want: list.len(), what: "${what}: the same JSON")
+  t.eq(read, want: list.len(), what: "${what}: read from the JSON of Python")
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  against_python(inout t, what: "scalars", list: scalars(), witness: Scalars())
+  against_python(inout t, what: "repeated", list: repeated(), witness: Repeated())
+  against_python(inout t, what: "orders", list: orders(), witness: Order())
+  against_python(inout t, what: "knowns", list: knowns(), witness: Known())
+  against_python(inout t, what: "items", list: items(), witness: Item(), whole: false)
+  rules(inout t)
+  damage(inout t)
+  t.done("proto")
+}

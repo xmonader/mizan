@@ -1,0 +1,21 @@
+syntax = "proto3";
+package library.v1;
+
+import "google/protobuf/timestamp.proto";
+
+message Book {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_LENT = 1;
+  }
+  string title = 1;
+  repeated string authors = 2;
+  int64 isbn = 3;
+  State state = 4;
+  map<string, int32> shelves = 5;
+  oneof borrower {
+    string member = 6;
+    uint32 branch = 7;
+  }
+  google.protobuf.Timestamp due = 8;
+}

@@ -1,0 +1,404 @@
+// The rules of the two formats, each with an example.
+module rules
+
+import check.{Checks}
+import floats.{float_cases}
+import proto.message.{ProtoEnum, ProtoJsonOptions, ProtoMessage, ProtoTypes}
+import proto.wire.{ProtoLimits, pw_float_bits, pw_float_value}
+import proto.wkt.{ProtoAny, ProtoDuration, ProtoTimestamp, ProtoValue, proto_pack, proto_unpack}
+import proto.schema.{ProtoSchema}
+import proto.gen.{ProtoGenOptions, proto_generate}
+import pb.shop_pb.{Order, Order_Line, Order_State, Order_payment, Repeated, Scalars, Known}
+import pb.common_pb.{Color, Money}
+import pb.old_pb.{Item, Level}
+import pb.ed_pb.{Thing, Kind}
+import std.encoding.{Hex}
+
+fn bytes(hex: String) -> Bytes = match Hex.decode(hex) {
+  Ok(b) => b
+  Err(_) => Bytes.empty()
+}
+
+// What reading `hex` as `T` says: the message written again, or the error.
+fn read[T: ProtoMessage](hex: String, witness: T) -> String {
+  match T.decode(bytes(hex)) {
+    Ok(m) => Hex.encode(m.encode())
+    Err(e) => "error at ${e.offset}: ${e.message}"
+  }
+}
+
+fn json[T: ProtoMessage](value: T, options: ProtoJsonOptions = ProtoJsonOptions()) -> String = match value.to_json(
+  options: options,
+) {
+  Ok(text) => text
+  Err(e) => "error: ${e}"
+}
+
+fn from[T: ProtoMessage](text: String, witness: T, options: ProtoJsonOptions = ProtoJsonOptions()) -> String = match T.from_json(
+  text,
+  options: options,
+) {
+  Ok(m) => Hex.encode(m.encode())
+  Err(e) => "error: ${e}"
+}
+
+fn wire(inout t: Checks) {
+  // Fields that are not known are kept and written after the known ones.
+  t.eq(read("18059a0603616263", witness: Scalars()), want: "18059a0603616263", what: "unknown")
+  t.eq(read("9a0603616263" + "1805", witness: Scalars()), want: "18059a0603616263", what: "after")
+  // A group, with another inside, is passed over and kept.
+  t.eq(
+    read("a306" + "0801" + "ab06ac06" + "a406" + "1805", witness: Scalars()),
+    want: "1805a3060801ab06ac06a406",
+    what: "groups",
+  )
+  t.eq(
+    read("a306", witness: Scalars()),
+    want: "error at 2: a group without its end",
+    what: "no end",
+  )
+  t.eq(
+    read("a306ac06", witness: Scalars()),
+    want: "error at 4: the end of another group",
+    what: "ends",
+  )
+  t.eq(
+    read("a406", witness: Scalars()),
+    want: "error at 2: the end of a group that was not begun",
+    what: "end",
+  )
+  // A known number with another wire type is a field that is not known.
+  t.eq(read("1a026869", witness: Scalars()), want: "1a026869", what: "wire type")
+  t.eq(read("00", witness: Scalars()), want: "error at 1: field number 0", what: "number 0")
+  t.eq(
+    read("0e", witness: Scalars()),
+    want: "error at 1: wire type 6 does not exist",
+    what: "wire 6",
+  )
+  t.eq(read("18", witness: Scalars()), want: "error at 1: the data ends too soon", what: "cut")
+  t.eq(
+    read("7205616263", witness: Scalars()),
+    want: "error at 2: a length beyond the end of the data",
+    what: "long",
+  )
+  t.eq(
+    read("18ffffffffffffffffffff01", witness: Scalars()),
+    want: "error at 1: a varint of more than ten bytes",
+    what: "varint",
+  )
+  t.eq(
+    read("7202c328", witness: Scalars()),
+    want: "error at 4: a string that is not UTF-8",
+    what: "utf-8",
+  )
+  // An int32 of ten bytes is cut to 32 bits, a bool is true for any number but 0.
+  t.eq(read("188180808010", witness: Scalars()), want: "1801", what: "32 bits")
+  t.eq(read("6805", witness: Scalars()), want: "6801", what: "bool")
+  // Packed or not, either is read; each field is written as it is declared.
+  t.eq(read("1801180218ac02", witness: Repeated()), want: "1a040102ac02", what: "unpacked")
+  t.eq(
+    read("8a010201028801" + "03", witness: Repeated()),
+    want: "880101880102880103",
+    what: "packed",
+  )
+  // The last value of a scalar counts, a message that comes twice is merged.
+  t.eq(read("18011802", witness: Scalars()), want: "1802", what: "last")
+  t.eq(read("6a050a034555526a021005", witness: Order()), want: "6a070a034555521005", what: "merged")
+  // The last member of a oneof counts.
+  t.eq(read("5a0178" + "6007", witness: Order()), want: "6007", what: "oneof")
+  // A map entry may leave out its key or value, or come twice.
+  t.eq(
+    read("32003204100110023205" + "0a00100310", witness: Order()),
+    want: "error at 15: the data ends too soon",
+    what: "entry cut",
+  )
+  t.eq(read("320032021001", witness: Order()), want: "32040a001001", what: "entry")
+  // Depth and size are limited.
+  var deep = Order()
+  for _ in 0..<200 {
+    deep = Order(replaces: Some(deep))
+  }
+  t.that(Order.decode(deep.encode()).is_err(), what: "200 deep")
+  t.that(
+    Order.decode_with(deep.encode(), limits: ProtoLimits(max_depth: 300)).is_ok(),
+    what: "allowed",
+  )
+  t.that(
+    Order.decode_with(deep.encode(), limits: ProtoLimits(max_size: 10)).is_err(),
+    what: "too big",
+  )
+  t.eq(
+    read("a306".repeat(200), witness: Scalars()),
+    want: "error at 202: nested too deeply",
+    what: "deep groups",
+  )
+  // An open enum keeps a number that it has no name for.
+  t.eq(read("2809", witness: Order()), want: "2809", what: "open enum")
+  // A closed one keeps it among the unknown fields.
+  match Item.decode(bytes("08011809")) {
+    Ok(item) => t.that(
+      item.level.is_none() and item.unknown_fields == bytes("1809"),
+      what: "closed: ${item}",
+    )
+    Err(e) => t.that(false, what: e.message)
+  }
+  t.eq(
+    read("08014209010905", witness: Item()),
+    want: "error at 4: a length beyond the end of the data",
+    what: "cut list",
+  )
+  t.eq(read("0801420301090" + "5", witness: Item()), want: "0801400140054009", what: "closed list")
+  t.eq(
+    read("08014a050a01611009", witness: Item()),
+    want: "08014a050a01611009",
+    what: "closed map value",
+  )
+  t.eq(
+    read("1001", witness: Item()),
+    want: "error at 2: the required field `id` is not set",
+    what: "required",
+  )
+  t.eq(
+    read("080152021001", witness: Item()),
+    want: "error at 6: the required field `id` is not set",
+    what: "inner",
+  )
+  // Editions: presence and packing by features.
+  t.eq(Hex.encode(Thing(implicit: 0, explicit: Some(0)).encode()), want: "1000", what: "presence")
+  t.eq(
+    Hex.encode(Thing(packed: [1, 2], expanded: [1, 2]).encode()),
+    want: "1a02010220012002",
+    what: "packing",
+  )
+  t.eq(read("2809", witness: Thing()), want: "2809", what: "closed by a feature")
+}
+
+fn floats(inout t: Checks) {
+  var right = 0
+  let cases = float_cases()
+  for c in cases {
+    let got = pw_float_bits(Float64.from_bits(c.0))
+    if got == c.1 and pw_float_bits(pw_float_value(c.1)) == c.1 {
+      right += 1
+    } else {
+      t.that(false, what: "float of ${c.0}: ${got}, want ${c.1}")
+    }
+  }
+  t.eq(right, want: cases.len(), what: "floats as C rounds them")
+}
+
+fn mapping(inout t: Checks) {
+  t.eq(json(Scalars()), want: "{}", what: "nothing set")
+  t.eq(
+    json(Money(currency: "EUR"), options: ProtoJsonOptions(emit_defaults: true)),
+    want: "{\"currency\":\"EUR\",\"units\":\"0\",\"nanos\":0}",
+    what: "defaults",
+  )
+  t.eq(
+    json(Order(explicit_json: 1, priority: Some(0))),
+    want: "{\"priority\":0,\"RenamedInJSON\":1}",
+    what: "names",
+  )
+  t.eq(
+    json(Order(explicit_json: 1), options: ProtoJsonOptions(proto_names: true)),
+    want: "{\"explicit_json\":1}",
+    what: "proto names",
+  )
+  t.eq(
+    json(Order(state: Order_State_PAID), options: ProtoJsonOptions(enum_numbers: true)),
+    want: "{\"state\":1}",
+    what: "numbers",
+  )
+  t.eq(from("{\"state\":\"STATE_SETTLED\"}", witness: Order()), want: "1801", what: "alias")
+  t.eq(from("{\"state\":7}", witness: Order()), want: "1807", what: "number")
+  t.eq(
+    from("{\"state\":\"NO\"}", witness: Order()),
+    want: "error: `state`: no value `NO` in this enum",
+    what: "enum name",
+  )
+  let lax = ProtoJsonOptions(ignore_unknown: true)
+  t.eq(
+    from("{\"state\":\"NO\",\"x\":1,\"id\":\"a\"}", witness: Order(), options: lax),
+    want: "0a0161",
+    what: "ignored",
+  )
+  t.eq(
+    from("{\"x\":1}", witness: Order()),
+    want: "error: no field `x` in shop.Order",
+    what: "unknown member",
+  )
+  t.eq(from("{\"id\":null,\"lines\":null}", witness: Order()), want: "", what: "null")
+  t.eq(
+    from("{\"id\":\"a\",\"id\":\"b\"}", witness: Order()),
+    want: "error: the field `id` is given twice",
+    what: "twice",
+  )
+  t.eq(
+    from("{\"by_position\":{},\"byPosition\":{}}", witness: Order()),
+    want: "error: the field `byPosition` is given twice",
+    what: "both names",
+  )
+  t.eq(
+    from("{\"card\":\"1\",\"account\":2}", witness: Order()),
+    want: "error: `account`: another member of the oneof is set",
+    what: "oneof",
+  )
+  t.eq(from("{\"card\":null,\"account\":2}", witness: Order()), want: "6002", what: "null member")
+  t.eq(
+    from("{\"priority\":1.5}", witness: Order()),
+    want: "error: `priority`: expected a whole number of 64 bits",
+    what: "fraction",
+  )
+  t.eq(from("{\"priority\":\"1e2\"}", witness: Order()), want: "7864", what: "exponent")
+  t.that(from("{\"priority\":2147483648}", witness: Order()).starts_with("error"), what: "range")
+  t.that(from("{\"priority\":\" 1\"}", witness: Order()).starts_with("error"), what: "blank")
+  t.that(from("{\"fUint32\":-1}", witness: Scalars()).starts_with("error"), what: "negative")
+  t.eq(
+    from("{\"fUint64\":\"18446744073709551615\"}", witness: Scalars()),
+    want: "30ffffffffffffffffff01",
+    what: "u64",
+  )
+  t.eq(from("{\"fBytes\":\"-_8\"}", witness: Scalars()), want: "7a02fbff", what: "url base64")
+  t.eq(from("{\"fDouble\":\"NaN\"}", witness: Scalars()).slice(0, 2), want: "09", what: "NaN")
+  t.that(from("{\"fFloat\":3.5e38}", witness: Scalars()).starts_with("error"), what: "float range")
+  t.eq(
+    from("{\"lines\":[null]}", witness: Order()),
+    want: "error: `lines`: expected an object",
+    what: "null element",
+  )
+  t.eq(from("[]", witness: Order()), want: "error: expected an object", what: "not an object")
+  t.that(from("{", witness: Order()).starts_with("error: not JSON"), what: "not JSON")
+}
+
+fn known(inout t: Checks) {
+  let time = ProtoTimestamp(seconds: 1, nanos: 5000)
+  t.eq(json(time), want: "\"1970-01-01T00:00:01.000005Z\"", what: "time")
+  t.eq(
+    from("\"1970-01-01T01:00:01.000005+01:00\"", witness: ProtoTimestamp()),
+    want: Hex.encode(time.encode()),
+    what: "offset",
+  )
+  for bad in [
+    "1970-01-01t00:00:01Z",
+    "1970-02-30T00:00:00Z",
+    "1970-01-01T00:00:00",
+    "0000-01-01T00:00:00Z",
+    "1970-01-01T00:00:00.1234567890Z",
+  ] {
+    t.that(from("\"${bad}\"", witness: ProtoTimestamp()).starts_with("error"), what: bad)
+  }
+  t.eq(json(ProtoDuration(nanos: -500000000)), want: "\"-0.500s\"", what: "duration")
+  t.that(json(ProtoDuration(seconds: 1, nanos: -1)).starts_with("error"), what: "signs")
+  for bad in ["1", "s", "1.s", "315576000001s", "+1s"] {
+    t.that(from("\"${bad}\"", witness: ProtoDuration()).starts_with("error"), what: bad)
+  }
+  t.that(json(ProtoValue()).starts_with("error"), what: "a Value of nothing")
+  t.eq(from("null", witness: ProtoValue()), want: "0800", what: "a null Value")
+  t.eq(json(Known(mask: None)), want: "{}", what: "no mask")
+  t.that(from("{\"mask\":\"a_b\"}", witness: Known()).starts_with("error"), what: "mask")
+  var types = ProtoTypes()
+  types.add(Money())
+  let options = ProtoJsonOptions(types: types)
+  let packed = proto_pack(Money(currency: "EUR"))
+  t.eq(
+    json(packed, options: options),
+    want: "{\"@type\":\"type.googleapis.com/shop.common.Money\",\"currency\":\"EUR\"}",
+    what: "any",
+  )
+  t.eq(
+    from(json(packed, options: options), witness: ProtoAny(), options: options),
+    want: Hex.encode(packed.encode()),
+    what: "any back",
+  )
+  t.that(json(packed).starts_with("error"), what: "a type that is not known")
+  match proto_unpack[Money](packed) {
+    Some(Ok(m)) => t.eq(m.currency, want: "EUR", what: "unpack")
+    _ => t.that(false, what: "unpack")
+  }
+}
+
+fn parsed(source: String) -> String {
+  var schema = ProtoSchema()
+  match schema.add("t.proto", source: source) {
+    Ok(_) => ()
+    Err(e) => return e.text()
+  }
+  match schema.link() {
+    Ok(_) => "ok ${schema.messages.len()} ${schema.enums.len()} ${schema.services.len()}"
+    Err(e) => e.text()
+  }
+}
+
+fn schemas(inout t: Checks) {
+  t.eq(
+    parsed(
+      "syntax = 'proto3'; package a.b; message M { .a.b.M m = 1; b.E e = 2; } enum E { X = 0; }",
+    ),
+    want: "ok 1 1 0",
+    what: "scopes",
+  )
+  t.eq(
+    parsed("message M { optional int32 x = 0x10 [(a.b).c = { d: [1, 2] }, default = -1]; }"),
+    want: "ok 1 0 0",
+    what: "options",
+  )
+  t.eq(
+    parsed("syntax = \"proto3\"; message message { message message = 1; } /* c */ // c"),
+    want: "ok 1 0 0",
+    what: "keywords",
+  )
+  t.eq(
+    parsed("syntax = 'proto4';"),
+    want: "t.proto:1: the syntax `proto4` is not known",
+    what: "syntax",
+  )
+  t.eq(
+    parsed("message M {\n  int32 a = 1\n}"),
+    want: "t.proto:3: expected `;`, found `}`",
+    what: "semicolon",
+  )
+  t.eq(
+    parsed("message M { optional int32 a = 19000; }"),
+    want: "t.proto:1: 19000 cannot be the number of a field",
+    what: "reserved numbers",
+  )
+  t.eq(
+    parsed("message M { optional int32 a = 1; optional int32 b = 1; }"),
+    want: "t.proto:1: the number 1 is used twice",
+    what: "number twice",
+  )
+  t.eq(
+    parsed("message M { optional N n = 1; }"),
+    want: "t.proto:1: the type `N` is not declared",
+    what: "no type",
+  )
+  t.eq(
+    parsed("syntax = 'proto3'; enum E { A = 1; }"),
+    want: "t.proto:1: the first value of an open enum must be 0",
+    what: "first value",
+  )
+  t.eq(parsed("message M {"), want: "t.proto:1: a message without its end", what: "end")
+  t.eq(
+    parsed("message M { ".repeat(40)),
+    want: "t.proto:1: messages nested more than 32 deep",
+    what: "deep",
+  )
+  t.eq(parsed("option a = \"x"), want: "t.proto:1: a string without its end", what: "string")
+  t.eq(
+    parsed("import \"other.proto\";"),
+    want: "other.proto:0: this import has not been read",
+    what: "import",
+  )
+  var schema = ProtoSchema()
+  let _ = schema.add("a.proto", source: "message A_B { } message A { message B { } }")
+  let _ = schema.link()
+  t.that(proto_generate(schema, files: ["a.proto"]).is_err(), what: "two types of one name")
+}
+
+pub fn rules(inout t: Checks) -> Unit {
+  wire(inout t)
+  floats(inout t)
+  mapping(inout t)
+  known(inout t)
+  schemas(inout t)
+}

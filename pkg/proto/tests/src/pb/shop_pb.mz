@@ -1,0 +1,1804 @@
+// Written by pkg/proto from `shop.proto`. Do not edit.
+module pb.shop_pb
+
+import proto.message.{ProtoEnum, ProtoJson, ProtoJsonIn, ProtoMessage, ProtoTypes, proto_from_bool, proto_from_bytes, proto_from_double, proto_from_enum, proto_from_float, proto_from_int32, proto_from_int64, proto_from_string, proto_from_uint32, proto_from_uint64, proto_json_array, proto_json_bool, proto_json_bytes, proto_json_double, proto_json_enum, proto_json_float, proto_json_int32, proto_json_int64, proto_json_map, proto_json_string, proto_json_uint32, proto_json_uint64, proto_key_bool, proto_key_int32, proto_key_uint64, proto_read, proto_unknown_entry, proto_write}
+import proto.wire.{ProtoError, ProtoReader, ProtoTag, ProtoWriter}
+import proto.wkt.{ProtoAny, ProtoBoolValue, ProtoBytesValue, ProtoDoubleValue, ProtoDuration, ProtoFieldMask, ProtoInt64Value, ProtoListValue, ProtoStringValue, ProtoStruct, ProtoTimestamp, ProtoValue, ProtoNullValue}
+import std.json.{Json}
+import pb.common_pb.{Color, Money}
+
+// shop.Order.State
+pub enum Order_State {
+  Order_State_NEW
+  Order_State_PAID
+  Order_State_SENT
+  Order_State_Unrecognized(n: Int32)
+}
+
+impl ProtoEnum for Order_State {
+  fn number(self) -> Int32 {
+    match self {
+      Order_State_NEW => 0
+      Order_State_PAID => 1
+      Order_State_SENT => 2
+      Order_State_Unrecognized(n: n) => n
+    }
+  }
+
+  fn name(self) -> Option[String] {
+    match self {
+      Order_State_NEW => Some("STATE_NEW")
+      Order_State_PAID => Some("STATE_PAID")
+      Order_State_SENT => Some("STATE_SENT")
+      Order_State_Unrecognized(n: _) => None
+    }
+  }
+
+  fn of_number(n: Int32) -> Option[Self] {
+    match n {
+      0 => Some(Order_State_NEW)
+      1 => Some(Order_State_PAID)
+      2 => Some(Order_State_SENT)
+      _ => Some(Order_State_Unrecognized(n: n))
+    }
+  }
+
+  fn of_name(name: String) -> Option[Self] {
+    match name {
+      "STATE_NEW" => Some(Order_State_NEW)
+      "STATE_PAID" => Some(Order_State_PAID)
+      "STATE_SETTLED" => Some(Order_State_PAID)
+      "STATE_SENT" => Some(Order_State_SENT)
+      _ => None
+    }
+  }
+}
+
+// shop.Scalars
+pub record Scalars {
+  pub f_double: Float64 = 0.0
+  pub f_float: Float64 = 0.0
+  pub f_int32: Int32 = 0
+  pub f_int64: Int64 = 0
+  pub f_uint32: UInt32 = 0
+  pub f_uint64: UInt64 = 0
+  pub f_sint32: Int32 = 0
+  pub f_sint64: Int64 = 0
+  pub f_fixed32: UInt32 = 0
+  pub f_fixed64: UInt64 = 0
+  pub f_sfixed32: Int32 = 0
+  pub f_sfixed64: Int64 = 0
+  pub f_bool: Bool = false
+  pub f_string: String = ""
+  pub f_bytes: Bytes = Bytes.empty()
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Scalars {
+  fn proto_name() -> String = "shop.Scalars"
+
+  fn proto_new() -> Self = Scalars()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    if self.f_double.to_bits() != 0 { out.double(1, value: self.f_double) }
+    if self.f_float.to_bits() != 0 { out.float(2, value: self.f_float) }
+    if self.f_int32 != 0 { out.int32(3, value: self.f_int32) }
+    if self.f_int64 != 0 { out.int64(4, value: self.f_int64) }
+    if self.f_uint32 != 0 { out.uint32(5, value: self.f_uint32) }
+    if self.f_uint64 != 0 { out.uint64(6, value: self.f_uint64) }
+    if self.f_sint32 != 0 { out.sint32(7, value: self.f_sint32) }
+    if self.f_sint64 != 0 { out.sint64(8, value: self.f_sint64) }
+    if self.f_fixed32 != 0 { out.fixed32(9, value: self.f_fixed32) }
+    if self.f_fixed64 != 0 { out.fixed64(10, value: self.f_fixed64) }
+    if self.f_sfixed32 != 0 { out.sfixed32(11, value: self.f_sfixed32) }
+    if self.f_sfixed64 != 0 { out.sfixed64(12, value: self.f_sfixed64) }
+    if self.f_bool { out.bool(13, value: self.f_bool) }
+    if self.f_string != "" { out.string(14, value: self.f_string) }
+    if not self.f_bytes.is_empty() { out.bytes(15, value: self.f_bytes) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      9 => { self.f_double = input.double()? }
+      21 => { self.f_float = input.float()? }
+      24 => { self.f_int32 = input.int32()? }
+      32 => { self.f_int64 = input.int64()? }
+      40 => { self.f_uint32 = input.uint32()? }
+      48 => { self.f_uint64 = input.uint64()? }
+      56 => { self.f_sint32 = input.sint32()? }
+      64 => { self.f_sint64 = input.sint64()? }
+      77 => { self.f_fixed32 = input.fixed32()? }
+      81 => { self.f_fixed64 = input.fixed64()? }
+      93 => { self.f_sfixed32 = input.sfixed32()? }
+      97 => { self.f_sfixed64 = input.sfixed64()? }
+      104 => { self.f_bool = input.bool()? }
+      114 => { self.f_string = input.string()? }
+      122 => { self.f_bytes = input.bytes()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or self.f_double.to_bits() != 0 {
+      out.put("f_double", json_name: "fDouble", value: proto_json_double(self.f_double))
+    }
+    if out.options.emit_defaults or self.f_float.to_bits() != 0 {
+      out.put("f_float", json_name: "fFloat", value: proto_json_float(self.f_float))
+    }
+    if out.options.emit_defaults or self.f_int32 != 0 {
+      out.put("f_int32", json_name: "fInt32", value: proto_json_int32(self.f_int32))
+    }
+    if out.options.emit_defaults or self.f_int64 != 0 {
+      out.put("f_int64", json_name: "fInt64", value: proto_json_int64(self.f_int64))
+    }
+    if out.options.emit_defaults or self.f_uint32 != 0 {
+      out.put("f_uint32", json_name: "fUint32", value: proto_json_uint32(self.f_uint32))
+    }
+    if out.options.emit_defaults or self.f_uint64 != 0 {
+      out.put("f_uint64", json_name: "fUint64", value: proto_json_uint64(self.f_uint64))
+    }
+    if out.options.emit_defaults or self.f_sint32 != 0 {
+      out.put("f_sint32", json_name: "fSint32", value: proto_json_int32(self.f_sint32))
+    }
+    if out.options.emit_defaults or self.f_sint64 != 0 {
+      out.put("f_sint64", json_name: "fSint64", value: proto_json_int64(self.f_sint64))
+    }
+    if out.options.emit_defaults or self.f_fixed32 != 0 {
+      out.put("f_fixed32", json_name: "fFixed32", value: proto_json_uint32(self.f_fixed32))
+    }
+    if out.options.emit_defaults or self.f_fixed64 != 0 {
+      out.put("f_fixed64", json_name: "fFixed64", value: proto_json_uint64(self.f_fixed64))
+    }
+    if out.options.emit_defaults or self.f_sfixed32 != 0 {
+      out.put("f_sfixed32", json_name: "fSfixed32", value: proto_json_int32(self.f_sfixed32))
+    }
+    if out.options.emit_defaults or self.f_sfixed64 != 0 {
+      out.put("f_sfixed64", json_name: "fSfixed64", value: proto_json_int64(self.f_sfixed64))
+    }
+    if out.options.emit_defaults or self.f_bool {
+      out.put("f_bool", json_name: "fBool", value: proto_json_bool(self.f_bool))
+    }
+    if out.options.emit_defaults or self.f_string != "" {
+      out.put("f_string", json_name: "fString", value: proto_json_string(self.f_string))
+    }
+    if out.options.emit_defaults or not self.f_bytes.is_empty() {
+      out.put("f_bytes", json_name: "fBytes", value: proto_json_bytes(self.f_bytes))
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "fDouble" => 1
+      "f_double" => 1
+      "fFloat" => 2
+      "f_float" => 2
+      "fInt32" => 3
+      "f_int32" => 3
+      "fInt64" => 4
+      "f_int64" => 4
+      "fUint32" => 5
+      "f_uint32" => 5
+      "fUint64" => 6
+      "f_uint64" => 6
+      "fSint32" => 7
+      "f_sint32" => 7
+      "fSint64" => 8
+      "f_sint64" => 8
+      "fFixed32" => 9
+      "f_fixed32" => 9
+      "fFixed64" => 10
+      "f_fixed64" => 10
+      "fSfixed32" => 11
+      "f_sfixed32" => 11
+      "fSfixed64" => 12
+      "f_sfixed64" => 12
+      "fBool" => 13
+      "f_bool" => 13
+      "fString" => 14
+      "f_string" => 14
+      "fBytes" => 15
+      "f_bytes" => 15
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_double(value)?
+          self.f_double = v
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          let v = proto_from_float(value)?
+          self.f_float = v
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.f_int32 = v
+        }
+      }
+      4 => {
+        if not value.is_null() {
+          let v = proto_from_int64(value)?
+          self.f_int64 = v
+        }
+      }
+      5 => {
+        if not value.is_null() {
+          let v = proto_from_uint32(value)?
+          self.f_uint32 = v
+        }
+      }
+      6 => {
+        if not value.is_null() {
+          let v = proto_from_uint64(value)?
+          self.f_uint64 = v
+        }
+      }
+      7 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.f_sint32 = v
+        }
+      }
+      8 => {
+        if not value.is_null() {
+          let v = proto_from_int64(value)?
+          self.f_sint64 = v
+        }
+      }
+      9 => {
+        if not value.is_null() {
+          let v = proto_from_uint32(value)?
+          self.f_fixed32 = v
+        }
+      }
+      10 => {
+        if not value.is_null() {
+          let v = proto_from_uint64(value)?
+          self.f_fixed64 = v
+        }
+      }
+      11 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.f_sfixed32 = v
+        }
+      }
+      12 => {
+        if not value.is_null() {
+          let v = proto_from_int64(value)?
+          self.f_sfixed64 = v
+        }
+      }
+      13 => {
+        if not value.is_null() {
+          let v = proto_from_bool(value)?
+          self.f_bool = v
+        }
+      }
+      14 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.f_string = v
+        }
+      }
+      15 => {
+        if not value.is_null() {
+          let v = proto_from_bytes(value)?
+          self.f_bytes = v
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// shop.Repeated
+pub record Repeated {
+  pub r_double: List[Float64] = []
+  pub r_float: List[Float64] = []
+  pub r_int32: List[Int32] = []
+  pub r_int64: List[Int64] = []
+  pub r_uint32: List[UInt32] = []
+  pub r_uint64: List[UInt64] = []
+  pub r_sint32: List[Int32] = []
+  pub r_sint64: List[Int64] = []
+  pub r_fixed32: List[UInt32] = []
+  pub r_fixed64: List[UInt64] = []
+  pub r_sfixed32: List[Int32] = []
+  pub r_sfixed64: List[Int64] = []
+  pub r_bool: List[Bool] = []
+  pub r_string: List[String] = []
+  pub r_bytes: List[Bytes] = []
+  pub r_color: List[Color] = []
+  pub unpacked: List[Int32] = []
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Repeated {
+  fn proto_name() -> String = "shop.Repeated"
+
+  fn proto_new() -> Self = Repeated()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    out.packed_double(1, values: self.r_double)
+    out.packed_float(2, values: self.r_float)
+    out.packed_int32(3, values: self.r_int32)
+    out.packed_int64(4, values: self.r_int64)
+    out.packed_uint32(5, values: self.r_uint32)
+    out.packed_uint64(6, values: self.r_uint64)
+    out.packed_sint32(7, values: self.r_sint32)
+    out.packed_sint64(8, values: self.r_sint64)
+    out.packed_fixed32(9, values: self.r_fixed32)
+    out.packed_fixed64(10, values: self.r_fixed64)
+    out.packed_sfixed32(11, values: self.r_sfixed32)
+    out.packed_sfixed64(12, values: self.r_sfixed64)
+    out.packed_bool(13, values: self.r_bool)
+    for v in self.r_string {
+      out.string(14, value: v)
+    }
+    for v in self.r_bytes {
+      out.bytes(15, value: v)
+    }
+    out.packed_int32(16, values: self.r_color.map(fn(v) => v.number()))
+    for v in self.unpacked {
+      out.int32(17, value: v)
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      9 => self.r_double.push(input.double()?)
+      10 => input.packed_double(inout self.r_double)?
+      21 => self.r_float.push(input.float()?)
+      18 => input.packed_float(inout self.r_float)?
+      24 => self.r_int32.push(input.int32()?)
+      26 => input.packed_int32(inout self.r_int32)?
+      32 => self.r_int64.push(input.int64()?)
+      34 => input.packed_int64(inout self.r_int64)?
+      40 => self.r_uint32.push(input.uint32()?)
+      42 => input.packed_uint32(inout self.r_uint32)?
+      48 => self.r_uint64.push(input.uint64()?)
+      50 => input.packed_uint64(inout self.r_uint64)?
+      56 => self.r_sint32.push(input.sint32()?)
+      58 => input.packed_sint32(inout self.r_sint32)?
+      64 => self.r_sint64.push(input.sint64()?)
+      66 => input.packed_sint64(inout self.r_sint64)?
+      77 => self.r_fixed32.push(input.fixed32()?)
+      74 => input.packed_fixed32(inout self.r_fixed32)?
+      81 => self.r_fixed64.push(input.fixed64()?)
+      82 => input.packed_fixed64(inout self.r_fixed64)?
+      93 => self.r_sfixed32.push(input.sfixed32()?)
+      90 => input.packed_sfixed32(inout self.r_sfixed32)?
+      97 => self.r_sfixed64.push(input.sfixed64()?)
+      98 => input.packed_sfixed64(inout self.r_sfixed64)?
+      104 => self.r_bool.push(input.bool()?)
+      106 => input.packed_bool(inout self.r_bool)?
+      114 => self.r_string.push(input.string()?)
+      122 => self.r_bytes.push(input.bytes()?)
+      128 => {
+        let number = input.int32()?
+        let found: Option[Color] = Color.of_number(number)
+        match found {
+          Some(v) => self.r_color.push(v)
+          None => ()
+        }
+      }
+      130 => {
+        let outer = input.enter()?
+        while not input.done() {
+          let number = input.int32()?
+          let found: Option[Color] = Color.of_number(number)
+          match found {
+            Some(v) => self.r_color.push(v)
+            None => ()
+          }
+        }
+        input.leave(outer)
+      }
+      136 => self.unpacked.push(input.int32()?)
+      138 => input.packed_int32(inout self.unpacked)?
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or not self.r_double.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_double {
+        items.push(proto_json_double(v))
+      }
+      out.put("r_double", json_name: "rDouble", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_float.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_float {
+        items.push(proto_json_float(v))
+      }
+      out.put("r_float", json_name: "rFloat", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_int32.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_int32 {
+        items.push(proto_json_int32(v))
+      }
+      out.put("r_int32", json_name: "rInt32", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_int64.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_int64 {
+        items.push(proto_json_int64(v))
+      }
+      out.put("r_int64", json_name: "rInt64", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_uint32.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_uint32 {
+        items.push(proto_json_uint32(v))
+      }
+      out.put("r_uint32", json_name: "rUint32", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_uint64.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_uint64 {
+        items.push(proto_json_uint64(v))
+      }
+      out.put("r_uint64", json_name: "rUint64", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_sint32.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_sint32 {
+        items.push(proto_json_int32(v))
+      }
+      out.put("r_sint32", json_name: "rSint32", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_sint64.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_sint64 {
+        items.push(proto_json_int64(v))
+      }
+      out.put("r_sint64", json_name: "rSint64", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_fixed32.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_fixed32 {
+        items.push(proto_json_uint32(v))
+      }
+      out.put("r_fixed32", json_name: "rFixed32", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_fixed64.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_fixed64 {
+        items.push(proto_json_uint64(v))
+      }
+      out.put("r_fixed64", json_name: "rFixed64", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_sfixed32.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_sfixed32 {
+        items.push(proto_json_int32(v))
+      }
+      out.put("r_sfixed32", json_name: "rSfixed32", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_sfixed64.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_sfixed64 {
+        items.push(proto_json_int64(v))
+      }
+      out.put("r_sfixed64", json_name: "rSfixed64", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_bool.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_bool {
+        items.push(proto_json_bool(v))
+      }
+      out.put("r_bool", json_name: "rBool", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_string.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_string {
+        items.push(proto_json_string(v))
+      }
+      out.put("r_string", json_name: "rString", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_bytes.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_bytes {
+        items.push(proto_json_bytes(v))
+      }
+      out.put("r_bytes", json_name: "rBytes", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.r_color.is_empty() {
+      var items: List[Json] = []
+      for v in self.r_color {
+        items.push(proto_json_enum(v, options: out.options))
+      }
+      out.put("r_color", json_name: "rColor", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.unpacked.is_empty() {
+      var items: List[Json] = []
+      for v in self.unpacked {
+        items.push(proto_json_int32(v))
+      }
+      out.put("unpacked", json_name: "unpacked", value: JsonArr(items: items))
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "rDouble" => 1
+      "r_double" => 1
+      "rFloat" => 2
+      "r_float" => 2
+      "rInt32" => 3
+      "r_int32" => 3
+      "rInt64" => 4
+      "r_int64" => 4
+      "rUint32" => 5
+      "r_uint32" => 5
+      "rUint64" => 6
+      "r_uint64" => 6
+      "rSint32" => 7
+      "r_sint32" => 7
+      "rSint64" => 8
+      "r_sint64" => 8
+      "rFixed32" => 9
+      "r_fixed32" => 9
+      "rFixed64" => 10
+      "r_fixed64" => 10
+      "rSfixed32" => 11
+      "r_sfixed32" => 11
+      "rSfixed64" => 12
+      "r_sfixed64" => 12
+      "rBool" => 13
+      "r_bool" => 13
+      "rString" => 14
+      "r_string" => 14
+      "rBytes" => 15
+      "r_bytes" => 15
+      "rColor" => 16
+      "r_color" => 16
+      "unpacked" => 17
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_double(element)?
+            self.r_double.push(v)
+          }
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_float(element)?
+            self.r_float.push(v)
+          }
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.r_int32.push(v)
+          }
+        }
+      }
+      4 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int64(element)?
+            self.r_int64.push(v)
+          }
+        }
+      }
+      5 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_uint32(element)?
+            self.r_uint32.push(v)
+          }
+        }
+      }
+      6 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_uint64(element)?
+            self.r_uint64.push(v)
+          }
+        }
+      }
+      7 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.r_sint32.push(v)
+          }
+        }
+      }
+      8 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int64(element)?
+            self.r_sint64.push(v)
+          }
+        }
+      }
+      9 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_uint32(element)?
+            self.r_fixed32.push(v)
+          }
+        }
+      }
+      10 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_uint64(element)?
+            self.r_fixed64.push(v)
+          }
+        }
+      }
+      11 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.r_sfixed32.push(v)
+          }
+        }
+      }
+      12 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int64(element)?
+            self.r_sfixed64.push(v)
+          }
+        }
+      }
+      13 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_bool(element)?
+            self.r_bool.push(v)
+          }
+        }
+      }
+      14 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_string(element)?
+            self.r_string.push(v)
+          }
+        }
+      }
+      15 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_bytes(element)?
+            self.r_bytes.push(v)
+          }
+        }
+      }
+      16 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let found: Option[Color] = proto_from_enum(element, input: input)?
+            match found {
+              Some(v) => self.r_color.push(v)
+              None => ()
+            }
+          }
+        }
+      }
+      17 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.unpacked.push(v)
+          }
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// shop.Order
+pub record Order {
+  pub id: String = ""
+  pub lines: List[Order_Line] = []
+  pub state: Order_State = Order_State_NEW
+  pub color: Color = Color_UNSPECIFIED
+  pub tags: Map[String, Int64] = Map.empty()
+  pub by_position: Map[Int32, Order_Line] = Map.empty()
+  pub flags: Map[Bool, Color] = Map.empty()
+  pub blobs: Map[UInt64, Bytes] = Map.empty()
+  pub weights: Map[Int32, Float64] = Map.empty()
+  pub payment: Option[Order_payment] = None
+  pub priority: Option[Int32] = None
+  pub note: Option[String] = None
+  pub replaces: Option[Order] = None
+  pub type_: String = ""
+  pub explicit_json: Int32 = 0
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+pub enum Order_payment {
+  Order_payment_card(value: String)
+  Order_payment_account(value: Int64)
+  Order_payment_cash(value: Money)
+  Order_payment_voucher(value: Color)
+}
+
+impl ProtoMessage for Order {
+  fn proto_name() -> String = "shop.Order"
+
+  fn proto_new() -> Self = Order()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    if self.id != "" { out.string(1, value: self.id) }
+    for v in self.lines {
+      proto_write(v, out: inout out, number: 2)
+    }
+    if self.state.number() != 0 { out.int32(3, value: self.state.number()) }
+    if self.color.number() != 0 { out.int32(5, value: self.color.number()) }
+    for pair in self.tags.entries() {
+      var entry = ProtoWriter.new()
+      entry.string(1, value: pair.0)
+      entry.int64(2, value: pair.1)
+      out.bytes(6, value: entry.data)
+    }
+    for pair in self.by_position.entries() {
+      var entry = ProtoWriter.new()
+      entry.int32(1, value: pair.0)
+      proto_write(pair.1, out: inout entry, number: 2)
+      out.bytes(7, value: entry.data)
+    }
+    for pair in self.flags.entries() {
+      var entry = ProtoWriter.new()
+      entry.bool(1, value: pair.0)
+      entry.int32(2, value: pair.1.number())
+      out.bytes(8, value: entry.data)
+    }
+    for pair in self.blobs.entries() {
+      var entry = ProtoWriter.new()
+      entry.uint64(1, value: pair.0)
+      entry.bytes(2, value: pair.1)
+      out.bytes(9, value: entry.data)
+    }
+    for pair in self.weights.entries() {
+      var entry = ProtoWriter.new()
+      entry.sint32(1, value: pair.0)
+      entry.double(2, value: pair.1)
+      out.bytes(10, value: entry.data)
+    }
+    match self.payment {
+      Some(Order_payment_card(value: v)) => out.string(11, value: v)
+      _ => ()
+    }
+    match self.payment {
+      Some(Order_payment_account(value: v)) => out.int64(12, value: v)
+      _ => ()
+    }
+    match self.payment {
+      Some(Order_payment_cash(value: v)) => proto_write(v, out: inout out, number: 13)
+      _ => ()
+    }
+    match self.payment {
+      Some(Order_payment_voucher(value: v)) => out.int32(14, value: v.number())
+      _ => ()
+    }
+    match self.priority {
+      Some(v) => out.int32(15, value: v)
+      None => ()
+    }
+    match self.note {
+      Some(v) => out.string(16, value: v)
+      None => ()
+    }
+    match self.replaces {
+      Some(v) => proto_write(v, out: inout out, number: 17)
+      None => ()
+    }
+    if self.type_ != "" { out.string(18, value: self.type_) }
+    if self.explicit_json != 0 { out.int32(19, value: self.explicit_json) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.id = input.string()? }
+      18 => {
+        var item = Order_Line()
+        proto_read(inout item, input: inout input)?
+        self.lines.push(item)
+      }
+      24 => {
+        let number = input.int32()?
+        let found: Option[Order_State] = Order_State.of_number(number)
+        match found {
+          Some(v) => { self.state = v }
+          None => ()
+        }
+      }
+      40 => {
+        let number = input.int32()?
+        let found: Option[Color] = Color.of_number(number)
+        match found {
+          Some(v) => { self.color = v }
+          None => ()
+        }
+      }
+      50 => {
+        let start = input.at
+        let outer = input.enter()?
+        var key: String = ""
+        var item: Int64 = 0
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            10 => { key = input.string()? }
+            16 => { item = input.int64()? }
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        self.tags.insert(key, item)
+      }
+      58 => {
+        let start = input.at
+        let outer = input.enter()?
+        var key: Int32 = 0
+        var item: Order_Line = Order_Line()
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            8 => { key = input.int32()? }
+            18 => proto_read(inout item, input: inout input)?
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        self.by_position.insert(key, item)
+      }
+      66 => {
+        let start = input.at
+        let outer = input.enter()?
+        var key: Bool = false
+        var number: Int32 = 0
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            8 => { key = input.bool()? }
+            16 => { number = input.int32()? }
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        let found: Option[Color] = Color.of_number(number)
+        match found {
+          Some(v) => self.flags.insert(key, v)
+          None => proto_unknown_entry(
+            inout self.unknown_fields,
+            number: 8,
+            data: input.data,
+            lo: start,
+            hi: input.at,
+          )
+        }
+      }
+      74 => {
+        let start = input.at
+        let outer = input.enter()?
+        var key: UInt64 = 0
+        var item: Bytes = Bytes.empty()
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            8 => { key = input.uint64()? }
+            18 => { item = input.bytes()? }
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        self.blobs.insert(key, item)
+      }
+      82 => {
+        let start = input.at
+        let outer = input.enter()?
+        var key: Int32 = 0
+        var item: Float64 = 0.0
+        while not input.done() {
+          let inner = input.tag()?
+          match inner.number * 8 + inner.wire {
+            8 => { key = input.sint32()? }
+            17 => { item = input.double()? }
+            _ => input.skip(inner)?
+          }
+        }
+        input.leave(outer)
+        self.weights.insert(key, item)
+      }
+      90 => { self.payment = Some(Order_payment_card(value: input.string()?)) }
+      96 => { self.payment = Some(Order_payment_account(value: input.int64()?)) }
+      106 => {
+        var item = match self.payment {
+          Some(Order_payment_cash(value: v)) => v
+          _ => Money()
+        }
+        self.payment = None
+        proto_read(inout item, input: inout input)?
+        self.payment = Some(Order_payment_cash(value: item))
+      }
+      112 => {
+        let number = input.int32()?
+        let found: Option[Color] = Color.of_number(number)
+        match found {
+          Some(v) => { self.payment = Some(Order_payment_voucher(value: v)) }
+          None => ()
+        }
+      }
+      120 => { self.priority = Some(input.int32()?) }
+      130 => { self.note = Some(input.string()?) }
+      138 => {
+        var item = self.replaces.or(Order())
+        self.replaces = None
+        proto_read(inout item, input: inout input)?
+        self.replaces = Some(item)
+      }
+      146 => { self.type_ = input.string()? }
+      152 => { self.explicit_json = input.int32()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or self.id != "" {
+      out.put("id", json_name: "id", value: proto_json_string(self.id))
+    }
+    if out.options.emit_defaults or not self.lines.is_empty() {
+      var items: List[Json] = []
+      for v in self.lines {
+        items.push(v.to_json_value(out.options)?)
+      }
+      out.put("lines", json_name: "lines", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or self.state.number() != 0 {
+      out.put("state", json_name: "state", value: proto_json_enum(self.state, options: out.options))
+    }
+    if out.options.emit_defaults or self.color.number() != 0 {
+      out.put("color", json_name: "color", value: proto_json_enum(self.color, options: out.options))
+    }
+    if out.options.emit_defaults or not self.tags.is_empty() {
+      var members: List[(String, Json)] = []
+      for pair in self.tags.entries() {
+        members.push((pair.0, proto_json_int64(pair.1)))
+      }
+      out.put("tags", json_name: "tags", value: JsonObj(fields: members))
+    }
+    if out.options.emit_defaults or not self.by_position.is_empty() {
+      var members: List[(String, Json)] = []
+      for pair in self.by_position.entries() {
+        members.push(("${pair.0}", pair.1.to_json_value(out.options)?))
+      }
+      out.put("by_position", json_name: "byPosition", value: JsonObj(fields: members))
+    }
+    if out.options.emit_defaults or not self.flags.is_empty() {
+      var members: List[(String, Json)] = []
+      for pair in self.flags.entries() {
+        members.push(("${pair.0}", proto_json_enum(pair.1, options: out.options)))
+      }
+      out.put("flags", json_name: "flags", value: JsonObj(fields: members))
+    }
+    if out.options.emit_defaults or not self.blobs.is_empty() {
+      var members: List[(String, Json)] = []
+      for pair in self.blobs.entries() {
+        members.push(("${pair.0}", proto_json_bytes(pair.1)))
+      }
+      out.put("blobs", json_name: "blobs", value: JsonObj(fields: members))
+    }
+    if out.options.emit_defaults or not self.weights.is_empty() {
+      var members: List[(String, Json)] = []
+      for pair in self.weights.entries() {
+        members.push(("${pair.0}", proto_json_double(pair.1)))
+      }
+      out.put("weights", json_name: "weights", value: JsonObj(fields: members))
+    }
+    match self.payment {
+      Some(Order_payment_card(value: v)) => out.put(
+        "card",
+        json_name: "card",
+        value: proto_json_string(v),
+      )
+      _ => ()
+    }
+    match self.payment {
+      Some(Order_payment_account(value: v)) => out.put(
+        "account",
+        json_name: "account",
+        value: proto_json_int64(v),
+      )
+      _ => ()
+    }
+    match self.payment {
+      Some(Order_payment_cash(value: v)) => out.put(
+        "cash",
+        json_name: "cash",
+        value: v.to_json_value(out.options)?,
+      )
+      _ => ()
+    }
+    match self.payment {
+      Some(Order_payment_voucher(value: v)) => out.put(
+        "voucher",
+        json_name: "voucher",
+        value: proto_json_enum(v, options: out.options),
+      )
+      _ => ()
+    }
+    match self.priority {
+      Some(v) => out.put("priority", json_name: "priority", value: proto_json_int32(v))
+      None => ()
+    }
+    match self.note {
+      Some(v) => out.put("note", json_name: "note", value: proto_json_string(v))
+      None => ()
+    }
+    match self.replaces {
+      Some(v) => out.put("replaces", json_name: "replaces", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    if out.options.emit_defaults or self.type_ != "" {
+      out.put("type", json_name: "type", value: proto_json_string(self.type_))
+    }
+    if out.options.emit_defaults or self.explicit_json != 0 {
+      out.put(
+        "explicit_json",
+        json_name: "RenamedInJSON",
+        value: proto_json_int32(self.explicit_json),
+      )
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "id" => 1
+      "lines" => 2
+      "state" => 3
+      "color" => 5
+      "tags" => 6
+      "byPosition" => 7
+      "by_position" => 7
+      "flags" => 8
+      "blobs" => 9
+      "weights" => 10
+      "card" => 11
+      "account" => 12
+      "cash" => 13
+      "voucher" => 14
+      "priority" => 15
+      "note" => 16
+      "replaces" => 17
+      "type" => 18
+      "RenamedInJSON" => 19
+      "explicit_json" => 19
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.id = v
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            var v = Order_Line()
+            v.from_json_value(element, input: inout input)?
+            self.lines.push(v)
+          }
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          let found: Option[Order_State] = proto_from_enum(value, input: input)?
+          match found {
+            Some(v) => { self.state = v }
+            None => ()
+          }
+        }
+      }
+      5 => {
+        if not value.is_null() {
+          let found: Option[Color] = proto_from_enum(value, input: input)?
+          match found {
+            Some(v) => { self.color = v }
+            None => ()
+          }
+        }
+      }
+      6 => {
+        if not value.is_null() {
+          for member in proto_json_map(value)? {
+            let key = member.0
+            let v = proto_from_int64(member.1)?
+            self.tags.insert(key, v)
+          }
+        }
+      }
+      7 => {
+        if not value.is_null() {
+          for member in proto_json_map(value)? {
+            let key = proto_key_int32(member.0)?
+            var v = Order_Line()
+            v.from_json_value(member.1, input: inout input)?
+            self.by_position.insert(key, v)
+          }
+        }
+      }
+      8 => {
+        if not value.is_null() {
+          for member in proto_json_map(value)? {
+            let key = proto_key_bool(member.0)?
+            let found: Option[Color] = proto_from_enum(member.1, input: input)?
+            match found {
+              Some(v) => self.flags.insert(key, v)
+              None => ()
+            }
+          }
+        }
+      }
+      9 => {
+        if not value.is_null() {
+          for member in proto_json_map(value)? {
+            let key = proto_key_uint64(member.0)?
+            let v = proto_from_bytes(member.1)?
+            self.blobs.insert(key, v)
+          }
+        }
+      }
+      10 => {
+        if not value.is_null() {
+          for member in proto_json_map(value)? {
+            let key = proto_key_int32(member.0)?
+            let v = proto_from_double(member.1)?
+            self.weights.insert(key, v)
+          }
+        }
+      }
+      11 => {
+        if not value.is_null() {
+          if self.payment.is_some() { return Err("another member of the oneof is set") }
+          let v = proto_from_string(value)?
+          self.payment = Some(Order_payment_card(value: v))
+        }
+      }
+      12 => {
+        if not value.is_null() {
+          if self.payment.is_some() { return Err("another member of the oneof is set") }
+          let v = proto_from_int64(value)?
+          self.payment = Some(Order_payment_account(value: v))
+        }
+      }
+      13 => {
+        if not value.is_null() {
+          if self.payment.is_some() { return Err("another member of the oneof is set") }
+          var v = Money()
+          v.from_json_value(value, input: inout input)?
+          self.payment = Some(Order_payment_cash(value: v))
+        }
+      }
+      14 => {
+        if not value.is_null() {
+          if self.payment.is_some() { return Err("another member of the oneof is set") }
+          let found: Option[Color] = proto_from_enum(value, input: input)?
+          match found {
+            Some(v) => { self.payment = Some(Order_payment_voucher(value: v)) }
+            None => ()
+          }
+        }
+      }
+      15 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.priority = Some(v)
+        }
+      }
+      16 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.note = Some(v)
+        }
+      }
+      17 => {
+        if not value.is_null() {
+          var v = Order()
+          v.from_json_value(value, input: inout input)?
+          self.replaces = Some(v)
+        }
+      }
+      18 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.type_ = v
+        }
+      }
+      19 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.explicit_json = v
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// shop.Order.Line
+pub record Order_Line {
+  pub name: String = ""
+  pub count: Int32 = 0
+  pub price: Option[Money] = None
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Order_Line {
+  fn proto_name() -> String = "shop.Order.Line"
+
+  fn proto_new() -> Self = Order_Line()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    if self.name != "" { out.string(1, value: self.name) }
+    if self.count != 0 { out.int32(2, value: self.count) }
+    match self.price {
+      Some(v) => proto_write(v, out: inout out, number: 3)
+      None => ()
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.name = input.string()? }
+      16 => { self.count = input.int32()? }
+      26 => {
+        var item = self.price.or(Money())
+        self.price = None
+        proto_read(inout item, input: inout input)?
+        self.price = Some(item)
+      }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or self.name != "" {
+      out.put("name", json_name: "name", value: proto_json_string(self.name))
+    }
+    if out.options.emit_defaults or self.count != 0 {
+      out.put("count", json_name: "count", value: proto_json_int32(self.count))
+    }
+    match self.price {
+      Some(v) => out.put("price", json_name: "price", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "name" => 1
+      "count" => 2
+      "price" => 3
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.name = v
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.count = v
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          var v = Money()
+          v.from_json_value(value, input: inout input)?
+          self.price = Some(v)
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// shop.Known
+pub record Known {
+  pub at: Option[ProtoTimestamp] = None
+  pub took: Option[ProtoDuration] = None
+  pub extra: Option[ProtoStruct] = None
+  pub anything: Option[ProtoValue] = None
+  pub list: Option[ProtoListValue] = None
+  pub mask: Option[ProtoFieldMask] = None
+  pub any: Option[ProtoAny] = None
+  pub big: Option[ProtoInt64Value] = None
+  pub maybe: Option[ProtoStringValue] = None
+  pub ok: Option[ProtoBoolValue] = None
+  pub raw: Option[ProtoBytesValue] = None
+  pub ratio: Option[ProtoDoubleValue] = None
+  pub times: List[ProtoTimestamp] = []
+  pub nothing: ProtoNullValue = ProtoNullValue_NULL_VALUE
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Known {
+  fn proto_name() -> String = "shop.Known"
+
+  fn proto_new() -> Self = Known()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    match self.at {
+      Some(v) => proto_write(v, out: inout out, number: 1)
+      None => ()
+    }
+    match self.took {
+      Some(v) => proto_write(v, out: inout out, number: 2)
+      None => ()
+    }
+    match self.extra {
+      Some(v) => proto_write(v, out: inout out, number: 3)
+      None => ()
+    }
+    match self.anything {
+      Some(v) => proto_write(v, out: inout out, number: 4)
+      None => ()
+    }
+    match self.list {
+      Some(v) => proto_write(v, out: inout out, number: 5)
+      None => ()
+    }
+    match self.mask {
+      Some(v) => proto_write(v, out: inout out, number: 6)
+      None => ()
+    }
+    match self.any {
+      Some(v) => proto_write(v, out: inout out, number: 7)
+      None => ()
+    }
+    match self.big {
+      Some(v) => proto_write(v, out: inout out, number: 8)
+      None => ()
+    }
+    match self.maybe {
+      Some(v) => proto_write(v, out: inout out, number: 9)
+      None => ()
+    }
+    match self.ok {
+      Some(v) => proto_write(v, out: inout out, number: 10)
+      None => ()
+    }
+    match self.raw {
+      Some(v) => proto_write(v, out: inout out, number: 11)
+      None => ()
+    }
+    match self.ratio {
+      Some(v) => proto_write(v, out: inout out, number: 12)
+      None => ()
+    }
+    for v in self.times {
+      proto_write(v, out: inout out, number: 13)
+    }
+    if self.nothing.number() != 0 { out.int32(14, value: self.nothing.number()) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => {
+        var item = self.at.or(ProtoTimestamp())
+        self.at = None
+        proto_read(inout item, input: inout input)?
+        self.at = Some(item)
+      }
+      18 => {
+        var item = self.took.or(ProtoDuration())
+        self.took = None
+        proto_read(inout item, input: inout input)?
+        self.took = Some(item)
+      }
+      26 => {
+        var item = self.extra.or(ProtoStruct())
+        self.extra = None
+        proto_read(inout item, input: inout input)?
+        self.extra = Some(item)
+      }
+      34 => {
+        var item = self.anything.or(ProtoValue())
+        self.anything = None
+        proto_read(inout item, input: inout input)?
+        self.anything = Some(item)
+      }
+      42 => {
+        var item = self.list.or(ProtoListValue())
+        self.list = None
+        proto_read(inout item, input: inout input)?
+        self.list = Some(item)
+      }
+      50 => {
+        var item = self.mask.or(ProtoFieldMask())
+        self.mask = None
+        proto_read(inout item, input: inout input)?
+        self.mask = Some(item)
+      }
+      58 => {
+        var item = self.any.or(ProtoAny())
+        self.any = None
+        proto_read(inout item, input: inout input)?
+        self.any = Some(item)
+      }
+      66 => {
+        var item = self.big.or(ProtoInt64Value())
+        self.big = None
+        proto_read(inout item, input: inout input)?
+        self.big = Some(item)
+      }
+      74 => {
+        var item = self.maybe.or(ProtoStringValue())
+        self.maybe = None
+        proto_read(inout item, input: inout input)?
+        self.maybe = Some(item)
+      }
+      82 => {
+        var item = self.ok.or(ProtoBoolValue())
+        self.ok = None
+        proto_read(inout item, input: inout input)?
+        self.ok = Some(item)
+      }
+      90 => {
+        var item = self.raw.or(ProtoBytesValue())
+        self.raw = None
+        proto_read(inout item, input: inout input)?
+        self.raw = Some(item)
+      }
+      98 => {
+        var item = self.ratio.or(ProtoDoubleValue())
+        self.ratio = None
+        proto_read(inout item, input: inout input)?
+        self.ratio = Some(item)
+      }
+      106 => {
+        var item = ProtoTimestamp()
+        proto_read(inout item, input: inout input)?
+        self.times.push(item)
+      }
+      112 => {
+        let number = input.int32()?
+        let found: Option[ProtoNullValue] = ProtoNullValue.of_number(number)
+        match found {
+          Some(v) => { self.nothing = v }
+          None => ()
+        }
+      }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    match self.at {
+      Some(v) => out.put("at", json_name: "at", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.took {
+      Some(v) => out.put("took", json_name: "took", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.extra {
+      Some(v) => out.put("extra", json_name: "extra", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.anything {
+      Some(v) => out.put("anything", json_name: "anything", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.list {
+      Some(v) => out.put("list", json_name: "list", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.mask {
+      Some(v) => out.put("mask", json_name: "mask", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.any {
+      Some(v) => out.put("any", json_name: "any", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.big {
+      Some(v) => out.put("big", json_name: "big", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.maybe {
+      Some(v) => out.put("maybe", json_name: "maybe", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.ok {
+      Some(v) => out.put("ok", json_name: "ok", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.raw {
+      Some(v) => out.put("raw", json_name: "raw", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    match self.ratio {
+      Some(v) => out.put("ratio", json_name: "ratio", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    if out.options.emit_defaults or not self.times.is_empty() {
+      var items: List[Json] = []
+      for v in self.times {
+        items.push(v.to_json_value(out.options)?)
+      }
+      out.put("times", json_name: "times", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or self.nothing.number() != 0 {
+      out.put("nothing", json_name: "nothing", value: JsonNull)
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "at" => 1
+      "took" => 2
+      "extra" => 3
+      "anything" => 4
+      "list" => 5
+      "mask" => 6
+      "any" => 7
+      "big" => 8
+      "maybe" => 9
+      "ok" => 10
+      "raw" => 11
+      "ratio" => 12
+      "times" => 13
+      "nothing" => 14
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          var v = ProtoTimestamp()
+          v.from_json_value(value, input: inout input)?
+          self.at = Some(v)
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          var v = ProtoDuration()
+          v.from_json_value(value, input: inout input)?
+          self.took = Some(v)
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          var v = ProtoStruct()
+          v.from_json_value(value, input: inout input)?
+          self.extra = Some(v)
+        }
+      }
+      4 => {
+        var v = ProtoValue()
+        v.from_json_value(value, input: inout input)?
+        self.anything = Some(v)
+      }
+      5 => {
+        if not value.is_null() {
+          var v = ProtoListValue()
+          v.from_json_value(value, input: inout input)?
+          self.list = Some(v)
+        }
+      }
+      6 => {
+        if not value.is_null() {
+          var v = ProtoFieldMask()
+          v.from_json_value(value, input: inout input)?
+          self.mask = Some(v)
+        }
+      }
+      7 => {
+        if not value.is_null() {
+          var v = ProtoAny()
+          v.from_json_value(value, input: inout input)?
+          self.any = Some(v)
+        }
+      }
+      8 => {
+        if not value.is_null() {
+          var v = ProtoInt64Value()
+          v.from_json_value(value, input: inout input)?
+          self.big = Some(v)
+        }
+      }
+      9 => {
+        if not value.is_null() {
+          var v = ProtoStringValue()
+          v.from_json_value(value, input: inout input)?
+          self.maybe = Some(v)
+        }
+      }
+      10 => {
+        if not value.is_null() {
+          var v = ProtoBoolValue()
+          v.from_json_value(value, input: inout input)?
+          self.ok = Some(v)
+        }
+      }
+      11 => {
+        if not value.is_null() {
+          var v = ProtoBytesValue()
+          v.from_json_value(value, input: inout input)?
+          self.raw = Some(v)
+        }
+      }
+      12 => {
+        if not value.is_null() {
+          var v = ProtoDoubleValue()
+          v.from_json_value(value, input: inout input)?
+          self.ratio = Some(v)
+        }
+      }
+      13 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            var v = ProtoTimestamp()
+            v.from_json_value(element, input: inout input)?
+            self.times.push(v)
+          }
+        }
+      }
+      14 => {
+        let _: Option[ProtoNullValue] = if value.is_null() {
+          None
+        } else {
+          proto_from_enum(value, input: input)?
+        }
+        let v = ProtoNullValue_NULL_VALUE
+        self.nothing = v
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// shop.GetRequest
+pub record GetRequest {
+  pub id: String = ""
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for GetRequest {
+  fn proto_name() -> String = "shop.GetRequest"
+
+  fn proto_new() -> Self = GetRequest()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    if self.id != "" { out.string(1, value: self.id) }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      10 => { self.id = input.string()? }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or self.id != "" {
+      out.put("id", json_name: "id", value: proto_json_string(self.id))
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "id" => 1
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_string(value)?
+          self.id = v
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// Makes the messages of this file known, so that an `Any` may hold them.
+pub fn add_shop_pb_types(inout types: ProtoTypes) -> Unit {
+  types.add(Scalars())
+  types.add(Repeated())
+  types.add(Order())
+  types.add(Order_Line())
+  types.add(Known())
+  types.add(GetRequest())
+}

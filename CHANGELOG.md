@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `pkg/proto`: Protocol Buffers: the wire format, a parser of `.proto` files, a generator of Mizan
+  records and codecs, the JSON mapping and the well-known types.
 - `pkg/fuzzy`: `fuzzy_search` is about twenty times as fast on large lists, with the same results.
 - Base64 encodes a long input about twice as fast again.
 - `std.csv` writes nearly twice as fast.

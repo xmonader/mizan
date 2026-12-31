@@ -1,0 +1,215 @@
+// Written by pkg/proto from `ed.proto`. Do not edit.
+module pb.ed_pb
+
+import proto.message.{ProtoEnum, ProtoJson, ProtoJsonIn, ProtoMessage, ProtoTypes, proto_from_enum, proto_from_int32, proto_json_array, proto_json_enum, proto_json_int32, proto_read, proto_unknown_varint, proto_write}
+import proto.wire.{ProtoError, ProtoReader, ProtoTag, ProtoWriter}
+import std.json.{Json}
+
+// ed.Kind
+pub enum Kind {
+  Kind_NONE
+  Kind_A
+}
+
+impl ProtoEnum for Kind {
+  fn number(self) -> Int32 {
+    match self {
+      Kind_NONE => 0
+      Kind_A => 1
+    }
+  }
+
+  fn name(self) -> Option[String] {
+    match self {
+      Kind_NONE => Some("KIND_NONE")
+      Kind_A => Some("KIND_A")
+    }
+  }
+
+  fn of_number(n: Int32) -> Option[Self] {
+    match n {
+      0 => Some(Kind_NONE)
+      1 => Some(Kind_A)
+      _ => None
+    }
+  }
+
+  fn of_name(name: String) -> Option[Self] {
+    match name {
+      "KIND_NONE" => Some(Kind_NONE)
+      "KIND_A" => Some(Kind_A)
+      _ => None
+    }
+  }
+}
+
+// ed.Thing
+pub record Thing {
+  pub implicit: Int32 = 0
+  pub explicit: Option[Int32] = None
+  pub packed: List[Int32] = []
+  pub expanded: List[Int32] = []
+  pub kind: Option[Kind] = None
+  pub child: Option[Thing] = None
+  // Fields that this version of the message does not have, as they came.
+  pub unknown_fields: Bytes = Bytes.empty()
+}
+
+impl ProtoMessage for Thing {
+  fn proto_name() -> String = "ed.Thing"
+
+  fn proto_new() -> Self = Thing()
+
+  fn write_fields(self, inout out: ProtoWriter) -> Unit {
+    if self.implicit != 0 { out.int32(1, value: self.implicit) }
+    match self.explicit {
+      Some(v) => out.int32(2, value: v)
+      None => ()
+    }
+    out.packed_int32(3, values: self.packed)
+    for v in self.expanded {
+      out.int32(4, value: v)
+    }
+    match self.kind {
+      Some(v) => out.int32(5, value: v.number())
+      None => ()
+    }
+    match self.child {
+      Some(v) => proto_write(v, out: inout out, number: 6)
+      None => ()
+    }
+    out.raw(self.unknown_fields)
+  }
+
+  fn read_field(inout self, tag: ProtoTag, inout input: ProtoReader) -> Result[Bool, ProtoError] {
+    match tag.number * 8 + tag.wire {
+      8 => { self.implicit = input.int32()? }
+      16 => { self.explicit = Some(input.int32()?) }
+      24 => self.packed.push(input.int32()?)
+      26 => input.packed_int32(inout self.packed)?
+      32 => self.expanded.push(input.int32()?)
+      34 => input.packed_int32(inout self.expanded)?
+      40 => {
+        let number = input.int32()?
+        let found: Option[Kind] = Kind.of_number(number)
+        match found {
+          Some(v) => { self.kind = Some(v) }
+          None => proto_unknown_varint(inout self.unknown_fields, number: 5, value: number)
+        }
+      }
+      50 => {
+        var item = self.child.or(Thing())
+        self.child = None
+        proto_read(inout item, input: inout input)?
+        self.child = Some(item)
+      }
+      _ => return Ok(false)
+    }
+    Ok(true)
+  }
+
+  fn keep_unknown(inout self, data: Bytes, lo: Int, hi: Int) -> Unit {
+    self.unknown_fields.append_slice(data, lo, hi)
+  }
+
+  fn write_json(self, inout out: ProtoJson) -> Result[Unit, String] {
+    if out.options.emit_defaults or self.implicit != 0 {
+      out.put("implicit", json_name: "implicit", value: proto_json_int32(self.implicit))
+    }
+    match self.explicit {
+      Some(v) => out.put("explicit", json_name: "explicit", value: proto_json_int32(v))
+      None => ()
+    }
+    if out.options.emit_defaults or not self.packed.is_empty() {
+      var items: List[Json] = []
+      for v in self.packed {
+        items.push(proto_json_int32(v))
+      }
+      out.put("packed", json_name: "packed", value: JsonArr(items: items))
+    }
+    if out.options.emit_defaults or not self.expanded.is_empty() {
+      var items: List[Json] = []
+      for v in self.expanded {
+        items.push(proto_json_int32(v))
+      }
+      out.put("expanded", json_name: "expanded", value: JsonArr(items: items))
+    }
+    match self.kind {
+      Some(v) => out.put("kind", json_name: "kind", value: proto_json_enum(v, options: out.options))
+      None => ()
+    }
+    match self.child {
+      Some(v) => out.put("child", json_name: "child", value: v.to_json_value(out.options)?)
+      None => ()
+    }
+    Ok(())
+  }
+
+  fn json_number(name: String) -> Int {
+    match name {
+      "implicit" => 1
+      "explicit" => 2
+      "packed" => 3
+      "expanded" => 4
+      "kind" => 5
+      "child" => 6
+      _ => 0
+    }
+  }
+
+  fn read_json(inout self, number: Int, value: Json, inout input: ProtoJsonIn) -> Result[Unit, String] {
+    match number {
+      1 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.implicit = v
+        }
+      }
+      2 => {
+        if not value.is_null() {
+          let v = proto_from_int32(value)?
+          self.explicit = Some(v)
+        }
+      }
+      3 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.packed.push(v)
+          }
+        }
+      }
+      4 => {
+        if not value.is_null() {
+          for element in proto_json_array(value)? {
+            let v = proto_from_int32(element)?
+            self.expanded.push(v)
+          }
+        }
+      }
+      5 => {
+        if not value.is_null() {
+          let found: Option[Kind] = proto_from_enum(value, input: input)?
+          match found {
+            Some(v) => { self.kind = Some(v) }
+            None => ()
+          }
+        }
+      }
+      6 => {
+        if not value.is_null() {
+          var v = Thing()
+          v.from_json_value(value, input: inout input)?
+          self.child = Some(v)
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+}
+
+// Makes the messages of this file known, so that an `Any` may hold them.
+pub fn add_ed_pb_types(inout types: ProtoTypes) -> Unit {
+  types.add(Thing())
+}

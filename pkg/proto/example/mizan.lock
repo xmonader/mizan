@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "proto"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:2712b27478e0de4dae70e2f9ce83b4e963ddde5545a2cd62bc001de5226425a8"
+dependencies = []

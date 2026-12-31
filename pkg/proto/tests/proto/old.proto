@@ -1,0 +1,32 @@
+syntax = "proto2";
+package old;
+
+enum Level {
+  LOW = 1;
+  HIGH = 5;
+}
+
+enum Grade {
+  GRADE_NONE = 0;
+  GRADE_A = 1;
+}
+
+message Item {
+  required int32 id = 1;
+  optional string name = 2 [default = "unnamed \"item\""];
+  optional Level level = 3 [default = HIGH];
+  repeated int32 loose = 4;
+  repeated int32 tight = 5 [packed = true];
+  optional group Extra = 6 {
+    optional int32 a = 7;
+  }
+  repeated Level levels = 8;
+  map<string, Grade> named = 9;
+  optional Item next = 10;
+  optional double ratio = 11 [default = -inf];
+  extensions 100 to max;
+}
+
+extend Item {
+  optional int32 weight = 100;
+}

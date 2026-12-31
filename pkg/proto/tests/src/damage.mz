@@ -1,0 +1,105 @@
+// Damaged input: every byte of it may be wrong, and no call may panic.
+module damage
+
+import check.{Checks}
+import vectors.{items, knowns, orders, repeated, scalars}
+import proto.message.{ProtoMessage}
+import proto.schema.{ProtoSchema}
+import proto.gen.{proto_generate}
+import pb.shop_pb.{Known, Order, Repeated, Scalars}
+import pb.old_pb.{Item}
+import std.encoding.{Hex}
+import std.rand.{Rng}
+
+fn damaged(rng: Rng, data: Bytes) -> Bytes {
+  var out = data
+  for _ in 0..<rng.int_in(1, 4) {
+    let n = out.len()
+    let kind = rng.int_in(0, 5)
+    if n == 0 or kind == 0 {
+      out.push(rng.int_in(0, 255))
+    } else if kind == 1 {
+      out = out.slice(0, rng.int_in(0, n - 1))
+    } else if kind == 2 {
+      let at = rng.int_in(0, n - 1)
+      out = out.slice(0, at).concat(out.slice(rng.int_in(at, n - 1), n))
+    } else if kind == 3 {
+      out = out.concat(out.slice(rng.int_in(0, n - 1), n))
+    } else {
+      out[rng.int_in(0, n - 1)] = rng.int_in(0, 255)
+    }
+  }
+  out
+}
+
+// What is read from damaged bytes is written in a form that reads back as itself, and its JSON,
+// where it has one, as well.
+fn messages[T: ProtoMessage + Eq](
+  inout t: Checks,
+  rng: Rng,
+  list: List[(String, String)],
+  witness: T,
+) {
+  var stable = 0
+  var taken = 0
+  let rounds = 600
+  for i in 0..<rounds {
+    let good = match Hex.decode(list[i % list.len()].0) {
+      Ok(d) => d
+      Err(_) => Bytes.empty()
+    }
+    match T.decode(damaged(rng, data: good)) {
+      Ok(m) => {
+        taken += 1
+        let again = m.encode()
+        // Compared as bytes, as a NaN is not equal to itself.
+        match T.decode(again) {
+          Ok(n) => if n.encode() == again { stable += 1 }
+          Err(_) => ()
+        }
+        match m.to_json() {
+          Ok(text) => { let _ = T.from_json(text) }
+          Err(_) => ()
+        }
+      }
+      Err(_) => ()
+    }
+    // The same for the text.
+    let _ = T.from_json(damaged(rng, data: Bytes.from_text(list[i % list.len()].1)).to_text_lossy())
+  }
+  t.eq(stable, want: taken, what: "what was read reads back")
+  t.that(taken > 20 and taken < rounds, what: "some are taken: ${taken}")
+}
+
+const PROTO: String = "syntax = \"proto2\"; package p; import \"google/protobuf/any.proto\"; option (x.y) = { a: \"b\" }; message M { required int32 a = 1 [default = -5]; repeated M.N n = 2; oneof o { string s = 3; bytes b = 4; } map<string, E> m = 5; optional group G = 6 { optional float f = 7; } message N { extensions 1 to max; } reserved 9, 10 to 12; } enum E { option allow_alias = true; A = 0; B = 0x1; C = 1; } extend M { optional int32 x = 100; } service S { rpc R(M) returns (stream M.N) { option deprecated = true; } }"
+
+fn schemas(inout t: Checks, rng: Rng) {
+  var linked = 0
+  var generated = 0
+  for i in 0..<700 {
+    let source = if i == 0 {
+      PROTO
+    } else {
+      damaged(rng, data: Bytes.from_text(PROTO)).to_text_lossy()
+    }
+    var schema = ProtoSchema()
+    if schema.add("t.proto", source: source).is_err() { continue }
+    if schema.link().is_err() { continue }
+    linked += 1
+    if proto_generate(schema, files: ["t.proto"]).is_ok() { generated += 1 }
+  }
+  t.that(
+    linked > 10 and generated > 10,
+    what: "damaged schemas: ${linked} linked, ${generated} generated",
+  )
+}
+
+pub fn damage(inout t: Checks) -> Unit {
+  let rng = Rng.seeded(5)
+  messages(inout t, rng: rng, list: scalars(), witness: Scalars())
+  messages(inout t, rng: rng, list: repeated(), witness: Repeated())
+  messages(inout t, rng: rng, list: orders(), witness: Order())
+  messages(inout t, rng: rng, list: knowns(), witness: Known())
+  messages(inout t, rng: rng, list: items(), witness: Item())
+  schemas(inout t, rng: rng)
+}

@@ -1,0 +1,19 @@
+edition = "2023";
+package ed;
+
+option features.field_presence = IMPLICIT;
+
+enum Kind {
+  option features.enum_type = CLOSED;
+  KIND_NONE = 0;
+  KIND_A = 1;
+}
+
+message Thing {
+  int32 implicit = 1;
+  int32 explicit = 2 [features.field_presence = EXPLICIT];
+  repeated int32 packed = 3;
+  repeated int32 expanded = 4 [features.repeated_field_encoding = EXPANDED];
+  Kind kind = 5 [features.field_presence = EXPLICIT];
+  Thing child = 6;
+}

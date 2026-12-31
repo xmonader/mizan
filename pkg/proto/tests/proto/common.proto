@@ -1,0 +1,15 @@
+syntax = "proto3";
+package shop.common;
+
+// Imported by shop.proto.
+message Money {
+  string currency = 1;
+  int64 units = 2;
+  int32 nanos = 3;
+}
+
+enum Color {
+  COLOR_UNSPECIFIED = 0;
+  COLOR_RED = 1;
+  COLOR_GREEN = 2;
+}

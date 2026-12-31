@@ -1,0 +1,29 @@
+// Writes a book in both forms and reads it back. `pb/library_pb.mz` is made with
+//   mizan run pkg/proto -- -I pkg/proto/example/proto -o pkg/proto/example/src/pb --module pb library.proto
+module main
+
+import proto.message.{ProtoMessage}
+import proto.wkt.{ProtoTimestamp}
+import pb.library_pb.{Book, Book_State, Book_borrower}
+
+fn main(sys: System) {
+  let book = Book(
+    title: "The Art of Computer Programming",
+    authors: ["Knuth"],
+    isbn: 9780201896831,
+    state: Book_State_LENT,
+    shelves: Map.from([("main", 3)]),
+    borrower: Some(Book_borrower_member(value: "m-17")),
+    due: Some(ProtoTimestamp(seconds: 1798675200)),
+  )
+  let wire = book.encode()
+  sys.out.print_line("${wire.len()} bytes")
+  match book.to_json() {
+    Ok(text) => sys.out.print_line(text)
+    Err(e) => sys.out.print_line(e)
+  }
+  match Book.decode(wire) {
+    Ok(back) => sys.out.print_line("same: ${back == book}")
+    Err(e) => sys.out.print_line("byte ${e.offset}: ${e.message}")
+  }
+}
