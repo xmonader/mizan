@@ -27,8 +27,10 @@ impl<'a> Ck<'a> {
     pub(super) fn flush_needs(&mut self) {
         for (t, tr, what, span) in std::mem::take(&mut self.pending_need) {
             let z = self.zonk(&t);
-            if let Some(why) = self.why_not(&z, tr) {
-                self.diags.push(Diagnostic::new("M0305", span, format!("{what} needs `{tr}`, which `{z}` does not implement")).with_note(why));
+            if self.why_not(&z, tr).is_some() {
+                let d = Diagnostic::new("M0305", span, format!("{what} needs `{tr}`, which `{z}` does not implement"));
+                let d = self.with_why(d, &z, &TraitTy { name: tr.into(), args: Vec::new() });
+                self.diags.push(d);
             }
         }
     }
@@ -214,8 +216,10 @@ impl<'a> Ck<'a> {
                     continue;
                 }
                 if let Some((k, sp)) = order_key {
-                    if let Some(why) = self.why_not(&k, tn) {
-                        self.diags.push(Diagnostic::new("M0701", sp, format!("the key type `{k}` does not implement `Ord`")).with_note(why));
+                    if self.why_not(&k, tn).is_some() {
+                        let d = Diagnostic::new("M0701", sp, format!("the key type `{k}` does not implement `Ord`"));
+                        let d = self.with_why(d, &k, &TraitTy { name: tn.clone(), args: Vec::new() });
+                        self.diags.push(d);
                     }
                     if self.orders_by(&k, key, &mut HashSet::new()) {
                         self.err("M0701", sp, format!("the key of `{target}` cannot hold a `{target}`: ordering it might never finish"));
@@ -235,8 +239,10 @@ impl<'a> Ck<'a> {
                     _ => continue,
                 };
                 for (f, t) in parts {
-                    if let Some(why) = self.why_not(&t, tn) {
-                        self.diags.push(Diagnostic::new("M0701", im.span, format!("`{target}` cannot implement `{tn}`: its field `{f}` has type `{t}`, which does not")).with_note(why));
+                    if self.why_not(&t, tn).is_some() {
+                        let d = Diagnostic::new("M0701", im.span, format!("`{target}` cannot implement `{tn}`: its field `{f}` has type `{t}`, which does not"));
+                        let d = self.with_why(d, &t, &TraitTy { name: tn.clone(), args: Vec::new() });
+                        self.diags.push(d);
                     }
                 }
             }

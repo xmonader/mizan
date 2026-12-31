@@ -1,0 +1,69 @@
+// One error for a type that lacks a trait, with the reason down to the innermost type.
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0305
+// expect-error: M0305
+// expect-stderr: `List[T]` implements `Show` only when `T` does, and `Opaque` does not
+// expect-stderr: `Box[T]` implements `Show` only when `T` implements `Named`, `List[T]` implements `Named` only when `T` does, and `Opaque` does not
+// expect-stderr: `Map[K, V]` implements `Ord` only when `V` does, `List[T]` only when `T` does, and `Opaque` does not
+// expect-stderr: `Page[T]` implements `Hash` only when `T` does, and `Opaque` does not
+// expect-stderr: a tuple implements `Hash` only when `.1` does, and `Float64` does not
+// expect-stderr: `Option[T]` implements `Eq` only when `T` does, and `fn(Int) -> Int` does not
+// expect-stderr: add `@derive(Hash)` to `Opaque`
+trait Show {
+  fn show(self) -> String
+}
+
+trait Named {
+  fn name(self) -> String
+}
+
+impl[T: Show] Show for List[T] {
+  fn show(self) -> String = "list"
+}
+
+impl[T: Named] Named for List[T] {
+  fn name(self) -> String = "list"
+}
+
+record Box[T] {
+  value: T
+}
+
+impl[T: Named] Show for Box[T] {
+  fn show(self) -> String = self.value.name()
+}
+
+@derive(Hash)
+record Page[T] {
+  items: T
+}
+
+record Opaque {
+  n: Int
+}
+
+@derive(Ord)
+record Sorted {
+  by: Map[String, List[Opaque]]
+}
+
+fn render[T: Show](x: T) -> String = x.show()
+
+fn hashed[T: Hash](x: T) -> Int = x.hash()
+
+fn main() -> Unit {
+  let o = Opaque(n: 1)
+  let f = fn(x: Int) => x
+  let _ = render([[o]])
+  let _ = [o].show()
+  let _ = Box(value: [o]).show()
+  let _ = hashed(Page(items: o))
+  let _ = hashed((1, 2.0))
+  let _ = Some(f) == Some(f)
+  let _ = Set.from([[o]])
+}

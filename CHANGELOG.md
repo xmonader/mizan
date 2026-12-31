@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- A type that lacks a trait gives one error, with the reason down to the innermost type: "`List[T]`
+  implements `Show` only when `T` does, and `Opaque` does not".
 - A static function can be called on a type with its arguments: `List[Int].decode(text)`,
   `Tree[Int].Empty`, `Map[String, Int].empty()`; arguments left out are inferred, or M0109.
 - `std.binary` and `@derive(Binary)`: a compact binary form of values that can gain fields later.

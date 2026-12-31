@@ -2,7 +2,7 @@
 // expect-error: M0706
 // expect-error: M0707
 // expect-error: M0701
-// expect-error: M0701
+// expect-stderr: `List[T]` implements `Show` only when `T` does, and `Opaque` does not
 trait Show {
   fn show(self) -> String
 }

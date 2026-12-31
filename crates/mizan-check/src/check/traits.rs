@@ -164,6 +164,18 @@ impl<'a> Ck<'a> {
         })
     }
 
+    /// For a type that lacks `tr` because of a bound of the impl: the impl's type, the parameter,
+    /// its bound, and the type that lacks it.
+    pub(super) fn failing_bound(&self, tr: &TraitTy, t: &Ty) -> Option<(Ty, String, TraitTy, Ty)> {
+        self.matching(tr, t).iter().find_map(|(i, map)| {
+            i.generics.params.iter().find_map(|(g, bs)| {
+                let (_, x) = map.iter().find(|(n, _)| n == g)?;
+                let b = bs.iter().map(|b| b.subst(map)).find(|b| !self.satisfies(x, b))?;
+                Some((i.self_ty.clone(), g.clone(), b, x.clone()))
+            })
+        })
+    }
+
     /// The impls or bounds that a use of `tr` on `t` can mean, as traits with their arguments.
     pub(super) fn meanings(&mut self, tr: &TraitTy, t: &Ty) -> Vec<TraitTy> {
         let t = self.zonk(t);
@@ -268,13 +280,12 @@ impl<'a> Ck<'a> {
     pub(super) fn trait_bindings(&mut self, tr: &TraitTy, t: &Ty, span: Span) -> Vec<(String, Ty)> {
         let mut out: Vec<(String, Ty)> = self.trait_decls.get(&tr.name).map(|d| d.generics.iter().map(|g| g.name.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().zip(tr.args.iter().cloned()).collect();
         let found = self.found_impl(tr, t);
-        // Of an impl that fits, only the bounds can fail; they are reported by themselves. (The impl
-        // for the base of a refinement may not do.)
-        if found.is_none() || !tr.args.is_empty() || self.is_refined(t) {
-            self.pending.push((t.clone(), tr.clone(), span));
-        }
+        self.pending.push((t.clone(), tr.clone(), span));
         if let Some((i, map)) = found {
+            // A bound that fails is the reason why `t` lacks `tr`, not an error of its own.
+            let first = self.pending.len();
             self.need_generics(&i.generics, &map, span);
+            self.parts.extend(self.pending.drain(first..));
             for (an, at) in &i.assoc {
                 out.push((format!("Self.{an}"), at.subst(&map)));
             }
@@ -311,15 +322,15 @@ impl<'a> Ck<'a> {
     /// Bounds with arguments that nothing has fixed: every impl that is left to choose from.
     pub(super) fn settle_pending(&mut self) {
         loop {
-            let before: Vec<Ty> = self.pending.iter().flat_map(|(_, tr, _)| &tr.args).map(|t| self.zonk(t)).collect();
+            let before: Vec<Ty> = self.pending.iter().chain(&self.parts).flat_map(|(_, tr, _)| &tr.args).map(|t| self.zonk(t)).collect();
             let mut any = false;
-            for (t, tr, _) in self.pending.clone() {
+            for (t, tr, _) in self.pending.iter().chain(&self.parts).cloned().collect::<Vec<_>>() {
                 if !tr.args.is_empty() {
                     any = true;
                     self.settle(&tr, &t);
                 }
             }
-            if !any || before == self.pending.iter().flat_map(|(_, tr, _)| &tr.args).map(|t| self.zonk(t)).collect::<Vec<_>>() {
+            if !any || before == self.pending.iter().chain(&self.parts).flat_map(|(_, tr, _)| &tr.args).map(|t| self.zonk(t)).collect::<Vec<_>>() {
                 return;
             }
         }
@@ -436,7 +447,7 @@ impl<'a> Ck<'a> {
             return (Some(tr), map);
         }
         self.settle(&base, t);
-        self.pending.iter_mut().filter(|(_, p, _)| *p == tr).for_each(|(_, p, _)| *p = base.clone());
+        self.pending.iter_mut().chain(&mut self.parts).filter(|(_, p, _)| *p == tr).for_each(|(_, p, _)| *p = base.clone());
         let names: Vec<String> = self.trait_decls.get(&tr.name).map(|d| d.generics.iter().map(|g| g.name.clone()).collect()).unwrap_or_default();
         for (n, a) in names.iter().zip(&base.args) {
             map.iter_mut().filter(|(m, _)| m == n).for_each(|(_, t)| *t = a.clone());

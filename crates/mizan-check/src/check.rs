@@ -73,6 +73,7 @@ mod dynobj;
 mod order;
 mod stdm;
 mod traits;
+mod why;
 
 use traits::Generics;
 
@@ -149,6 +150,8 @@ pub(crate) struct Ck<'a> {
     trusted_files: HashSet<u16>,
     ann: Annotations,
     pending: Vec<(Ty, TraitTy, Span)>,
+    /// The bounds of the impls that `pending` uses: they fail only together with it.
+    parts: Vec<(Ty, TraitTy, Span)>,
     /// Uses of an operator, method or map key that need a built-in trait: (type, trait, use, span).
     pending_need: Vec<(Ty, &'static str, String, Span)>,
     /// Dropped statement values: type, "the call changed something in place", place.
@@ -259,6 +262,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
             .map(|it| it.span.file),
         ann: Annotations::default(),
         pending: Vec::new(),
+        parts: Vec::new(),
         pending_need: Vec::new(),
         pending_drop: Vec::new(),
         law_params: HashMap::new(),
@@ -1538,7 +1542,9 @@ impl<'a> Ck<'a> {
                 }
             }
         }
-        for (t, tr, sp) in std::mem::take(&mut self.pending) {
+        let all = std::mem::take(&mut self.pending).into_iter().map(|p| (p, false));
+        let all: Vec<_> = all.chain(std::mem::take(&mut self.parts).into_iter().map(|p| (p, true))).collect();
+        for ((t, tr, sp), part) in all {
             let z = self.zonk(&t);
             let tr = TraitTy { name: tr.name.clone(), args: tr.args.iter().map(|t| self.zonk(t)).collect() };
             if self.ambiguous(&z, &tr, sp) {
@@ -1554,14 +1560,10 @@ impl<'a> Ck<'a> {
                     continue;
                 }
             }
-            if !self.satisfies(&z, &tr) {
+            if !part && !self.satisfies(&z, &tr) {
                 let d = Diagnostic::new("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
-                let derive = (tr.name == "JsonData" && matches!(z, Ty::Named(..))).then(|| format!("put `@derive(Json)` on the declaration of `{z}`"));
-                let why = self.why_not(&z, &tr.name).or(derive).or_else(|| self.why_not_refined(&z, &tr)).or_else(|| self.other_impls(&tr, &z));
-                self.diags.push(match why {
-                    Some(why) => d.with_note(why),
-                    None => d,
-                });
+                let d = self.with_why(d, &z, &tr);
+                self.diags.push(d);
             }
         }
     }
