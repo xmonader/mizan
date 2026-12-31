@@ -126,6 +126,9 @@ static MzNet *mz_net_new(int kind, int fd) {
     mz_got(mz_obj(T_NET, n));
     return n;
 }
+/* How many connections a listener holds that nothing has accepted yet, unless the program says
+ * otherwise. The system may hold fewer (`somaxconn`). */
+#define MZ_BACKLOG 1024
 static void mz_net_close(MzNet *n) {
     if (n->kind == NK_TLS || n->kind == NK_TLSLISTEN) mz_tls_free(n);
 #ifdef MZ_NET
@@ -541,9 +544,6 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
     return fd;
 }
 /* `TcpListener::bind` / `UdpSocket::bind`: -1 with errno or a custom message in `*err`. */
-/* How many connections a listener holds that nothing has accepted yet, unless the program says
- * otherwise. The system may hold fewer (`somaxconn`). */
-#define MZ_BACKLOG 1024
 static int mz_bind(const char *addr, int socktype, int backlog, char **err, int *eno) {
     struct addrinfo *res = mz_resolve(addr, socktype, err, eno);
     if (!res) return -1;
