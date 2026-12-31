@@ -2,7 +2,21 @@
 module main
 
 foreign "C" lib "c" {
-  fn seven(a: CInt, b: CInt, c: CInt, d: CInt, e: CInt, f: CInt, g: CInt, h: CInt, i: CInt, j: CInt, k: CInt, l: CInt, m: CInt) -> CInt
+  fn seven(
+    a: CInt,
+    b: CInt,
+    c: CInt,
+    d: CInt,
+    e: CInt,
+    f: CInt,
+    g: CInt,
+    h: CInt,
+    i: CInt,
+    j: CInt,
+    k: CInt,
+    l: CInt,
+    m: CInt,
+  ) -> CInt
   fn listy(xs: List[Int]) -> CInt
   fn twice(x: CInt) -> CInt = "abs"
   fn twice_long(x: CLong) -> CLong = "abs"

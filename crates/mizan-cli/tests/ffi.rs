@@ -190,10 +190,14 @@ fn audit_snapshot() {
 }
 
 #[test]
-fn fmt_leaves_ffi_files_alone() {
-    let (c, _, err) = mizan(&["fmt", "--check", ffi("contract/src/main.mz").to_str().unwrap()]);
-    assert_ne!(c, 0);
-    assert!(err.contains("does not format FFI syntax"), "{err}");
+fn fmt_formats_ffi_syntax() {
+    let messy = "@trusted\nmodule main\nforeign \"C\" lib \"c\" header \"stdlib.h\" { // libc\n  pub fn c_abs( x:CInt )->CInt\n    requires x > -1000 // why\n    = \"abs\"\n  fn fill(data: CBytes, n: CSize=len(data), out used: CSize) -> CInt\n  const EXIT_FAILURE:CInt=1\n  // last\n}\nforeign \"C\" lib \"m\" {}\n@export(\"C\")\npub fn twice(n: Int) -> Int = n*2\n";
+    let tidy = "@trusted\nmodule main\n\nforeign \"C\" lib \"c\" header \"stdlib.h\" { // libc\n  pub fn c_abs(x: CInt) -> CInt\n    requires x > -1000 // why\n  = \"abs\"\n  fn fill(data: CBytes, n: CSize = len(data), out used: CSize) -> CInt\n  const EXIT_FAILURE: CInt = 1\n  // last\n}\n\nforeign \"C\" lib \"m\" {}\n\n@export(\"C\")\npub fn twice(n: Int) -> Int = n * 2\n";
+    let once = mizan_syntax::fmt::format(messy).expect("parses");
+    assert_eq!(once, tidy);
+    assert_eq!(mizan_syntax::fmt::format(&once).expect("parses"), tidy);
+    let tree = |src: &str| mizan_syntax::fmt::fingerprint(&mizan_syntax::parse_file(0, src, &mut 0).0);
+    assert_eq!(tree(messy), tree(tidy));
 }
 
 /// On wasm32-wasi a foreign function is an import from another wasm module; pointers and strings

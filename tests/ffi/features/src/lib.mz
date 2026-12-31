@@ -24,7 +24,20 @@ foreign "C" lib "mzffi" header "mzffi.h" {
   fn mzt_scale(x: CFloat, y: CDouble) -> CFloat
   fn mzt_next(x: CUInt) -> CUInt
   fn mzt_upper(c: CChar) -> CChar
-  fn mzt_many(a: CInt, b: CInt, c: CInt, d: CInt, e: CInt, f: CInt, g: CInt, h: CInt, i: CInt, j: CInt, x: CDouble, y: CDouble) -> Int64
+  fn mzt_many(
+    a: CInt,
+    b: CInt,
+    c: CInt,
+    d: CInt,
+    e: CInt,
+    f: CInt,
+    g: CInt,
+    h: CInt,
+    i: CInt,
+    j: CInt,
+    x: CDouble,
+    y: CDouble,
+  ) -> Int64
   fn mzt_name_out(out some: Option[CStr], out none: Option[CStr])
 }
 
@@ -40,9 +53,7 @@ pub resource record Counter {
 impl Counter {
   pub fn open(ffi: Foreign, name: String) -> Option[Counter] {
     let (rc, raw) = mzt_open(name)
-    if rc != MZT_OK {
-      return None
-    }
+    if rc != MZT_OK { return None }
     Some(Counter(raw: raw, ffi: ffi))
   }
 
@@ -79,7 +90,20 @@ pub fn next(ffi: Foreign, x: Int) -> Int = mzt_next(x)
 
 pub fn upper(ffi: Foreign, c: Int) -> Int = mzt_upper(c)
 
-pub fn many(ffi: Foreign) -> Int64 = mzt_many(1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 1, x: 2.5, y: 3.0)
+pub fn many(ffi: Foreign) -> Int64 = mzt_many(
+  1,
+  b: 2,
+  c: 3,
+  d: 4,
+  e: 5,
+  f: 6,
+  g: 7,
+  h: 8,
+  i: 9,
+  j: 1,
+  x: 2.5,
+  y: 3.0,
+)
 
 pub fn names_out(ffi: Foreign) -> (Option[String], Option[String]) = mzt_name_out()
 

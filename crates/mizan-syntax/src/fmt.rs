@@ -37,10 +37,6 @@ pub fn format(src: &str) -> Result<String, Vec<Diagnostic>> {
     if !diags.is_empty() {
         return Err(diags);
     }
-    let ffi = m.items.iter().any(|it| matches!(&it.kind, crate::ast::ItemKind::Fn(f) if f.foreign.is_some() || f.export.is_some()));
-    if m.trusted || ffi {
-        return Err(vec![Diagnostic::new("M0010", m.name_span, "`mizan fmt` does not format FFI syntax (`@trusted`, `foreign` blocks, `@export`) yet; the file is left as it is")]);
-    }
     let (toks, _) = lexer::lex(0, src);
     let mut comments = Vec::new();
     let mut prev = 0usize;
@@ -65,7 +61,8 @@ pub fn format(src: &str) -> Result<String, Vec<Diagnostic>> {
         scan(prev, src.len(), &mut comments);
     }
     let used = vec![false; comments.len()];
-    let mut f = Fmt { src, cs: comments, used, ind: 0, flat: false };
+    let blocks = foreign_blocks(src, &toks);
+    let mut f = Fmt { src, cs: comments, used, ind: 0, flat: false, blocks };
     let mut out = f.module(&m);
     while out.ends_with("\n\n") {
         out.pop();
@@ -78,7 +75,7 @@ pub fn format(src: &str) -> Result<String, Vec<Diagnostic>> {
 
 /// Print a module that has no source text of its own (such as the result of macro expansion).
 pub fn format_module(m: &Module) -> String {
-    let mut f = Fmt { src: "", cs: Vec::new(), used: Vec::new(), ind: 0, flat: false };
+    let mut f = Fmt { src: "", cs: Vec::new(), used: Vec::new(), ind: 0, flat: false, blocks: Vec::new() };
     let mut out = f.module(m);
     while out.ends_with("\n\n") {
         out.pop();
@@ -127,6 +124,9 @@ enum M<'a> {
     ModLine(&'a Module),
     Import(&'a Import),
     Item(&'a Item),
+    /// The `foreign` block with this index, and its items.
+    Foreign(usize, Vec<&'a Item>),
+    Cdecl(&'a Item),
     Stmt(&'a Stmt),
     Field(&'a Field),
     Inv(&'a Expr),
@@ -165,6 +165,64 @@ struct Fmt<'s> {
     used: Vec<bool>,
     ind: usize,
     flat: bool,
+    blocks: Vec<ForeignBlock>,
+}
+
+/// A `foreign` block of the source. The syntax tree has its functions and constants as items of
+/// the module, each with a span that starts where the block does.
+struct ForeignBlock {
+    start: usize,
+    /// `foreign "C" lib "name"`, with the header when there is one.
+    head: String,
+    /// Just after `{`, and at `}`.
+    open: usize,
+    close: usize,
+}
+
+fn foreign_blocks(src: &str, toks: &[lexer::Token]) -> Vec<ForeignBlock> {
+    use lexer::Tok;
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    let mut depth = 0i32;
+    let text = |t: &lexer::Token| &src[t.span.start as usize..t.span.end as usize];
+    while i < toks.len() {
+        let top = depth == 0;
+        match &toks[i].tok {
+            Tok::LBrace => depth += 1,
+            Tok::RBrace => depth -= 1,
+            Tok::Ident(k) if top && k == "foreign" && matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Str(_))) => {
+                let start = toks[i].span.start as usize;
+                let mut head = "foreign".to_string();
+                i += 1;
+                while i < toks.len() && toks[i].tok != Tok::LBrace {
+                    if matches!(toks[i].tok, Tok::Str(_) | Tok::Ident(_)) {
+                        head.push(' ');
+                        head += text(&toks[i]);
+                    }
+                    i += 1;
+                }
+                let Some(brace) = toks.get(i) else { break };
+                let open = brace.span.end as usize;
+                let mut inner = 0i32;
+                while i < toks.len() {
+                    match toks[i].tok {
+                        Tok::LBrace => inner += 1,
+                        Tok::RBrace => inner -= 1,
+                        _ => {}
+                    }
+                    if inner == 0 {
+                        break;
+                    }
+                    i += 1;
+                }
+                let close = toks.get(i).map_or(src.len(), |t| t.span.start as usize);
+                blocks.push(ForeignBlock { start, head, open, close });
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    blocks
 }
 
 fn width(s: &str) -> usize {
@@ -420,7 +478,8 @@ impl Fmt<'_> {
         let col = self.ind;
         match m {
             M::ModLine(md) => {
-                let mut s = format!("module {}", md.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
+                let trusted = if md.trusted { "@trusted\n" } else { "" };
+                let mut s = format!("{trusted}module {}", md.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
                 if let Some(l) = md.level {
                     s += level(l);
                     if md.laws {
@@ -434,6 +493,22 @@ impl Fmt<'_> {
                 format!("import {}.{{{}}}", i.path.join("."), names.join(", "))
             }
             M::Item(it) => self.item(it),
+            M::Cdecl(it) => self.cdecl(it),
+            M::Foreign(k, items) => {
+                let b = &self.blocks[*k];
+                let (head, open, close) = (b.head.clone(), b.open, b.close);
+                let ms = items
+                    .iter()
+                    .map(|&it| {
+                        let span = match &it.kind {
+                            ItemKind::Fn(f) => f.span,
+                            _ => it.span,
+                        };
+                        (span.start as usize, span.end as usize, M::Cdecl(it), Blank::Preserve)
+                    })
+                    .collect();
+                self.braced_after(head, ms, close, Some(open))
+            }
             M::Stmt(s) => self.stmt(s, col),
             M::Field(f) => {
                 let s = format!("{}{}: {}", if f.is_pub { "pub " } else { "" }, f.name, self.ty(&f.ty));
@@ -517,9 +592,20 @@ impl Fmt<'_> {
         for (k, i) in m.imports.iter().enumerate() {
             ms.push((i.span.start as usize, i.span.end as usize, M::Import(i), if k == 0 { Blank::Force } else { Blank::Never }));
         }
+        let mut blocks: Vec<Vec<&Item>> = self.blocks.iter().map(|_| Vec::new()).collect();
         for it in &m.items {
-            ms.push((it.span.start as usize, it.span.end as usize, M::Item(it), Blank::Force));
+            let at = it.span.start as usize;
+            match self.blocks.iter().position(|b| b.start == at) {
+                Some(k) => blocks[k].push(it),
+                None => ms.push((at, it.span.end as usize, M::Item(it), Blank::Force)),
+            }
         }
+        for (k, items) in blocks.into_iter().enumerate() {
+            let b = &self.blocks[k];
+            ms.push((b.start, b.close + 1, M::Foreign(k, items), Blank::Force));
+        }
+        // The module line and the imports are first in any source.
+        ms.sort_by_key(|m| m.0);
         self.members(ms, usize::MAX)
     }
 
@@ -680,10 +766,57 @@ impl Fmt<'_> {
         format!("{head}\n{c}{}{tail}", self.pad())
     }
 
+    /// A function or constant of a `foreign` block, written from what C sees of it.
+    fn cdecl(&mut self, it: &Item) -> String {
+        let ItemKind::Fn(f) = &it.kind else { return self.item(it) };
+        let Some(sig) = &f.cabi else { return self.item(it) };
+        let p = if it.is_pub { "pub " } else { "" };
+        if f.foreign.is_none() {
+            let ty = sig.ret.as_ref().map_or_else(String::new, |t| self.ty(t));
+            let head = format!("{p}const {}: {ty} =", f.name);
+            let value = f.body.as_ref().map_or_else(String::new, |b| self.expr(b, self.ind + width(&head) + 1, 0));
+            return format!("{head} {value}");
+        }
+        let visible: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+        let params = sig
+            .params
+            .iter()
+            .map(|c| {
+                let name = match c.source {
+                    CSource::Out => format!("out {}: {}", c.name, self.ty(&c.ty)),
+                    CSource::Len(i) => format!("{}: {} = len({})", c.name, self.ty(&c.ty), visible.get(i).unwrap_or(&"")),
+                    CSource::Arg(_) => format!("{}: {}", c.name, self.ty(&c.ty)),
+                };
+                let span = crate::Span { end: c.ty.span.end.max(c.span.end), ..c.span };
+                Param { name, ty: None, inout: false, sink: false, default: None, span }
+            })
+            .collect();
+        let mut written = f.clone();
+        written.params = params;
+        written.ret = sig.ret.clone();
+        written.is_pub = it.is_pub;
+        let mut s = self.fn_decl(&written, if it.is_pub { "pub fn " } else { "fn " });
+        if let Some(symbol) = &f.symbol {
+            let tail = format!("= \"{}\"", escaped(symbol));
+            if f.requires.is_empty() && f.ensures.is_empty() {
+                s += &format!(" {tail}");
+            } else {
+                s += &format!("\n{}{tail}", self.pad());
+            }
+        }
+        s
+    }
+
     fn item(&mut self, it: &Item) -> String {
         let p = if it.is_pub { "pub " } else { "" };
         match &it.kind {
-            ItemKind::Fn(f) => self.fn_decl(f, if it.is_pub { "pub fn " } else { "fn " }),
+            ItemKind::Fn(f) => {
+                let export = match &f.export {
+                    Some(abi) => format!("@export(\"{abi}\")\n{}", self.pad()),
+                    None => String::new(),
+                };
+                export + &self.fn_decl(f, if it.is_pub { "pub fn " } else { "fn " })
+            }
             ItemKind::Macro(f) => self.fn_decl(f, if it.is_pub { "pub macro fn " } else { "macro fn " }),
             ItemKind::MacroItems(u) => self.verbatim(u.span),
             ItemKind::Attr { attr, item } => {

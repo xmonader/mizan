@@ -6,7 +6,7 @@ foreign "C" lib "c" {
     ensures result >= 0
   fn c_abs(x: CInt) -> CInt
     ensures result >= 0
-    = "abs"
+  = "abs"
   fn labs(x: CLong) -> CLong
   fn getpid() -> CInt
     ensures result > 0

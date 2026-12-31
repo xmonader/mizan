@@ -5,5 +5,5 @@ version = 1
 name = "clib"
 version = "0.1.0"
 source = "path+../clib"
-hash = "sha256:e1ff129b61b26a6ed2fe6089fc247ee664ce7cd824919ef6c15e71bc3243747c"
+hash = "sha256:36be609d07811141564daf2a53205c2a3be5680ecba1f027affa0b1941946a22"
 dependencies = []
